@@ -51,6 +51,18 @@ export interface MemoryRuleVerdictPayload {
   reason: string;
 }
 
+export interface DependenciesUnlockedPayload {
+  upstreamCardId: string;
+  unlockedCardIds: string[];
+}
+
+export interface CardTranslationReadyPayload {
+  cardId: string;
+  titleZh: string | null;
+  descriptionZh: string | null;
+  translationStatus: 'none' | 'pending' | 'ready' | 'failed';
+}
+
 export interface LogChunk {
   offset: number;
   stream: string;

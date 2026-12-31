@@ -153,6 +153,118 @@ describe('factoryStore pure reducers', () => {
     expect(afterMsg?.leadMessages[0].text).toBe('Merged #12');
   });
 
+  it('applies V2 WS events: dependencies_unlocked, decision.created/resolved, night_shift.tsv_appended, card.translation_ready', () => {
+    const gatedDetail: FactoryDetailResponse = {
+      ...BASE_DETAIL,
+      cards: [
+        {
+          ...BASE_CARD,
+          id: 'c-down',
+          dependencyLocked: true,
+          blockingUpstreamIds: ['c-up'],
+        },
+      ],
+      decisionCards: [],
+      nightShiftTrail: [],
+    };
+
+    const afterUnlock = applyWsEnvelopeToFactoryDetail(gatedDetail, {
+      seq: 10,
+      ts: 1000,
+      type: 'card.dependencies_unlocked',
+      payload: { upstreamCardId: 'c-up', unlockedCardIds: ['c-down'] },
+    });
+    expect(afterUnlock?.cards[0].dependencyLocked).toBe(false);
+    expect(afterUnlock?.cards[0].blockingUpstreamIds).toEqual([]);
+
+    const afterDecision = applyWsEnvelopeToFactoryDetail(afterUnlock, {
+      seq: 11,
+      ts: 1001,
+      type: 'decision.created',
+      payload: {
+        id: 'dec-1',
+        factoryId: 'f1',
+        cardId: 'c-down',
+        kind: 'boundary_breach',
+        title: 'Boundary breach',
+        summary: 'API changed',
+        blastRadius: '2 callers',
+        sunkCostRisk: 'Medium',
+        options: [
+          {
+            id: 'option_a',
+            label: 'Refactor',
+            summary: 'Keep compat',
+            blastRadius: 'None',
+            sunkCostImpact: 'Low',
+            actionKind: 'refactor_within_boundary',
+          },
+          {
+            id: 'option_b',
+            label: 'Override',
+            summary: 'Bump API',
+            blastRadius: 'High',
+            sunkCostImpact: 'High',
+            actionKind: 'approve_boundary_override',
+          },
+        ],
+        status: 'pending',
+        chosenOptionId: null,
+        resolvedAt: null,
+        createdAt: 1001,
+      },
+    });
+    expect(afterDecision?.decisionCards).toHaveLength(1);
+    expect(afterDecision?.decisionCards?.[0].status).toBe('pending');
+
+    const afterResolved = applyWsEnvelopeToFactoryDetail(afterDecision, {
+      seq: 12,
+      ts: 1002,
+      type: 'decision.resolved',
+      payload: {
+        ...afterDecision!.decisionCards![0],
+        status: 'resolved',
+        chosenOptionId: 'option_a',
+        resolvedAt: 1002,
+      },
+    });
+    expect(afterResolved?.decisionCards?.[0].status).toBe('resolved');
+    expect(afterResolved?.decisionCards?.[0].chosenOptionId).toBe('option_a');
+
+    const afterTsv = applyWsEnvelopeToFactoryDetail(afterResolved, {
+      seq: 13,
+      ts: 1003,
+      type: 'night_shift.tsv_appended',
+      payload: {
+        id: 'tsv-1',
+        factoryId: 'f1',
+        cardId: 'c-down',
+        iteration: 1,
+        summary: 'Passed lint & tests',
+        predicateAdvanced: true,
+        predicateMet: true,
+        discardedItems: '',
+        ts: 1003,
+      },
+    });
+    expect(afterTsv?.nightShiftTrail).toHaveLength(1);
+    expect(afterTsv?.nightShiftTrail?.[0].iteration).toBe(1);
+
+    const afterTranslation = applyWsEnvelopeToFactoryDetail(afterTsv, {
+      seq: 14,
+      ts: 1004,
+      type: 'card.translation_ready',
+      payload: {
+        cardId: 'c-down',
+        titleZh: '重构侧边栏滚动',
+        descriptionZh: '修复滚动穿透问题',
+        translationStatus: 'ready',
+      },
+    });
+    expect(afterTranslation?.cards[0].titleZh).toBe('重构侧边栏滚动');
+    expect(afterTranslation?.cards[0].translationStatus).toBe('ready');
+  });
+
   it('recalculates dashboard totals on factory.metrics events', () => {
     const dashboard: DashboardResponse = {
       mergedTotal: 10,

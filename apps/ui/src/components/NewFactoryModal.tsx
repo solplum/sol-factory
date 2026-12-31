@@ -21,9 +21,10 @@ import {
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
-import type { CompiledFactorySpec, FactoryPreset } from '@/types';
+import { RigorTierSelector } from '@/components/v2/RigorTierSelector';
+import type { CompiledFactorySpec, FactoryPreset, NightShiftPredicate, RigorTier } from '@/types';
 
-const PRESET_IDS: FactoryPreset[] = ['build_loop', 'proof_lab', 'slop_patrol'];
+const PRESET_IDS: FactoryPreset[] = ['build_loop', 'proof_lab', 'slop_patrol', 'night_shift'];
 
 export function NewFactoryModal() {
   const { locale, t } = useI18n();
@@ -39,6 +40,10 @@ export function NewFactoryModal() {
   const [name, setName] = useState('');
   const [leadName, setLeadName] = useState('Daifuku');
   const [preset, setPreset] = useState<FactoryPreset>('build_loop');
+  const [defaultRigorTier, setDefaultRigorTier] = useState<RigorTier>('standard');
+  const [predicateDesc, setPredicateDesc] = useState('');
+  const [predicateCmd, setPredicateCmd] = useState('');
+  const [predicateTarget, setPredicateTarget] = useState('');
   const [prompt, setPrompt] = useState('');
   const [compiling, setCompiling] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -51,11 +56,16 @@ export function NewFactoryModal() {
     setCompiled(null);
     setPrompt('');
     setName('');
+    setDefaultRigorTier('standard');
+    setPredicateDesc('');
+    setPredicateCmd('');
+    setPredicateTarget('');
   };
 
   const presetPrompt = (id: FactoryPreset) => {
     if (id === 'proof_lab') return t('newFactory.presetPrompt.proof_lab');
     if (id === 'slop_patrol') return t('newFactory.presetPrompt.slop_patrol');
+    if (id === 'night_shift') return t('newFactory.presetPrompt.night_shift');
     return t('newFactory.presetPrompt.build_loop');
   };
 
@@ -84,6 +94,17 @@ export function NewFactoryModal() {
     if (!compiled || !effectiveRepoId || starting) return;
     setStarting(true);
     try {
+      const nightShiftPredicate: NightShiftPredicate | null =
+        preset === 'night_shift' && predicateCmd.trim()
+          ? {
+              id: `pred-${Date.now()}`,
+              description: predicateDesc.trim() || compiled.goal,
+              checkCommand: predicateCmd.trim(),
+              targetCondition: predicateTarget.trim() || 'exit_code == 0',
+              met: false,
+              lastCheckedAt: null,
+            }
+          : null;
       const created = await createFactory({
         repoId: effectiveRepoId,
         name: name.trim() || t('newFactory.defaultName'),
@@ -91,6 +112,8 @@ export function NewFactoryModal() {
         leadName: leadName.trim() || 'Daifuku',
         leadAvatar: (leadName.trim() || 'Daifuku').toLowerCase(),
         goal: compiled.goal,
+        defaultRigorTier,
+        nightShiftPredicate,
         spec: compiled,
       });
       resetAndClose();
@@ -251,6 +274,55 @@ export function NewFactoryModal() {
                     </button>
                   ))}
                 </div>
+
+                <RigorTierSelector
+                  value={defaultRigorTier}
+                  onChange={setDefaultRigorTier}
+                  compact
+                />
+
+                {preset === 'night_shift' && (
+                  <div
+                    data-testid="new-factory-night-shift-predicate"
+                    className="space-y-2.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] p-3 text-[11px] text-[var(--text-secondary)]"
+                  >
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      {t('newFactory.nightShiftHeading')}
+                    </div>
+                    <label className="block">
+                      {t('newFactory.nightShiftDesc')}
+                      <input
+                        type="text"
+                        value={predicateDesc}
+                        onChange={(e) => setPredicateDesc(e.target.value)}
+                        placeholder={t('newFactory.nightShiftDescPlaceholder')}
+                        className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                      />
+                    </label>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <label>
+                        {t('newFactory.nightShiftCmd')}
+                        <input
+                          type="text"
+                          value={predicateCmd}
+                          onChange={(e) => setPredicateCmd(e.target.value)}
+                          placeholder={t('newFactory.nightShiftCmdPlaceholder')}
+                          className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                        />
+                      </label>
+                      <label>
+                        {t('newFactory.nightShiftTarget')}
+                        <input
+                          type="text"
+                          value={predicateTarget}
+                          onChange={(e) => setPredicateTarget(e.target.value)}
+                          placeholder={t('newFactory.nightShiftTargetPlaceholder')}
+                          className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
 
                 <label className="block text-[11px] text-[var(--text-secondary)]">
                   {t('newFactory.promptLabel')}

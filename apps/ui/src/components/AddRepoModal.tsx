@@ -13,7 +13,13 @@ import { localizeError, localizeRepoKind, localizeWorkspaceKind } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { pickDirectory } from '@/lib/tauri';
 import { useFactoryStore } from '@/store/factoryStore';
-import type { ProjectInspectResponse, RepoKind, WorkspaceKind } from '@/types';
+import { ProtectedBoundaryEditor } from '@/components/v2/ProtectedBoundaryEditor';
+import type {
+  ProjectInspectResponse,
+  ProtectedBoundaryConfig,
+  RepoKind,
+  WorkspaceKind,
+} from '@/types';
 
 const REPO_KINDS: RepoKind[] = ['web', 'fullstack', 'cli', 'library'];
 
@@ -36,6 +42,10 @@ export function AddRepoModal() {
   const [lintCommand, setLintCommand] = useState('');
   const [extraDirs, setExtraDirs] = useState<string[]>([]);
   const [extraDirDraft, setExtraDirDraft] = useState('');
+  const [protectedBoundary, setProtectedBoundary] = useState<ProtectedBoundaryConfig>({
+    protectedPaths: [],
+    onlineCompatRequired: false,
+  });
 
   const [inspecting, setInspecting] = useState(false);
   const [inspectResult, setInspectResult] = useState<ProjectInspectResponse | null>(null);
@@ -114,6 +124,7 @@ export function AddRepoModal() {
     setLintCommand('');
     setExtraDirs([]);
     setExtraDirDraft('');
+    setProtectedBoundary({ protectedPaths: [], onlineCompatRequired: false });
     setInspectResult(null);
     setMixedMode('unified');
     setSelectedSubRepoPaths([]);
@@ -218,6 +229,9 @@ export function AddRepoModal() {
 
     setSaving(true);
     try {
+      const cleanProtectedPaths = protectedBoundary.protectedPaths
+        .map((p) => p.trim())
+        .filter(Boolean);
       await createRepo({
         name: derivedName,
         rootPath: rootPath.trim(),
@@ -229,6 +243,13 @@ export function AddRepoModal() {
         devUrl: devUrl.trim() || null,
         testCommand: testCommand.trim() || null,
         lintCommand: lintCommand.trim() || null,
+        protectedBoundary:
+          cleanProtectedPaths.length > 0 || protectedBoundary.onlineCompatRequired
+            ? {
+                protectedPaths: cleanProtectedPaths,
+                onlineCompatRequired: protectedBoundary.onlineCompatRequired,
+              }
+            : undefined,
       });
       resetAndClose();
     } catch (err) {
@@ -548,6 +569,12 @@ export function AddRepoModal() {
                             </button>
                           </div>
                         </div>
+
+                        <ProtectedBoundaryEditor
+                          value={protectedBoundary}
+                          onChange={setProtectedBoundary}
+                          compact
+                        />
                       </div>
                     )}
                   </div>

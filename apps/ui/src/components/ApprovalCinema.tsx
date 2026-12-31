@@ -18,6 +18,10 @@ import {
 } from 'lucide-react';
 import { LiveSessionPanel } from '@/components/LiveSessionPanel';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
+import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
+import { CardAdvancedToggles } from '@/components/v2/CardAdvancedToggles';
+import { DependencyGateBadge } from '@/components/v2/DependencyGateBadge';
+import { EvidenceLadderPanel } from '@/components/v2/EvidenceLadderPanel';
 import {
   localizeArtifactKind,
   localizeAuditAction,
@@ -87,11 +91,19 @@ export function ApprovalCinema() {
   const approveCard = useFactoryStore((s) => s.approveCard);
   const rejectCard = useFactoryStore((s) => s.rejectCard);
   const rollbackCard = useFactoryStore((s) => s.rollbackCard);
+  const lockUpstreamCard = useFactoryStore((s) => s.lockUpstreamCard);
+  const translateCard = useFactoryStore((s) => s.translateCard);
+  const bootstrapVerifierSkill = useFactoryStore((s) => s.bootstrapVerifierSkill);
+  const auditVerifierSkill = useFactoryStore((s) => s.auditVerifierSkill);
+  const verifierSkillByRepo = useFactoryStore((s) => s.verifierSkillByRepo);
 
   const [explicitConfirm, setExplicitConfirm] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [busy, setBusy] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [lockingUpstream, setLockingUpstream] = useState(false);
+  const [verifierBusy, setVerifierBusy] = useState(false);
 
   useEffect(() => {
     setExplicitConfirm(false);
@@ -318,9 +330,41 @@ export function ApprovalCinema() {
                     </span>
                   )}
                 </div>
-                <h2 className="mt-1.5 text-base font-semibold tracking-tight text-[var(--text-primary)]">
-                  {card?.title ?? t('approval.loadingCard')}
-                </h2>
+                {card ? (
+                  <div className="mt-1.5">
+                    <BilingualTextBlock
+                      canonicalEn={card.title}
+                      displayZh={card.titleZh}
+                      translationStatus={card.translationStatus}
+                      translating={translating}
+                      onTranslate={async () => {
+                        setTranslating(true);
+                        try {
+                          await translateCard(card.id);
+                        } finally {
+                          setTranslating(false);
+                        }
+                      }}
+                      textClassName="text-base font-semibold tracking-tight text-[var(--text-primary)]"
+                    />
+                    <DependencyGateBadge
+                      card={card}
+                      locking={lockingUpstream}
+                      onLockUpstream={async (cardId) => {
+                        setLockingUpstream(true);
+                        try {
+                          await lockUpstreamCard(cardId);
+                        } finally {
+                          setLockingUpstream(false);
+                        }
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <h2 className="mt-1.5 text-base font-semibold tracking-tight text-[var(--text-primary)]">
+                    {t('approval.loadingCard')}
+                  </h2>
+                )}
                 {card?.branchName && (
                   <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-[var(--text-muted)]">
                     <GitBranch className="h-3 w-3" />
@@ -384,6 +428,17 @@ export function ApprovalCinema() {
                 </div>
               ) : cardDetail ? (
                 <>
+                  {card?.evidenceReport && (
+                    <EvidenceLadderPanel
+                      report={card.evidenceReport}
+                      reproStatus={card.reproStatus}
+                      rigorTier={card.rigorTier}
+                      effectiveRigorTier={card.effectiveRigorTier}
+                      rigorAutoEscalated={card.rigorAutoEscalated}
+                      rigorEscalationReason={card.rigorEscalationReason}
+                    />
+                  )}
+
                   {liveRuns.length > 0 && <LiveSessionPanel runs={liveRuns} />}
 
                   {hasMedia && (
@@ -644,8 +699,22 @@ export function ApprovalCinema() {
                   {(card?.description || card?.gatekeeperNotes) && (
                     <section className="space-y-2">
                       {card.description && (
-                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-                          {card.description}
+                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3">
+                          <BilingualTextBlock
+                            canonicalEn={card.description}
+                            displayZh={card.descriptionZh}
+                            translationStatus={card.translationStatus}
+                            translating={translating}
+                            onTranslate={async () => {
+                              setTranslating(true);
+                              try {
+                                await translateCard(card.id);
+                              } finally {
+                                setTranslating(false);
+                              }
+                            }}
+                            textClassName="text-xs leading-relaxed text-[var(--text-secondary)]"
+                          />
                         </div>
                       )}
                       {card.gatekeeperNotes && (
@@ -656,6 +725,39 @@ export function ApprovalCinema() {
                           {localizeGatekeeperNotes(locale, card.gatekeeperNotes)}
                         </div>
                       )}
+                    </section>
+                  )}
+
+                  {card && (
+                    <section>
+                      <CardAdvancedToggles
+                        arenaEnabled={card.arenaEnabled ?? false}
+                        formalVerifyEnabled={card.formalVerifyEnabled ?? false}
+                        readOnly
+                        verifierSkill={
+                          verifierSkillByRepo[card.repoId] ??
+                          factoryDetail?.verifierSkill ??
+                          null
+                        }
+                        verifierBusy={verifierBusy}
+                        onBootstrapVerifierSkill={async () => {
+                          setVerifierBusy(true);
+                          try {
+                            await bootstrapVerifierSkill(card.repoId);
+                          } finally {
+                            setVerifierBusy(false);
+                          }
+                        }}
+                        onAuditVerifierSkill={async () => {
+                          setVerifierBusy(true);
+                          try {
+                            await auditVerifierSkill(card.repoId);
+                          } finally {
+                            setVerifierBusy(false);
+                          }
+                        }}
+                        compact
+                      />
                     </section>
                   )}
 

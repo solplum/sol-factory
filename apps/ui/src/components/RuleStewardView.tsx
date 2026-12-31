@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Check, ChevronDown, ChevronRight, Plus, ScrollText, ShieldAlert, Undo2, X } from 'lucide-react';
+import { ProseFatAuditBar, RuleStewardV2Panel } from '@/components/v2/RuleStewardV2Panel';
 import { localizeRuleReason, localizeRuleStatus, localizeVerdict } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { formatRelativeTime } from '@/lib/format';
@@ -10,10 +11,15 @@ export function RuleStewardView() {
   const { locale, t } = useI18n();
   const rules = useFactoryStore((s) => s.rules);
   const dashboard = useFactoryStore((s) => s.dashboard);
+  const proseFatAudit = useFactoryStore((s) => s.proseFatAudit);
   const evaluateRule = useFactoryStore((s) => s.evaluateRule);
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
   const undoRule = useFactoryStore((s) => s.undoRule);
+  const createHardeningCard = useFactoryStore((s) => s.createHardeningCard);
+  const resolveRuleConflict = useFactoryStore((s) => s.resolveRuleConflict);
+  const auditProseFat = useFactoryStore((s) => s.auditProseFat);
+  const trimProseFat = useFactoryStore((s) => s.trimProseFat);
 
   const [filter, setFilter] = useState<'ALL' | RuleVerdict>('ALL');
   const [evalOpen, setEvalOpen] = useState(false);
@@ -149,6 +155,19 @@ export function RuleStewardView() {
           </form>
         )}
 
+        {dashboard?.repos && dashboard.repos.length > 0 && (
+          <ProseFatAuditBar
+            repos={dashboard.repos}
+            auditResult={proseFatAudit}
+            onAudit={async (targetRepoId) => {
+              await auditProseFat(targetRepoId);
+            }}
+            onTrim={async (targetRepoId, linesToRemove, targetFilePath) => {
+              await trimProseFat(targetRepoId, linesToRemove, targetFilePath);
+            }}
+          />
+        )}
+
         <div className="space-y-3">
           {filtered.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
@@ -185,10 +204,19 @@ export function RuleStewardView() {
                       {formatRelativeTime(rule.createdAt, locale)}
                     </span>
                   </div>
-                  <p className="mt-2 text-sm font-medium text-[var(--text-primary)]">
-                    {rule.ruleText}
-                  </p>
-                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  <RuleStewardV2Panel
+                    rule={rule}
+                    allRules={rules}
+                    factories={dashboard?.factories ?? []}
+                    defaultFactoryId={rule.factoryId ?? dashboard?.factories[0]?.id}
+                    onCreateHardeningCard={async (ruleId, factoryId) => {
+                      await createHardeningCard(ruleId, factoryId);
+                    }}
+                    onResolveConflict={async (ruleId, resolution, merged) => {
+                      await resolveRuleConflict(ruleId, resolution, merged);
+                    }}
+                  />
+                  <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
                     {localizeRuleReason(locale, rule.reason)}
                   </p>
                 </div>

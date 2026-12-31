@@ -34,7 +34,16 @@ import {
   pickDirectory,
 } from '@/lib/tauri';
 import { useFactoryStore } from '@/store/factoryStore';
-import type { EngineId, RedlineConfig, Repo, RepoKind, RoleRoutingConfig } from '@/types';
+import { ProtectedBoundaryEditor } from '@/components/v2/ProtectedBoundaryEditor';
+import { VerifierSkillBar } from '@/components/v2/CardAdvancedToggles';
+import type {
+  EngineId,
+  ProtectedBoundaryConfig,
+  RedlineConfig,
+  Repo,
+  RepoKind,
+  RoleRoutingConfig,
+} from '@/types';
 
 const ENGINE_OPTIONS: EngineId[] = ['agy_acp', 'agy_headless', 'codex', 'claude', 'zcode'];
 const EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh'] as const;
@@ -54,9 +63,14 @@ export function ComplianceSettings() {
   const setAddRepoOpen = useFactoryStore((s) => s.setAddRepoOpen);
   const updateRepo = useFactoryStore((s) => s.updateRepo);
   const deleteRepo = useFactoryStore((s) => s.deleteRepo);
+  const verifierSkillByRepo = useFactoryStore((s) => s.verifierSkillByRepo);
+  const updateProtectedBoundary = useFactoryStore((s) => s.updateProtectedBoundary);
+  const bootstrapVerifierSkill = useFactoryStore((s) => s.bootstrapVerifierSkill);
+  const auditVerifierSkill = useFactoryStore((s) => s.auditVerifierSkill);
   const pushToast = useFactoryStore((s) => s.pushToast);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [verifierBusyByRepo, setVerifierBusyByRepo] = useState<Record<string, boolean>>({});
 
   const secretKeys = [
     { key: 'ANTHROPIC_API_KEY', label: t('settings.secret.anthropicLabel') },
@@ -79,6 +93,7 @@ export function ComplianceSettings() {
     autoCommit: boolean;
     autoPush: boolean;
     openPr: boolean;
+    protectedBoundary: ProtectedBoundaryConfig;
   } | null>(null);
 
   const [redlineDraft, setRedlineDraft] = useState<RedlineConfig | null>(null);
@@ -180,6 +195,10 @@ export function ComplianceSettings() {
       autoCommit: repo.deliveryPolicy.autoCommit,
       autoPush: repo.deliveryPolicy.autoPush,
       openPr: repo.deliveryPolicy.openPr,
+      protectedBoundary: repo.protectedBoundary ?? {
+        protectedPaths: [],
+        onlineCompatRequired: false,
+      },
     });
   };
 
@@ -220,6 +239,12 @@ export function ComplianceSettings() {
           autoPush: repoDraft.autoPush,
           openPr: repoDraft.openPr,
         },
+      });
+      await updateProtectedBoundary(editingRepoId, {
+        protectedPaths: repoDraft.protectedBoundary.protectedPaths
+          .map((p) => p.trim())
+          .filter(Boolean),
+        onlineCompatRequired: repoDraft.protectedBoundary.onlineCompatRequired,
       });
       setEditingRepoId(null);
       setRepoDraft(null);
@@ -521,6 +546,14 @@ export function ComplianceSettings() {
                           </div>
                         </div>
 
+                        <ProtectedBoundaryEditor
+                          value={repoDraft.protectedBoundary}
+                          onChange={(next) =>
+                            setRepoDraft({ ...repoDraft, protectedBoundary: next })
+                          }
+                          compact
+                        />
+
                         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                           <div className="flex flex-wrap items-center gap-4">
                             <label className="flex items-center gap-1.5 text-xs">
@@ -581,65 +614,89 @@ export function ComplianceSettings() {
                     ) : (
                       <div
                         key={repo.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-4 py-3"
+                        className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-4 py-3"
                       >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-semibold text-[var(--text-primary)]">
-                              {repo.name}
-                            </span>
-                            <span className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                              {localizeWorkspaceKind(locale, repo.workspaceKind)}
-                            </span>
-                            <span className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--text-secondary)]">
-                              {localizeRepoKind(locale, repo.repoKind)}
-                            </span>
-                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                              {t('settings.repoBranchLabel', {
-                                branch: repo.deliveryPolicy.targetBranch,
-                              })}
-                            </span>
-                            {(repo.extraDirs?.length ?? 0) > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                {repo.name}
+                              </span>
                               <span className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                                {t('settings.repoExtraDirsCount', {
-                                  count: repo.extraDirs!.length,
+                                {localizeWorkspaceKind(locale, repo.workspaceKind)}
+                              </span>
+                              <span className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--text-secondary)]">
+                                {localizeRepoKind(locale, repo.repoKind)}
+                              </span>
+                              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                {t('settings.repoBranchLabel', {
+                                  branch: repo.deliveryPolicy.targetBranch,
                                 })}
                               </span>
-                            )}
+                              {(repo.extraDirs?.length ?? 0) > 0 && (
+                                <span className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                                  {t('settings.repoExtraDirsCount', {
+                                    count: repo.extraDirs!.length,
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-secondary)]">
+                              {repo.rootPath}
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-3 font-mono text-[10px] text-[var(--text-muted)]">
+                              {repo.devCommand && (
+                                <span>{t('settings.repoCmdDev', { cmd: repo.devCommand })}</span>
+                              )}
+                              {repo.testCommand && (
+                                <span>{t('settings.repoCmdTest', { cmd: repo.testCommand })}</span>
+                              )}
+                              {repo.lintCommand && (
+                                <span>{t('settings.repoCmdLint', { cmd: repo.lintCommand })}</span>
+                              )}
+                            </div>
                           </div>
-                          <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-secondary)]">
-                            {repo.rootPath}
-                          </div>
-                          <div className="mt-1 flex flex-wrap gap-3 font-mono text-[10px] text-[var(--text-muted)]">
-                            {repo.devCommand && (
-                              <span>{t('settings.repoCmdDev', { cmd: repo.devCommand })}</span>
-                            )}
-                            {repo.testCommand && (
-                              <span>{t('settings.repoCmdTest', { cmd: repo.testCommand })}</span>
-                            )}
-                            {repo.lintCommand && (
-                              <span>{t('settings.repoCmdLint', { cmd: repo.lintCommand })}</span>
-                            )}
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => startEditRepo(repo)}
+                              className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              {t('common.edit')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteRepo(repo.id)}
+                              className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--color-redline)]/50 hover:text-[var(--color-redline)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {t('common.remove')}
+                            </button>
                           </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => startEditRepo(repo)}
-                            className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                            {t('common.edit')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteRepo(repo.id)}
-                            className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--color-redline)]/50 hover:text-[var(--color-redline)]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            {t('common.remove')}
-                          </button>
-                        </div>
+
+                        <VerifierSkillBar
+                          status={verifierSkillByRepo[repo.id] ?? null}
+                          busy={Boolean(verifierBusyByRepo[repo.id])}
+                          compact
+                          onBootstrap={async () => {
+                            setVerifierBusyByRepo((prev) => ({ ...prev, [repo.id]: true }));
+                            try {
+                              await bootstrapVerifierSkill(repo.id, repo.name);
+                            } finally {
+                              setVerifierBusyByRepo((prev) => ({ ...prev, [repo.id]: false }));
+                            }
+                          }}
+                          onAudit={async () => {
+                            setVerifierBusyByRepo((prev) => ({ ...prev, [repo.id]: true }));
+                            try {
+                              await auditVerifierSkill(repo.id);
+                            } finally {
+                              setVerifierBusyByRepo((prev) => ({ ...prev, [repo.id]: false }));
+                            }
+                          }}
+                        />
                       </div>
                     ),
                   )
