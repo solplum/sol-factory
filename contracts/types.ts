@@ -30,6 +30,11 @@ export interface EngineStatus {
   nightShiftAllowed: boolean;
   complianceNote: string;
   complianceCode?: string;
+  authProbeStatus?: AuthProbeStatus;
+  authDetail?: string | null;
+  loginCommand?: string | null;
+  channelInfo?: ClaudeChannelInfo | null;
+  discoveredModels?: DiscoveredModelEntry[];
 }
 
 export interface HealthResponse {
@@ -41,6 +46,10 @@ export interface HealthResponse {
   pid: number;
   uptimeMs: number;
   engines: EngineStatus[];
+  tierPools?: TierPoolConfig;
+  proxy?: ProxyConfig;
+  modelsCacheUpdatedAt?: number | null;
+  modelsRefreshing?: boolean;
 }
 
 export interface DeliveryPolicy {
@@ -133,7 +142,8 @@ export type StagingMode =
   | 'external_hard_blocker';
 export type DecisionForkKind =
   | 'boundary_breach'
-  | 'unvalidated_sunk_cost_hypothesis';
+  | 'unvalidated_sunk_cost_hypothesis'
+  | 'merge_intent_conflict';
 export type DecisionForkStatus = 'pending' | 'resolved';
 export type TranslationStatus = 'none' | 'pending' | 'ready' | 'failed';
 
@@ -297,6 +307,8 @@ export interface Repo {
   lintCommand: string | null;
   deliveryPolicy: DeliveryPolicy;
   protectedBoundary?: ProtectedBoundaryConfig;
+  stackFingerprint?: string[];
+  verifierStorageScope?: VerifierStorageScope;
   createdAt: number;
 }
 
@@ -424,6 +436,14 @@ export interface Card {
   chatRigorTier?: ChatRigorTier;
   blockedBy?: DependencyLockInfo[];
   currentStage?: CardStageStep | null;
+  mergeBatchId?: string | null;
+  mergeTrainStatus?: MergeTrainItemStatus | null;
+  taskSpecialty?: TaskSpecialty | null;
+  effectiveEngine?: EngineId | null;
+  effectiveModel?: string | null;
+  effectiveEffort?: string | null;
+  channelLabel?: string | null;
+  ableToFailMermaid?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -618,6 +638,8 @@ export interface MorningBriefingResponse {
   nightShiftTrail?: NightShiftTsvRow[];
   nightShiftPredicates?: NightShiftPredicate[];
   pendingDecisions?: DecisionForkCard[];
+  memoryWeaveAutoSummary?: MemoryWeaveBriefingSummary | null;
+  mergeTrainLandedBatches?: MergeTrainBatch[];
   generatedAt: number;
 }
 
@@ -660,7 +682,10 @@ export interface WsEnvelope<T = unknown> {
     | 'decision.created'
     | 'decision.resolved'
     | 'night_shift.tsv_appended'
-    | 'card.translation_ready';
+    | 'card.translation_ready'
+    | 'merge_train.updated'
+    | 'memory.weave_completed'
+    | 'engines.models_updated';
   payload: T;
 }
 
@@ -937,4 +962,336 @@ export interface CardReworkFromThreadResponse {
 export interface CardExplainResponse {
   explain: CardExplainResult;
   message: CardMessage;
+}
+
+// --- v4 Three Pillars ---
+
+// Pillar A: Merge Train, pstack 3-tier verification & zero-pollution verifier skills
+export type MergeTrainBatchStatus =
+  | 'queued'
+  | 'running'
+  | 'verified'
+  | 'partial_evicted'
+  | 'paused_conflict'
+  | 'landed'
+  | 'rolled_back'
+  | 'failed';
+
+export type MergeTrainItemStatus =
+  | 'queued'
+  | 'merging'
+  | 'verifying'
+  | 'repairing'
+  | 'verified'
+  | 'conflict_paused'
+  | 'evicted'
+  | 'landed'
+  | 'rolled_back';
+
+export type VerifierStorageScope = 'factory_private' | 'repo_interop';
+
+export type VerifierDriftKind = 'clean' | 'doc_drift' | 'harness_broken' | 'product_regression';
+
+export interface BenchmarkChecklistQuestion {
+  id:
+    | 'limiter_identified'
+    | 'tuned_baseline'
+    | 'variance_reported'
+    | 'end_to_end_relevant'
+    | 'same_hardware_and_data'
+    | 'warmup_excluded'
+    | 'regression_checked';
+  question: string;
+  answered: boolean;
+  passed: boolean;
+  note?: string | null;
+}
+
+export interface BenchmarkChecklistResult {
+  applicable: boolean;
+  passed: boolean;
+  questions: BenchmarkChecklistQuestion[];
+  unverifiedClaims: string[];
+}
+
+export interface AdversarialFindingV4 {
+  id: string;
+  reviewerIndex: number;
+  reviewerEngine: EngineId;
+  reviewerModel?: string | null;
+  title: string;
+  command: string;
+  outputSnippet: string;
+  severity: 'critical' | 'high' | 'medium';
+  confirmed: boolean;
+  droppedReason?: string | null;
+}
+
+export interface AbleToFailProof {
+  invariantName: string;
+  faultDescription: string;
+  command: string;
+  exitCode: number;
+  outputSnippet: string;
+  caughtFailure: boolean;
+  mermaidDiagram: string;
+}
+
+export interface MergeTrainVerifyReport {
+  rigorTier: RigorTier;
+  testsPassed: boolean;
+  lintPassed: boolean;
+  verifyAppPassed: boolean | null;
+  blastRadiusSummary: string | null;
+  evidenceLevel: EvidenceLevel;
+  reviewerCount: number;
+  findings: AdversarialFindingV4[];
+  droppedUnprovenCount: number;
+  benchmarkChecklist: BenchmarkChecklistResult;
+  ableToFailProofs: AbleToFailProof[];
+  repairRoundsUsed: number;
+  maxRepairRounds: number;
+  failingCommand: string | null;
+  failingOutput: string | null;
+  generatedAt: number;
+}
+
+export interface MergeTrainItem {
+  id: string;
+  batchId: string;
+  cardId: string;
+  cardSeq: number;
+  cardTitle: string;
+  orderIndex: number;
+  status: MergeTrainItemStatus;
+  repairRoundsUsed: number;
+  conflictSummary: string | null;
+  conflictDecisionId: string | null;
+  evictionReason: string | null;
+  verifyReport: MergeTrainVerifyReport | null;
+  baseSha: string | null;
+  mergeSha: string | null;
+  updatedAt: number;
+}
+
+export interface MergeTrainBatch {
+  id: string;
+  factoryId: string;
+  repoId: string;
+  sandboxMode: SandboxMode;
+  sandboxPath: string | null;
+  snapshotPath: string | null;
+  targetBranch: string;
+  status: MergeTrainBatchStatus;
+  nightShift: boolean;
+  items: MergeTrainItem[];
+  verifiedCount: number;
+  evictedCount: number;
+  landedCount: number;
+  createdAt: number;
+  updatedAt: number;
+  landedAt: number | null;
+}
+
+export interface VerifierDriftReport {
+  repoId: string;
+  driftKind: VerifierDriftKind;
+  storageScope: VerifierStorageScope;
+  skillDir: string;
+  summary: string;
+  evidenceCommand: string | null;
+  evidenceOutput: string | null;
+  recommendedAction: string;
+  checkedAt: number;
+}
+
+// Pillar B: Cross-project Memory Weaving Engine
+export type MemoryScope = 'l0_global' | 'l1_stack' | 'l2_project';
+
+export type WeaveBucket = 'auto_apply' | 'require_approval' | 'no_op';
+
+export type WeaveActionKind =
+  | 'dedupe_merge'
+  | 'promote_l1_stack'
+  | 'retire_codified'
+  | 'promote_l0_global'
+  | 'resolve_conflict'
+  | 'spawn_hardening_card'
+  | 'export_private_asset'
+  | 'reject_one_off'
+  | 'reject_covered'
+  | 'reject_single_repo'
+  | 'reject_reverted'
+  | 'reject_safety_floor';
+
+export interface MemoryEntryV4 {
+  id: string;
+  scope: MemoryScope;
+  stackTag: string | null;
+  repoId: string | null;
+  canonicalEn: string;
+  displayZh: string;
+  sourceRuleIds: string[];
+  verifiedRepoIds: string[];
+  status: 'active' | 'retired' | 'pending_approval';
+  storagePath: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WeaveDecisionItem {
+  id: string;
+  bucket: WeaveBucket;
+  actionKind: WeaveActionKind;
+  targetScope: MemoryScope;
+  stackTag: string | null;
+  repoId: string | null;
+  canonicalEn: string;
+  displayZh: string;
+  reason: string;
+  sourceRuleIds: string[];
+  verifiedRepoIds: string[];
+  conflictWithId: string | null;
+  replaceCandidates: MemoryEntryV4[];
+  revertedCommitEvidence: string | null;
+  applied: boolean;
+  approved: boolean | null;
+  chosenReplaceId: string | null;
+}
+
+export interface WeaveRunReport {
+  id: string;
+  trigger: 'manual' | 'weekly_auto';
+  startedAt: number;
+  completedAt: number;
+  scannedRules: number;
+  scannedGitRepos: number;
+  filteredRevertedCount: number;
+  autoApplyCount: number;
+  requireApprovalCount: number;
+  noOpCount: number;
+  l0CountAfter: number;
+  l0MaxCap: number;
+  snapshotPath: string | null;
+  reverted: boolean;
+  items: WeaveDecisionItem[];
+  briefingLineZh: string;
+  briefingLineEn: string;
+}
+
+export interface MemoryWeaveBriefingSummary {
+  runId: string;
+  autoApplyCount: number;
+  retiredCount: number;
+  promotedL1Count: number;
+  dedupedCount: number;
+  canUndo: boolean;
+  reverted: boolean;
+  lineZh: string;
+  lineEn: string;
+  completedAt: number;
+}
+
+// Pillar C: Next-gen Engine Scheduler, Tier Pools, Specialty Routing, cc-switch, Auth & Proxy
+export type CapabilityTier = 't1_flagship' | 't2_workhorse' | 't3_fast';
+
+export type TaskSpecialty =
+  | 'ui_clean'
+  | 'long_horizon_debug'
+  | 'modeling_algo'
+  | 'mechanical_verify';
+
+export type AuthProbeStatus = 'authenticated' | 'unauthenticated' | 'api_key' | 'unknown' | 'error';
+
+export type ClaudeChannelSource = 'official_oauth' | 'api_key_env' | 'keychain_api_key' | 'cc_switch_third_party';
+
+export type ProxyMode = 'auto_system' | 'manual' | 'direct';
+
+export interface DiscoveredModelEntry {
+  id: string;
+  displayName: string;
+  engine: EngineId;
+  family: string;
+  effort: 'low' | 'medium' | 'high' | 'xhigh' | null;
+  tier: CapabilityTier;
+  isAlias?: boolean;
+}
+
+export interface ClaudeChannelInfo {
+  source: ClaudeChannelSource;
+  baseUrl: string | null;
+  isOfficialEndpoint: boolean;
+  effectiveModel: string | null;
+  modelAliases: {
+    opus?: string | null;
+    sonnet?: string | null;
+    haiku?: string | null;
+  };
+  inferredTier: CapabilityTier;
+  userOverrideTier: CapabilityTier | null;
+  effectiveTier: CapabilityTier;
+  settingsPath: string;
+  nightShiftAllowed: boolean;
+  note: string;
+}
+
+export interface ProxyConfig {
+  mode: ProxyMode;
+  httpProxy: string | null;
+  httpsProxy: string | null;
+  allProxy: string | null;
+  noProxy: string;
+  detectedFromSystem: boolean;
+  manualHttpProxy: string | null;
+  manualHttpsProxy: string | null;
+  manualAllProxy: string | null;
+}
+
+export interface TierPoolMember {
+  engine: EngineId;
+  model: string;
+  displayName: string;
+  effort: 'low' | 'medium' | 'high' | 'xhigh';
+  channelLabel: string;
+  available: boolean;
+  primary: boolean;
+}
+
+export interface TierPoolConfig {
+  t1Flagship: TierPoolMember[];
+  t2Workhorse: TierPoolMember[];
+  t3Fast: TierPoolMember[];
+  singleEngineMode: boolean;
+  activeEngineCount: number;
+  updatedAt: number;
+}
+
+export interface SpecialtyPreference {
+  specialty: TaskSpecialty;
+  preferredEngine: EngineId | null;
+  preferredModel: string | null;
+  preferredEffort: 'low' | 'medium' | 'high' | 'xhigh' | null;
+  tier: CapabilityTier;
+}
+
+export interface ResolveRouteRequest {
+  specialty?: TaskSpecialty;
+  tier?: CapabilityTier;
+  rigorTier?: RigorTier;
+  authorEngine?: EngineId;
+  requireGatekeeper?: boolean;
+  nightShift?: boolean;
+}
+
+export interface ResolveRouteResponse {
+  engine: EngineId;
+  model: string;
+  effort: 'low' | 'medium' | 'high' | 'xhigh';
+  serviceTier: 'fast' | null;
+  tier: CapabilityTier;
+  specialty: TaskSpecialty | null;
+  channelLabel: string;
+  heterogeneousReview: boolean;
+  singleEngineNote: string | null;
+  warnings: string[];
 }
