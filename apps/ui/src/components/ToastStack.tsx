@@ -1,8 +1,10 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 
 export function ToastStack() {
+  const { t } = useI18n();
   const toasts = useFactoryStore((s) => s.toasts);
   const dismissToast = useFactoryStore((s) => s.dismissToast);
 
@@ -57,7 +59,7 @@ export function ToastStack() {
                 type="button"
                 onClick={() => dismissToast(toast.id)}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                aria-label="Dismiss notification"
+                aria-label={t('common.dismissNotification')}
               >
                 <X className="h-3.5 w-3.5" />
               </button>

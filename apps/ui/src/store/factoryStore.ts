@@ -1,13 +1,25 @@
 import { create } from 'zustand';
+import {
+  detectInitialLocale,
+  localeDisplayLabel,
+  persistLocaleLocal,
+  readUrlLocaleOverride,
+  setActiveLocaleRef,
+  tCurrent,
+  type Locale,
+} from '@/i18n';
 import { SolFactoryApi, computeApproveAllPlan } from '@/lib/api';
 import { SolFactoryWsClient, type WsStatus } from '@/lib/ws';
 import {
   getActiveTheme,
   getDaemonConnection,
+  getNativeLocale,
+  listenLocaleUpdated,
   listenThemesUpdated,
   listThemes,
   sendNativeNotification,
   setActiveTheme,
+  setNativeLocale,
   setNightShiftPowerGuard,
   setTrayBadge,
 } from '@/lib/tauri';
@@ -255,6 +267,10 @@ export function applyWsEnvelopeToDashboard(
 }
 
 interface FactoryStoreState {
+  // Locale
+  locale: Locale;
+  setLocale: (locale: Locale, opts?: { silent?: boolean; skipNative?: boolean }) => Promise<void>;
+
   // Connection
   conn: DaemonConnection | null;
   api: SolFactoryApi | null;
@@ -354,10 +370,48 @@ interface FactoryStoreState {
   dismissToast: (id: string) => void;
 }
 
+const initialLocale = detectInitialLocale();
+setActiveLocaleRef(initialLocale);
+
 let unlistenThemesFn: (() => void) | null = null;
+let unlistenLocaleFn: (() => void) | null = null;
 let toastCounter = 0;
 
 export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
+  locale: initialLocale,
+  setLocale: async (locale, opts) => {
+    setActiveLocaleRef(locale);
+    persistLocaleLocal(locale);
+    set({ locale });
+
+    if (!opts?.skipNative) {
+      try {
+        await setNativeLocale(locale);
+        const dash = get().dashboard;
+        if (dash) {
+          void setTrayBadge({
+            working: dash.workingCount,
+            needsYou: dash.needsYouCount,
+            redlines: dash.redlineCount,
+          });
+        }
+      } catch (err) {
+        get().pushToast({
+          tone: 'error',
+          title: tCurrent('toast.localeSyncFailed'),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    if (!opts?.silent) {
+      get().pushToast({
+        tone: 'info',
+        title: tCurrent('toast.languageSwitched', { label: localeDisplayLabel(locale) }),
+      });
+    }
+  },
+
   conn: null,
   api: null,
   ws: null,
@@ -414,6 +468,28 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   connect: async (manualConn) => {
     get().disconnect();
     set({ connecting: true, connectionError: null, dataError: null });
+
+    // Sync locale from native shell unless URL explicitly overrides
+    if (!readUrlLocaleOverride()) {
+      try {
+        const nativeLocale = await getNativeLocale();
+        if (nativeLocale && nativeLocale !== get().locale) {
+          setActiveLocaleRef(nativeLocale);
+          persistLocaleLocal(nativeLocale);
+          set({ locale: nativeLocale });
+        }
+      } catch {
+        // Browser preview mode keeps localStorage / navigator detection
+      }
+    }
+
+    if (!unlistenLocaleFn) {
+      unlistenLocaleFn = await listenLocaleUpdated((nextLocale) => {
+        if (nextLocale !== get().locale) {
+          void get().setLocale(nextLocale, { silent: true, skipNative: true });
+        }
+      });
+    }
 
     // Load active theme from Tauri shell immediately (or keep default obsidian CSS fallback)
     try {
@@ -484,13 +560,13 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
             const payload = envelope.payload as ApprovalRequestedPayload;
             const isRedline = payload.riskLevel === 'high_redline';
             void sendNativeNotification({
-              title: isRedline ? 'Redline Approval Required' : 'Approval Ready',
+              title: isRedline ? tCurrent('notif.redlineTitle') : tCurrent('notif.approvalTitle'),
               body: `${payload.title}${isRedline && payload.riskReasons.length > 0 ? ` — ${payload.riskReasons[0]}` : ''}`,
               cardId: payload.cardId,
             });
             state.pushToast({
               tone: isRedline ? 'error' : 'warning',
-              title: isRedline ? 'Redline gate hit' : 'Needs your yes',
+              title: isRedline ? tCurrent('notif.redlineTitle') : tCurrent('notif.approvalTitle'),
               detail: payload.title,
             });
             void state.refreshDashboard();
@@ -594,7 +670,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       set({ cardLoading: false });
       get().pushToast({
         tone: 'error',
-        title: 'Failed to load card details',
+        title: tCurrent('toast.cardLoadFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -635,7 +711,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Health check failed',
+        title: tCurrent('toast.healthFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -650,7 +726,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       set({ dataError: msg });
-      get().pushToast({ tone: 'error', title: 'Failed to load factory', detail: msg });
+      get().pushToast({ tone: 'error', title: tCurrent('toast.factoryLoadFailed'), detail: msg });
     }
   },
 
@@ -663,7 +739,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Morning Briefing failed',
+        title: tCurrent('toast.briefingFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -678,7 +754,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Failed to load rules',
+        title: tCurrent('toast.rulesLoadFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -693,7 +769,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Failed to load settings',
+        title: tCurrent('toast.settingsLoadFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -714,11 +790,11 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       const theme = await setActiveTheme(id);
       applyThemeToDocument(theme);
       set({ activeTheme: theme, themeError: null });
-      get().pushToast({ tone: 'success', title: `Theme applied: ${theme.label}` });
+      get().pushToast({ tone: 'success', title: tCurrent('toast.themeApplied', { label: theme.label }) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       set({ themeError: msg });
-      get().pushToast({ tone: 'error', title: 'Theme apply failed', detail: msg });
+      get().pushToast({ tone: 'error', title: tCurrent('toast.themeApplyFailed'), detail: msg });
     }
   },
 
@@ -726,7 +802,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     const repo = await api.createRepo(body);
-    get().pushToast({ tone: 'success', title: `Registered repo: ${repo.name}` });
+    get().pushToast({ tone: 'success', title: tCurrent('toast.repoRegistered', { name: repo.name }) });
     await get().refreshDashboard();
   },
 
@@ -734,7 +810,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     const repo = await api.updateRepo(id, body);
-    get().pushToast({ tone: 'success', title: `Updated repo: ${repo.name}` });
+    get().pushToast({ tone: 'success', title: tCurrent('toast.repoUpdated', { name: repo.name }) });
     await get().refreshDashboard();
   },
 
@@ -742,18 +818,18 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     await api.deleteRepo(id);
-    get().pushToast({ tone: 'info', title: 'Repo removed' });
+    get().pushToast({ tone: 'info', title: tCurrent('toast.repoRemoved') });
     if (get().repoFilterId === id) set({ repoFilterId: null });
     await get().refreshDashboard();
   },
 
   createFactory: async (body) => {
     const api = get().api;
-    if (!api) throw new Error('Not connected to daemon');
+    if (!api) throw new Error(tCurrent('error.notConnected'));
     const created = await api.createFactory(body);
     await api.startFactory(created.id);
     await get().refreshDashboard();
-    get().pushToast({ tone: 'success', title: `Started factory: ${created.name}` });
+    get().pushToast({ tone: 'success', title: tCurrent('toast.factoryStarted', { name: created.name }) });
     return created;
   },
 
@@ -763,19 +839,19 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     try {
       if (factory.status === 'running') {
         await api.pauseFactory(factory.id);
-        get().pushToast({ tone: 'info', title: `Paused ${factory.name}` });
+        get().pushToast({ tone: 'info', title: tCurrent('toast.factoryPaused', { name: factory.name }) });
       } else if (factory.status === 'paused') {
         await api.resumeFactory(factory.id);
-        get().pushToast({ tone: 'success', title: `Resumed ${factory.name}` });
+        get().pushToast({ tone: 'success', title: tCurrent('toast.factoryResumed', { name: factory.name }) });
       } else {
         await api.startFactory(factory.id);
-        get().pushToast({ tone: 'success', title: `Started ${factory.name}` });
+        get().pushToast({ tone: 'success', title: tCurrent('toast.factoryStarted', { name: factory.name }) });
       }
       await Promise.all([get().refreshFactory(factory.id), get().refreshDashboard()]);
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Failed to update factory state',
+        title: tCurrent('toast.factoryStateFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -792,14 +868,14 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         tone: 'info',
         title:
           nextMode === 'ai_gatekeeper_low_risk'
-            ? 'AI Gatekeeper enabled (low-risk only; redlines always locked)'
-            : 'Human Gate enabled (all changes wait for your yes)',
+            ? tCurrent('toast.modeAiEnabled')
+            : tCurrent('toast.modeHumanEnabled'),
       });
       await Promise.all([get().refreshFactory(factory.id), get().refreshDashboard()]);
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Failed to switch approval mode',
+        title: tCurrent('toast.modeSwitchFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -807,10 +883,10 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
 
   createCard: async (factoryId, body) => {
     const api = get().api;
-    if (!api) throw new Error('Not connected to daemon');
+    if (!api) throw new Error(tCurrent('error.notConnected'));
     const card = await api.createCard(factoryId, body);
     await Promise.all([get().refreshFactory(factoryId), get().refreshDashboard()]);
-    get().pushToast({ tone: 'success', title: `Queued: ${card.title}` });
+    get().pushToast({ tone: 'success', title: tCurrent('toast.cardQueued', { title: card.title }) });
     return card;
   },
 
@@ -820,7 +896,10 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const res = await api.quickDrop(repoId, text, factoryId);
     get().pushToast({
       tone: 'success',
-      title: `Quick Drop queued ${res.cards.length} card${res.cards.length === 1 ? '' : 's'}`,
+      title: tCurrent('toast.quickDropQueued', {
+        count: res.cards.length,
+        cardWord: tCurrent(res.cards.length === 1 ? 'toast.cardSingular' : 'toast.cardPlural'),
+      }),
     });
     await get().refreshDashboard();
     if (factoryId) await get().refreshFactory(factoryId);
@@ -834,14 +913,17 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       const res = await api.syncGithub(repoId, factoryId);
       get().pushToast({
         tone: 'success',
-        title: `Synced ${res.syncedCount} GitHub item${res.syncedCount === 1 ? '' : 's'}`,
+        title: tCurrent('toast.githubSynced', {
+          count: res.syncedCount,
+          itemWord: tCurrent(res.syncedCount === 1 ? 'toast.itemSingular' : 'toast.itemPlural'),
+        }),
       });
       await get().refreshDashboard();
       if (factoryId) await get().refreshFactory(factoryId);
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'GitHub sync failed',
+        title: tCurrent('toast.githubSyncFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -854,8 +936,8 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       const card = await api.approveCard(cardId, explicitRedlineConfirm);
       get().pushToast({
         tone: 'success',
-        title: `Approved: ${card.title}`,
-        detail: card.mergeSha ? `Merge ${card.mergeSha.slice(0, 7)}` : undefined,
+        title: tCurrent('toast.cardApproved', { title: card.title }),
+        detail: card.mergeSha ? tCurrent('toast.mergeShaDetail', { sha: card.mergeSha.slice(0, 7) }) : undefined,
       });
       await Promise.all([
         get().refreshDashboard(),
@@ -866,7 +948,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Approval blocked',
+        title: tCurrent('toast.approvalBlocked'),
         detail: err instanceof Error ? err.message : String(err),
       });
       throw err;
@@ -880,8 +962,8 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       const card = await api.rejectCard(cardId, feedback);
       get().pushToast({
         tone: 'info',
-        title: `Sent back for rework: ${card.title}`,
-        detail: 'Rule Steward is evaluating your feedback.',
+        title: tCurrent('toast.cardRejected', { title: card.title }),
+        detail: tCurrent('toast.cardRejectedDetail'),
       });
       await Promise.all([
         get().refreshDashboard(),
@@ -891,7 +973,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Reject failed',
+        title: tCurrent('toast.rejectFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
       throw err;
@@ -905,8 +987,8 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       const card = await api.rollbackCard(cardId);
       get().pushToast({
         tone: 'warning',
-        title: `Rolled back: ${card.title}`,
-        detail: 'History-preserving git revert completed.',
+        title: tCurrent('toast.cardRolledBack', { title: card.title }),
+        detail: tCurrent('toast.cardRolledBackDetail'),
       });
       await Promise.all([
         get().refreshDashboard(),
@@ -917,7 +999,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Rollback failed',
+        title: tCurrent('toast.rollbackFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
       throw err;
@@ -929,20 +1011,28 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     if (!api) return;
     try {
       const res = await api.approveAllGlobal();
+      const approvedCount = res.approvedIds.length;
+      const skippedCount = res.skippedRedlineIds.length;
       get().pushToast({
-        tone: res.skippedRedlineIds.length > 0 ? 'warning' : 'success',
-        title: `Approved ${res.approvedIds.length} card${res.approvedIds.length === 1 ? '' : 's'}`,
+        tone: skippedCount > 0 ? 'warning' : 'success',
+        title: tCurrent('toast.approveAllCount', {
+          count: approvedCount,
+          cardWord: tCurrent(approvedCount === 1 ? 'toast.cardSingular' : 'toast.cardPlural'),
+        }),
         detail:
-          res.skippedRedlineIds.length > 0
-            ? `Skipped ${res.skippedRedlineIds.length} redline card${res.skippedRedlineIds.length === 1 ? '' : 's'} (explicit confirmation required).`
-            : 'No redline cards skipped.',
+          skippedCount > 0
+            ? tCurrent('toast.approveAllSkipped', {
+                count: skippedCount,
+                cardWord: tCurrent(skippedCount === 1 ? 'toast.cardSingular' : 'toast.cardPlural'),
+              })
+            : tCurrent('toast.approveAllNoSkip'),
       });
       await get().refreshDashboard();
       if (get().selectedFactoryId) await get().refreshFactory(get().selectedFactoryId!);
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Approve all failed',
+        title: tCurrent('toast.approveAllFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -957,17 +1047,23 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       const skipped = res.skippedRedlineIds.length;
       get().pushToast({
         tone: skipped > 0 ? 'warning' : 'success',
-        title: `Approved ${res.approvedIds.length} of ${plan.eligibleCount + plan.skippedRedlineCount} waiting cards`,
+        title: tCurrent('toast.approveAllFactoryTitle', {
+          approved: res.approvedIds.length,
+          total: plan.eligibleCount + plan.skippedRedlineCount,
+        }),
         detail:
           skipped > 0
-            ? `Skipped ${skipped} redline card${skipped === 1 ? '' : 's'} — open each card to confirm explicitly.`
-            : 'All waiting low-risk cards approved.',
+            ? tCurrent('toast.approveAllFactorySkipped', {
+                count: skipped,
+                cardWord: tCurrent(skipped === 1 ? 'toast.cardSingular' : 'toast.cardPlural'),
+              })
+            : tCurrent('toast.approveAllFactoryClean'),
       });
       await Promise.all([get().refreshFactory(factoryId), get().refreshDashboard()]);
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Approve all failed',
+        title: tCurrent('toast.approveAllFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -993,7 +1089,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Failed to message Lead',
+        title: tCurrent('toast.leadMsgFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
       throw err;
@@ -1002,12 +1098,12 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
 
   evaluateRule: async (body) => {
     const api = get().api;
-    if (!api) throw new Error('Not connected to daemon');
+    if (!api) throw new Error(tCurrent('error.notConnected'));
     const rule = await api.evaluateRule(body);
     await get().refreshRules();
     get().pushToast({
       tone: rule.verdict === 'AUTO_APPLY' ? 'success' : rule.verdict === 'NEEDS_YOU' ? 'warning' : 'info',
-      title: `Rule Steward verdict: ${rule.verdict}`,
+      title: tCurrent('toast.ruleEvaluated', { verdict: rule.verdict }),
       detail: rule.reason,
     });
     return rule;
@@ -1017,7 +1113,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     await api.approveRule(id);
-    get().pushToast({ tone: 'success', title: 'Rule approved and applied' });
+    get().pushToast({ tone: 'success', title: tCurrent('toast.ruleApproved') });
     await Promise.all([
       get().refreshRules(),
       get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
@@ -1029,7 +1125,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     await api.ignoreRule(id);
-    get().pushToast({ tone: 'info', title: 'Rule ignored' });
+    get().pushToast({ tone: 'info', title: tCurrent('toast.ruleIgnored') });
     await Promise.all([
       get().refreshRules(),
       get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
@@ -1041,7 +1137,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     await api.undoRule(id);
-    get().pushToast({ tone: 'warning', title: 'Rule reverted cleanly' });
+    get().pushToast({ tone: 'warning', title: tCurrent('toast.ruleUndone') });
     await Promise.all([
       get().refreshRules(),
       get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
@@ -1053,7 +1149,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     if (!api) return;
     const saved = await api.putRedlines(cfg);
     set({ redlines: saved });
-    get().pushToast({ tone: 'success', title: 'Redline policy saved' });
+    get().pushToast({ tone: 'success', title: tCurrent('toast.redlinesSaved') });
   },
 
   saveRouting: async (cfg) => {
@@ -1061,7 +1157,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     if (!api) return;
     const saved = await api.putRouting(cfg);
     set({ routing: saved });
-    get().pushToast({ tone: 'success', title: 'Role routing saved' });
+    get().pushToast({ tone: 'success', title: tCurrent('toast.routingSaved') });
   },
 
   toggleNightShift: async () => {
@@ -1071,12 +1167,12 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       set({ nightShiftActive: res.active });
       get().pushToast({
         tone: res.active ? 'success' : 'info',
-        title: res.active ? 'Night Shift armed (caffeinate active)' : 'Night Shift disarmed',
+        title: res.active ? tCurrent('toast.nightShiftArmed') : tCurrent('toast.nightShiftDisarmed'),
       });
     } catch (err) {
       get().pushToast({
         tone: 'error',
-        title: 'Power guard toggle failed',
+        title: tCurrent('toast.powerGuardFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }

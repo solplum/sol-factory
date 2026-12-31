@@ -1,10 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { FolderGit2, X } from 'lucide-react';
+import { localizeRepoKind } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { RepoKind } from '@/types';
 
+const REPO_KINDS: RepoKind[] = ['web', 'fullstack', 'cli', 'library'];
+
 export function AddRepoModal() {
+  const { locale, t } = useI18n();
   const open = useFactoryStore((s) => s.addRepoOpen);
   const setAddRepoOpen = useFactoryStore((s) => s.setAddRepoOpen);
   const createRepo = useFactoryStore((s) => s.createRepo);
@@ -45,7 +50,7 @@ export function AddRepoModal() {
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Failed to register repo',
+        title: t('toast.registerRepoFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -74,12 +79,13 @@ export function AddRepoModal() {
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-4">
               <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                 <FolderGit2 className="h-4 w-4 text-[var(--accent-primary)]" />
-                Register Repository
+                {t('addRepo.title')}
               </div>
               <button
                 type="button"
                 onClick={() => setAddRepoOpen(false)}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                aria-label={t('common.close')}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -88,46 +94,47 @@ export function AddRepoModal() {
             <div className="space-y-3 p-5 text-[11px] text-[var(--text-secondary)]">
               <div className="grid grid-cols-2 gap-3">
                 <label>
-                  Name
+                  {t('addRepo.name')}
                   <input
                     required
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="my-app"
+                    placeholder={t('addRepo.namePlaceholder')}
                     className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                   />
                 </label>
                 <label>
-                  Kind
+                  {t('addRepo.kind')}
                   <select
                     value={repoKind}
                     onChange={(e) => setRepoKind(e.target.value as RepoKind)}
                     className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none"
                   >
-                    <option value="web">web</option>
-                    <option value="fullstack">fullstack</option>
-                    <option value="cli">cli</option>
-                    <option value="library">library</option>
+                    {REPO_KINDS.map((k) => (
+                      <option key={k} value={k}>
+                        {localizeRepoKind(locale, k)}
+                      </option>
+                    ))}
                   </select>
                 </label>
               </div>
 
               <label className="block">
-                Local Absolute Path
+                {t('addRepo.localPath')}
                 <input
                   required
                   type="text"
                   value={rootPath}
                   onChange={(e) => setRootPath(e.target.value)}
-                  placeholder="/Users/you/workspace/my-app"
+                  placeholder={t('addRepo.localPathPlaceholder')}
                   className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                 />
               </label>
 
               <div className="grid grid-cols-2 gap-3">
                 <label>
-                  Default Branch
+                  {t('addRepo.defaultBranch')}
                   <input
                     type="text"
                     value={defaultBranch}
@@ -136,46 +143,46 @@ export function AddRepoModal() {
                   />
                 </label>
                 <label>
-                  Dev URL (optional)
+                  {t('addRepo.devUrl')}
                   <input
                     type="text"
                     value={devUrl}
                     onChange={(e) => setDevUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:3000"
+                    placeholder={t('addRepo.devUrlPlaceholder')}
                     className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 font-mono text-xs text-[var(--text-primary)] outline-none"
                   />
                 </label>
               </div>
 
               <label className="block">
-                Dev Command (optional)
+                {t('addRepo.devCommand')}
                 <input
                   type="text"
                   value={devCommand}
                   onChange={(e) => setDevCommand(e.target.value)}
-                  placeholder="pnpm dev"
+                  placeholder={t('addRepo.devCommandPlaceholder')}
                   className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 font-mono text-xs text-[var(--text-primary)] outline-none"
                 />
               </label>
 
               <div className="grid grid-cols-2 gap-3">
                 <label>
-                  Test Command
+                  {t('addRepo.testCommand')}
                   <input
                     type="text"
                     value={testCommand}
                     onChange={(e) => setTestCommand(e.target.value)}
-                    placeholder="pnpm test"
+                    placeholder={t('addRepo.testCommandPlaceholder')}
                     className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 font-mono text-xs text-[var(--text-primary)] outline-none"
                   />
                 </label>
                 <label>
-                  Lint Command
+                  {t('addRepo.lintCommand')}
                   <input
                     type="text"
                     value={lintCommand}
                     onChange={(e) => setLintCommand(e.target.value)}
-                    placeholder="pnpm lint"
+                    placeholder={t('addRepo.lintCommandPlaceholder')}
                     className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 font-mono text-xs text-[var(--text-primary)] outline-none"
                   />
                 </label>
@@ -188,7 +195,7 @@ export function AddRepoModal() {
                 onClick={() => setAddRepoOpen(false)}
                 className="rounded-lg border border-[var(--border-card)] px-3.5 py-1.5 text-xs text-[var(--text-secondary)]"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
@@ -196,7 +203,7 @@ export function AddRepoModal() {
                 className="rounded-lg px-4 py-1.5 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
                 style={{ backgroundColor: 'var(--accent-primary)' }}
               >
-                Register Repo
+                {t('addRepo.submit')}
               </button>
             </div>
           </motion.form>

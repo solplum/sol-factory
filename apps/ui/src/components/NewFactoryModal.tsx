@@ -11,28 +11,15 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { localizePreset } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { CompiledFactorySpec, FactoryPreset } from '@/types';
 
-const PRESET_SUGGESTIONS: Array<{ preset: FactoryPreset; label: string; prompt: string }> = [
-  {
-    preset: 'build_loop',
-    label: 'Build Loop',
-    prompt: 'Implement queued feature tasks in isolated worktrees, run tests, record proof videos, and send passing PRs to Needs you.',
-  },
-  {
-    preset: 'proof_lab',
-    label: 'Proof Lab',
-    prompt: 'Continuously verify key user flows in the browser with adversarial Breaker checks and Before/After proof videos.',
-  },
-  {
-    preset: 'slop_patrol',
-    label: 'Slop Patrol',
-    prompt: 'Hunt lint regressions, dead code, and small UI bugs nightly and batch verified fixes for morning approval.',
-  },
-];
+const PRESET_IDS: FactoryPreset[] = ['build_loop', 'proof_lab', 'slop_patrol'];
 
 export function NewFactoryModal() {
+  const { locale, t } = useI18n();
   const api = useFactoryStore((s) => s.api);
   const open = useFactoryStore((s) => s.newFactoryOpen);
   const dashboard = useFactoryStore((s) => s.dashboard);
@@ -59,6 +46,12 @@ export function NewFactoryModal() {
     setName('');
   };
 
+  const presetPrompt = (id: FactoryPreset) => {
+    if (id === 'proof_lab') return t('newFactory.presetPrompt.proof_lab');
+    if (id === 'slop_patrol') return t('newFactory.presetPrompt.slop_patrol');
+    return t('newFactory.presetPrompt.build_loop');
+  };
+
   const handleCompile = async (e: FormEvent) => {
     e.preventDefault();
     if (!api || !prompt.trim() || !effectiveRepoId || compiling) return;
@@ -67,18 +60,12 @@ export function NewFactoryModal() {
       const spec = await api.compileFactory(prompt.trim(), effectiveRepoId);
       setCompiled(spec);
       if (!name.trim()) {
-        setName(
-          preset === 'proof_lab'
-            ? 'Proof Lab'
-            : preset === 'slop_patrol'
-              ? 'Slop Patrol'
-              : 'Build Loop',
-        );
+        setName(localizePreset(locale, preset));
       }
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Compile failed',
+        title: t('toast.compileFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -92,7 +79,7 @@ export function NewFactoryModal() {
     try {
       const created = await createFactory({
         repoId: effectiveRepoId,
-        name: name.trim() || 'New Factory',
+        name: name.trim() || t('newFactory.defaultName'),
         preset,
         leadName: leadName.trim() || 'Daifuku',
         goal: compiled.goal,
@@ -103,7 +90,7 @@ export function NewFactoryModal() {
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Failed to start factory',
+        title: t('toast.startFactoryFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -113,16 +100,16 @@ export function NewFactoryModal() {
 
   const boxes = compiled
     ? [
-        { title: 'Goal', icon: Target, items: [compiled.goal] },
+        { title: t('newFactory.box.goal'), icon: Target, items: [compiled.goal] },
         {
-          title: 'Roles',
+          title: t('newFactory.box.roles'),
           icon: Users,
           items: compiled.roles.map((r) => `${r.roleName} (${r.engine} · ${r.effort})`),
         },
-        { title: 'Workflow', icon: GitBranch, items: compiled.workflow },
-        { title: 'Checks', icon: CheckCircle2, items: compiled.checks },
-        { title: 'Limits', icon: Shield, items: compiled.limits },
-        { title: 'Brain', icon: Brain, items: compiled.brain },
+        { title: t('newFactory.box.workflow'), icon: GitBranch, items: compiled.workflow },
+        { title: t('newFactory.box.checks'), icon: CheckCircle2, items: compiled.checks },
+        { title: t('newFactory.box.limits'), icon: Shield, items: compiled.limits },
+        { title: t('newFactory.box.brain'), icon: Brain, items: compiled.brain },
       ]
     : [];
 
@@ -148,10 +135,10 @@ export function NewFactoryModal() {
                 <Sparkles className="h-5 w-5 text-[var(--accent-primary)]" />
                 <div>
                   <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                    Compile a New Factory
+                    {t('newFactory.title')}
                   </h2>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    1 sentence in → 6-box autonomous spec out.
+                    {t('newFactory.subtitle')}
                   </p>
                 </div>
               </div>
@@ -159,6 +146,7 @@ export function NewFactoryModal() {
                 type="button"
                 onClick={resetAndClose}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                aria-label={t('common.close')}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -168,7 +156,7 @@ export function NewFactoryModal() {
               <form onSubmit={(e) => void handleCompile(e)} className="space-y-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <label className="text-[11px] text-[var(--text-secondary)]">
-                    Target Repo
+                    {t('newFactory.targetRepo')}
                     <select
                       value={effectiveRepoId}
                       onChange={(e) => setRepoId(e.target.value)}
@@ -181,24 +169,24 @@ export function NewFactoryModal() {
                           </option>
                         ))
                       ) : (
-                        <option value="">Register a repo first</option>
+                        <option value="">{t('newFactory.registerRepoFirst')}</option>
                       )}
                     </select>
                   </label>
 
                   <label className="text-[11px] text-[var(--text-secondary)]">
-                    Factory Name
+                    {t('newFactory.factoryName')}
                     <input
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="UI Proof Lab"
+                      placeholder={t('newFactory.factoryNamePlaceholder')}
                       className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                     />
                   </label>
 
                   <label className="text-[11px] text-[var(--text-secondary)]">
-                    Lead Bot
+                    {t('newFactory.leadBot')}
                     <select
                       value={leadName}
                       onChange={(e) => setLeadName(e.target.value)}
@@ -213,34 +201,33 @@ export function NewFactoryModal() {
                   </label>
                 </div>
 
-                {/* Preset quick fills */}
                 <div className="flex flex-wrap gap-1.5">
-                  {PRESET_SUGGESTIONS.map((item) => (
+                  {PRESET_IDS.map((id) => (
                     <button
-                      key={item.preset}
+                      key={id}
                       type="button"
                       onClick={() => {
-                        setPreset(item.preset);
-                        setPrompt(item.prompt);
+                        setPreset(id);
+                        setPrompt(presetPrompt(id));
                       }}
-                      className={`rounded-full border px-3 py-1 text-[11px] transition-colors ${
-                        preset === item.preset
+                      className={`whitespace-nowrap rounded-full border px-3 py-1 text-[11px] transition-colors ${
+                        preset === id
                           ? 'border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/14 text-[var(--accent-primary)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      {item.label}
+                      {localizePreset(locale, id)}
                     </button>
                   ))}
                 </div>
 
                 <label className="block text-[11px] text-[var(--text-secondary)]">
-                  Describe your factory in 1 sentence
+                  {t('newFactory.promptLabel')}
                   <textarea
                     rows={3}
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
-                    placeholder="e.g. Ship responsive checkout bugfixes overnight with real Before/After videos and hold anything touching billing behind Redline Shield."
+                    placeholder={t('newFactory.promptPlaceholder')}
                     className="mt-1 w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] px-3 py-2.5 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                   />
                 </label>
@@ -249,7 +236,7 @@ export function NewFactoryModal() {
                   <button
                     type="submit"
                     disabled={!prompt.trim() || !effectiveRepoId || compiling}
-                    className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
+                    className="flex items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
                     style={{ backgroundColor: 'var(--accent-primary)' }}
                   >
                     {compiling ? (
@@ -257,16 +244,15 @@ export function NewFactoryModal() {
                     ) : (
                       <Sparkles className="h-3.5 w-3.5" />
                     )}
-                    {compiled ? 'Re-compile Spec' : 'Compile 6-Box Spec'}
+                    {compiled ? t('newFactory.recompileBtn') : t('newFactory.compileBtn')}
                   </button>
                 </div>
               </form>
 
-              {/* Staggered 6-Box Spec Reveal */}
               {compiled && (
                 <div className="mt-6 border-t border-[var(--border-subtle)] pt-5">
                   <div className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--color-success)]">
-                    Compiled Factory Blueprint
+                    {t('newFactory.blueprintHeading')}
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {boxes.map((box, idx) => {
@@ -306,7 +292,7 @@ export function NewFactoryModal() {
                   onClick={resetAndClose}
                   className="rounded-xl border border-[var(--border-card)] px-4 py-2 text-xs text-[var(--text-secondary)]"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -316,7 +302,7 @@ export function NewFactoryModal() {
                   style={{ backgroundColor: 'var(--color-success)' }}
                 >
                   {starting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  Start the factory
+                  {t('newFactory.startBtn')}
                 </button>
               </div>
             )}

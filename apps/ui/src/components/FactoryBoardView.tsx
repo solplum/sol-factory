@@ -18,22 +18,23 @@ import {
 } from 'lucide-react';
 import { BotAvatar } from '@/components/BotAvatar';
 import { ComputersStrip } from '@/components/ComputersStrip';
+import { localizeApprovalMode, localizeColumn } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import { computeApproveAllPlan } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { Card, ColumnState } from '@/types';
 
-const COLUMNS: Array<{
+const COLUMN_DEFS: Array<{
   id: ColumnState;
-  label: string;
   accent?: string;
   highlight?: boolean;
 }> = [
-  { id: 'planned', label: 'Planned / Found' },
-  { id: 'building', label: 'Building / Fixing' },
-  { id: 'proving', label: 'Proving' },
-  { id: 'needs_you', label: 'Needs you', accent: 'var(--accent-primary)', highlight: true },
-  { id: 'merged', label: 'Merged', accent: 'var(--color-success)' },
+  { id: 'planned' },
+  { id: 'building' },
+  { id: 'proving' },
+  { id: 'needs_you', accent: 'var(--accent-primary)', highlight: true },
+  { id: 'merged', accent: 'var(--color-success)' },
 ];
 
 function KanbanCard({
@@ -43,6 +44,7 @@ function KanbanCard({
   card: Card;
   onOpen: (id: string) => void;
 }) {
+  const { locale, t } = useI18n();
   const isRedline = card.riskLevel === 'high_redline';
   const isNeedsYou = card.columnState === 'needs_you';
 
@@ -66,12 +68,12 @@ function KanbanCard({
         <div className="flex items-center gap-1">
           {isRedline && (
             <span
-              className="inline-flex items-center gap-0.5 rounded-full border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase"
+              className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase"
               style={{ color: 'var(--color-redline)' }}
-              title={card.riskReasons.join('; ') || 'High redline — explicit human confirmation required'}
+              title={card.riskReasons.join('; ') || t('board.redlineDefaultTooltip')}
             >
               <ShieldAlert className="h-2.5 w-2.5" />
-              Redline
+              {t('enum.risk.high_redline')}
             </span>
           )}
           {card.gatekeeperStatus && (
@@ -88,9 +90,9 @@ function KanbanCard({
             </span>
           )}
           {card.reverted && (
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-white/8 px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-white/8 px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
               <RotateCcw className="h-2.5 w-2.5" />
-              Reverted
+              {t('board.reverted')}
             </span>
           )}
         </div>
@@ -102,9 +104,11 @@ function KanbanCard({
 
       <div className="mt-2.5 flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
         <span className="truncate font-mono">
-          {card.assignedRole ?? card.branchName ?? 'unassigned'}
+          {card.assignedRole ?? card.branchName ?? t('board.unassigned')}
         </span>
-        <span className="shrink-0">{formatRelativeTime(card.updatedAt)}</span>
+        <span className="shrink-0 whitespace-nowrap">
+          {formatRelativeTime(card.updatedAt, locale)}
+        </span>
       </div>
     </motion.button>
   );
@@ -125,6 +129,7 @@ function KanbanColumn({
   cards: Card[];
   onOpenCard: (id: string) => void;
 }) {
+  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const useVirtual = cards.length > 24;
   const virtualizer = useVirtualizer({
@@ -146,14 +151,14 @@ function KanbanColumn({
       }`}
     >
       <div className="mb-2.5 flex items-center justify-between px-1">
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <span
-            className="h-2 w-2 rounded-full"
+            className="h-2 w-2 shrink-0 rounded-full"
             style={{ backgroundColor: accent ?? 'var(--text-muted)' }}
           />
-          <span className="text-xs font-semibold text-[var(--text-primary)]">{label}</span>
+          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">{label}</span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {highlight && redlineCount > 0 && (
             <span
               className="tabular-nums inline-flex items-center gap-0.5 rounded-full bg-[var(--color-redline)]/15 px-1.5 py-0.5 text-[10px] font-semibold"
@@ -172,7 +177,7 @@ function KanbanColumn({
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto pr-0.5">
         {cards.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-6 text-center text-[10px] text-[var(--text-muted)]">
-            {id === 'needs_you' ? 'Nothing waiting for your yes' : 'Empty'}
+            {id === 'needs_you' ? t('board.needsYouEmpty') : t('common.empty')}
           </div>
         ) : useVirtual ? (
           <div style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }}>
@@ -208,6 +213,7 @@ function KanbanColumn({
 }
 
 export function FactoryBoardView() {
+  const { locale, t } = useI18n();
   const factoryDetail = useFactoryStore((s) => s.factoryDetail);
   const setActiveView = useFactoryStore((s) => s.setActiveView);
   const openCard = useFactoryStore((s) => s.openCard);
@@ -249,13 +255,13 @@ export function FactoryBoardView() {
   if (!factoryDetail) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
-        <span>Select a factory from Factory Map to inspect its live board.</span>
+        <span>{t('board.emptyState')}</span>
         <button
           type="button"
           onClick={() => setActiveView('map')}
           className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-primary)]"
         >
-          ← Back to Factory Map
+          {t('board.backToMap')}
         </button>
       </div>
     );
@@ -278,7 +284,7 @@ export function FactoryBoardView() {
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Failed to queue task',
+        title: t('toast.queueFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -291,7 +297,6 @@ export function FactoryBoardView() {
 
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
-      {/* Subtle board wallpaper layer */}
       <div
         className="forge-wallpaper-layer"
         style={{
@@ -300,16 +305,15 @@ export function FactoryBoardView() {
         }}
       />
 
-      {/* Board Header */}
       <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/80 px-4 py-2.5 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={() => setActiveView('map')}
-            className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Factory map
+            {t('board.factoryMapBtn')}
           </button>
 
           <BotAvatar
@@ -324,21 +328,27 @@ export function FactoryBoardView() {
               <h1 className="truncate text-sm font-semibold text-[var(--text-primary)]">
                 {factory.name}
               </h1>
-              <span className="rounded-full border border-[var(--border-subtle)] bg-white/5 px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+              <span className="truncate rounded-full border border-[var(--border-subtle)] bg-white/5 px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                 {factory.leadName} · {repo.name}
               </span>
             </div>
             <div className="tabular-nums flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-              <span className="text-[var(--color-success)]">{factory.workingCount} working</span>
+              <span className="whitespace-nowrap text-[var(--color-success)]">
+                {t('board.workingCount', { count: factory.workingCount })}
+              </span>
               <span>·</span>
-              <span className={factory.needsYouCount > 0 ? 'text-[var(--accent-primary)] font-medium' : ''}>
-                {factory.needsYouCount} need you
+              <span
+                className={`whitespace-nowrap ${
+                  factory.needsYouCount > 0 ? 'font-medium text-[var(--accent-primary)]' : ''
+                }`}
+              >
+                {t('board.needYouCount', { count: factory.needsYouCount })}
               </span>
               {approvePlan.skippedRedlineCount > 0 && (
                 <>
                   <span>·</span>
-                  <span className="text-[var(--color-redline)] font-medium">
-                    {approvePlan.skippedRedlineCount} redline locked
+                  <span className="whitespace-nowrap font-medium text-[var(--color-redline)]">
+                    {t('board.redlineLocked', { count: approvePlan.skippedRedlineCount })}
                   </span>
                 </>
               )}
@@ -346,83 +356,76 @@ export function FactoryBoardView() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* AI Gatekeeper / Night Shift mode toggle */}
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={() => void toggleFactoryApprovalMode(factory)}
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+            className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
               factory.approvalMode === 'ai_gatekeeper_low_risk'
                 ? 'border-[var(--color-success)]/45 bg-[var(--color-success)]/12 text-[var(--color-success)]'
                 : 'border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
             }`}
-            title="Toggle between Human Gate (every change waits) and AI Gatekeeper (auto-merges low-risk PASS only; redlines always locked)."
+            title={t('board.approvalModeTitle')}
           >
             {factory.approvalMode === 'ai_gatekeeper_low_risk' ? (
-              <>
-                <Zap className="h-3 w-3" />
-                AI Gatekeeper
-              </>
+              <Zap className="h-3 w-3" />
             ) : (
-              <>
-                <ShieldCheck className="h-3 w-3" />
-                Human Gate
-              </>
+              <ShieldCheck className="h-3 w-3" />
             )}
+            {localizeApprovalMode(locale, factory.approvalMode)}
           </button>
 
-          {/* Start / Pause / Resume */}
           <button
             type="button"
             onClick={() => void toggleFactoryStatus(factory)}
-            className="flex items-center gap-1.5 rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]/60"
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]/60"
           >
             {factory.status === 'running' ? (
               <>
                 <Pause className="h-3 w-3 text-[var(--color-warning)]" />
-                Pause
+                {t('board.pause')}
               </>
             ) : (
               <>
                 <Play className="h-3 w-3 text-[var(--color-success)]" />
-                {factory.status === 'paused' ? 'Resume' : 'Start'}
+                {factory.status === 'paused' ? t('board.resume') : t('board.start')}
               </>
             )}
           </button>
 
-          {/* Approve All (explicitly shows how many redlines will be skipped) */}
           <button
             type="button"
             disabled={approvePlan.eligibleCount === 0}
             onClick={() => void approveAllFactory(factory.id)}
-            className="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11px] font-semibold text-[#0B0C0F] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[11px] font-semibold text-[#0B0C0F] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             style={{ backgroundColor: 'var(--accent-primary)' }}
             title={
               approvePlan.skippedRedlineCount > 0
-                ? `Will approve ${approvePlan.eligibleCount} low-risk card(s) and SKIP ${approvePlan.skippedRedlineCount} redline card(s).`
-                : `Approve ${approvePlan.eligibleCount} low-risk waiting card(s).`
+                ? t('board.approveAllTitleWithSkip', {
+                    eligible: approvePlan.eligibleCount,
+                    redlines: approvePlan.skippedRedlineCount,
+                  })
+                : t('board.approveAllTitleClean', { eligible: approvePlan.eligibleCount })
             }
           >
             <CheckCheck className="h-3.5 w-3.5" />
             <span className="tabular-nums">
-              Approve all ({approvePlan.eligibleCount})
+              {t('board.approveAll', { count: approvePlan.eligibleCount })}
             </span>
             {approvePlan.skippedRedlineCount > 0 && (
               <span className="rounded-full bg-black/20 px-1.5 py-0.5 text-[9px]">
-                skip {approvePlan.skippedRedlineCount} redline
+                {t('board.skipRedline', { count: approvePlan.skippedRedlineCount })}
               </span>
             )}
           </button>
         </div>
       </div>
 
-      {/* Main Content: Left Sidebar + 5-Column Kanban */}
       <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Sidebar: Goal / Memory / Working here */}
         <aside className="hidden w-64 shrink-0 flex-col gap-4 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 p-3.5 lg:flex">
           <section>
             <h2 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Goal
+              {t('board.goal')}
             </h2>
             <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
               {factory.goal}
@@ -436,7 +439,7 @@ export function FactoryBoardView() {
           <section>
             <div className="mb-1.5 flex items-center justify-between">
               <h2 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Memory ({memoryRules.length})
+                {t('board.memory', { count: memoryRules.length })}
               </h2>
             </div>
             <div className="space-y-2">
@@ -445,9 +448,9 @@ export function FactoryBoardView() {
                   key={rule.id}
                   className="rounded-xl border border-[var(--accent-primary)]/35 bg-[var(--accent-primary)]/8 p-2.5"
                 >
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="rounded bg-[var(--accent-primary)]/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--accent-primary)]">
-                      Needs you
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <span className="whitespace-nowrap rounded bg-[var(--accent-primary)]/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--accent-primary)]">
+                      {t('board.needsYouBadge')}
                     </span>
                     <span className="truncate font-mono text-[9px] text-[var(--text-muted)]">
                       {rule.targetFile ?? 'AGENTS.md'}
@@ -462,14 +465,14 @@ export function FactoryBoardView() {
                       onClick={() => void approveRule(rule.id)}
                       className="flex-1 rounded-md bg-[var(--accent-primary)] px-2 py-1 text-[10px] font-semibold text-[#0B0C0F]"
                     >
-                      Approve
+                      {t('common.approve')}
                     </button>
                     <button
                       type="button"
                       onClick={() => void ignoreRule(rule.id)}
                       className="rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
                     >
-                      Ignore
+                      {t('common.ignore')}
                     </button>
                   </div>
                 </div>
@@ -481,16 +484,16 @@ export function FactoryBoardView() {
                   className="rounded-xl border border-[var(--color-success)]/30 bg-[var(--bg-card)] p-2.5"
                 >
                   <div className="mb-1 flex items-center justify-between gap-1">
-                    <span className="rounded bg-[var(--color-success)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--color-success)]">
-                      New · Auto
+                    <span className="whitespace-nowrap rounded bg-[var(--color-success)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--color-success)]">
+                      {t('board.newAutoBadge')}
                     </span>
                     <button
                       type="button"
                       onClick={() => void undoRule(rule.id)}
-                      className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--color-warning)]"
+                      className="inline-flex items-center gap-0.5 whitespace-nowrap text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--color-warning)]"
                     >
                       <Undo2 className="h-2.5 w-2.5" />
-                      Undo
+                      {t('common.undo')}
                     </button>
                   </div>
                   <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
@@ -501,7 +504,7 @@ export function FactoryBoardView() {
 
               {pendingRules.length === 0 && recentAutoRules.length === 0 && (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-2.5 text-[10px] text-[var(--text-muted)]">
-                  Rule Steward saves verified lessons here when you give rejection feedback.
+                  {t('board.memoryEmpty')}
                 </div>
               )}
             </div>
@@ -509,11 +512,13 @@ export function FactoryBoardView() {
 
           <section>
             <h2 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Working here ({activeRuns.length})
+              {t('board.workingHere', { count: activeRuns.length })}
             </h2>
             <div className="space-y-1.5">
               {activeRuns.length === 0 ? (
-                <div className="text-[10px] text-[var(--text-muted)]">No active agent runs.</div>
+                <div className="text-[10px] text-[var(--text-muted)]">
+                  {t('board.noActiveRuns')}
+                </div>
               ) : (
                 activeRuns.map((run) => (
                   <div
@@ -546,33 +551,31 @@ export function FactoryBoardView() {
           </section>
         </aside>
 
-        {/* Right: Quick Add/Drop Bar + 5-Column Kanban */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-3">
-          {/* Quick Input Bar */}
           <form onSubmit={(e) => void handleQuickSubmit(e)} className="mb-3 flex items-center gap-2">
             <div className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5 text-[10px]">
               <button
                 type="button"
                 onClick={() => setQuickMode('card')}
-                className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                className={`whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors ${
                   quickMode === 'card'
                     ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                     : 'text-[var(--text-muted)]'
                 }`}
               >
-                + Add card
+                {t('board.addCard')}
               </button>
               <button
                 type="button"
                 onClick={() => setQuickMode('drop')}
-                className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors ${
                   quickMode === 'drop'
                     ? 'bg-[var(--accent-primary)]/18 text-[var(--accent-primary)]'
                     : 'text-[var(--text-muted)]'
                 }`}
               >
                 <Sparkles className="h-2.5 w-2.5" />
-                Quick Drop
+                {t('board.quickDrop')}
               </button>
             </div>
             <input
@@ -581,38 +584,37 @@ export function FactoryBoardView() {
               onChange={(e) => setQuickInput(e.target.value)}
               placeholder={
                 quickMode === 'drop'
-                  ? 'Drop messy notes, Slack threads, or bullet lists to auto-split into cards…'
-                  : 'Add a task card to Planned / Found…'
+                  ? t('board.quickDropPlaceholder')
+                  : t('board.addCardPlaceholder')
               }
               className="flex-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
             />
             <button
               type="submit"
               disabled={!quickInput.trim() || submitting}
-              className="flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
               style={{ backgroundColor: 'var(--accent-primary)' }}
             >
               <Plus className="h-3.5 w-3.5" />
-              Queue
+              {t('board.queueBtn')}
             </button>
             <button
               type="button"
               onClick={() => void syncGithub(repo.id, factory.id)}
-              className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              title="Sync GitHub issues & PRs via gh CLI"
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              title={t('board.syncGhTitle')}
             >
               <RefreshCw className="h-3 w-3" />
-              Sync GH
+              {t('board.syncGh')}
             </button>
           </form>
 
-          {/* 5-Column Spring Kanban */}
           <div className="grid min-h-0 flex-1 grid-cols-5 gap-2.5 overflow-x-auto">
-            {COLUMNS.map((col) => (
+            {COLUMN_DEFS.map((col) => (
               <KanbanColumn
                 key={col.id}
                 id={col.id}
-                label={col.label}
+                label={localizeColumn(locale, col.id)}
                 highlight={col.highlight}
                 accent={col.accent}
                 cards={grouped[col.id]}
@@ -623,7 +625,6 @@ export function FactoryBoardView() {
         </div>
       </div>
 
-      {/* Bottom Docked 4-Pane Live Computers Strip */}
       <ComputersStrip
         factory={factory}
         activeRuns={activeRuns}

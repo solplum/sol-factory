@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
+import { localizePane, localizeRole, localizeWsStatus, tCurrent } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import { decodeBase64ToBytes, formatRelativeTime } from '@/lib/format';
 import { subscribeTerminalChunks, useFactoryStore } from '@/store/factoryStore';
 import type { AgentRun, ExpandedPaneKind, Factory, LeadMessage, ProofArtifact } from '@/types';
@@ -37,6 +39,7 @@ function LiveBrowserCanvas({
   expanded: boolean;
   onExpand?: () => void;
 }) {
+  const { t } = useI18n();
   const api = useFactoryStore((s) => s.api);
   const browserFrames = useFactoryStore((s) => s.browserFrames);
   const pushToast = useFactoryStore((s) => s.pushToast);
@@ -55,7 +58,7 @@ function LiveBrowserCanvas({
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Browser takeover error',
+        title: t('toast.browserTakeoverError'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -71,7 +74,7 @@ function LiveBrowserCanvas({
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Takeover click failed',
+        title: t('toast.takeoverClickFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -80,36 +83,36 @@ function LiveBrowserCanvas({
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)]">
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
-          <Globe className="h-3.5 w-3.5 text-[var(--color-link)]" />
-          <span className="truncate">Live Browser</span>
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
+          <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--color-link)]" />
+          <span className="truncate">{t('computers.liveBrowser')}</span>
           {frame && (
-            <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
-              step {frame.stepIndex}/{frame.totalSteps}
+            <span className="tabular-nums shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+              {t('computers.stepCounter', { step: frame.stepIndex, total: frame.totalSteps })}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {run && (
             <button
               type="button"
               onClick={() => void handleTogglePause()}
-              className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 paused
                   ? 'bg-[var(--accent-primary)] text-[#0B0C0F]'
                   : 'bg-white/6 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               {paused ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
-              {paused ? 'Resume' : 'Takeover'}
+              {paused ? t('computers.resume') : t('computers.takeover')}
             </button>
           )}
           {onExpand && (
             <button
               type="button"
               onClick={onExpand}
-              title="Expand Live Browser"
-              aria-label="Expand Live Browser"
+              title={t('computers.expandBrowser')}
+              aria-label={t('computers.expandBrowser')}
               className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-white/8 hover:text-[var(--text-primary)]"
             >
               <Maximize2 className="h-3 w-3" />
@@ -129,11 +132,10 @@ function LiveBrowserCanvas({
             <img
               ref={imgRef}
               src={`data:image/jpeg;base64,${frame.jpegBase64}`}
-              alt="Live CDP browser viewport"
+              alt={t('computers.viewportAlt')}
               className="h-full w-full object-contain"
               draggable={false}
             />
-            {/* Floating Agent cursor badge */}
             <div
               className="pointer-events-none absolute -translate-x-1 -translate-y-1 transition-all duration-150"
               style={{
@@ -149,12 +151,12 @@ function LiveBrowserCanvas({
                 className="ml-2 inline-block whitespace-nowrap rounded-full px-1.5 py-0.5 text-[9px] font-semibold text-[#0B0C0F] shadow-lg"
                 style={{ backgroundColor: 'var(--accent-primary)' }}
               >
-                {frame.cursor.label || 'App tester'}
+                {frame.cursor.label || t('computers.defaultCursor')}
               </span>
             </div>
             {paused && (
               <div className="pointer-events-none absolute bottom-2 left-2 rounded-md border border-[var(--accent-primary)]/60 bg-black/80 px-2 py-0.5 text-[10px] font-medium text-[var(--accent-primary)] backdrop-blur">
-                Human takeover active — click anywhere to forward input
+                {t('computers.takeoverBanner')}
               </div>
             )}
           </>
@@ -162,7 +164,9 @@ function LiveBrowserCanvas({
           <div className="px-4 text-center">
             <Globe className="mx-auto mb-1.5 h-5 w-5 text-[var(--text-muted)]" />
             <div className="text-[11px] text-[var(--text-secondary)]">
-              {run ? `Waiting for CDP frames (${run.roleName})…` : 'No active browser session'}
+              {run
+                ? t('computers.waitingCdp', { role: run.roleName })
+                : t('computers.noBrowserSession')}
             </div>
           </div>
         )}
@@ -180,6 +184,7 @@ function LiveTerminalPane({
   expanded: boolean;
   onExpand?: () => void;
 }) {
+  const { locale, t } = useI18n();
   const api = useFactoryStore((s) => s.api);
   const ws = useFactoryStore((s) => s.ws);
   const wsStatus = useFactoryStore((s) => s.wsStatus);
@@ -197,15 +202,15 @@ function LiveTerminalPane({
       fontSize: expanded ? 12 : 10.5,
       fontFamily: '"SF Mono", "JetBrains Mono", Menlo, monospace',
       theme: {
-        background: getComputedStyle(document.documentElement)
-          .getPropertyValue('--bg-terminal')
-          .trim() || '#090B0E',
-        foreground: getComputedStyle(document.documentElement)
-          .getPropertyValue('--text-primary')
-          .trim() || '#F2F3F5',
-        cursor: getComputedStyle(document.documentElement)
-          .getPropertyValue('--accent-primary')
-          .trim() || '#F97316',
+        background:
+          getComputedStyle(document.documentElement).getPropertyValue('--bg-terminal').trim() ||
+          '#090B0E',
+        foreground:
+          getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim() ||
+          '#F2F3F5',
+        cursor:
+          getComputedStyle(document.documentElement).getPropertyValue('--accent-primary').trim() ||
+          '#F97316',
       },
       convertEol: true,
       scrollback: 2500,
@@ -226,7 +231,7 @@ function LiveTerminalPane({
       const sent = ws?.sendPtyInput(run.id, data);
       if (!sent && api) {
         void api.sendPtyInput(run.id, data).catch(() => {
-          term.writeln('\r\n\x1b[31m[pty input failed — daemon unavailable]\x1b[0m');
+          term.writeln(`\r\n\x1b[31m${tCurrent('computers.ptyInputFailed')}\x1b[0m`);
         });
       }
     });
@@ -252,7 +257,6 @@ function LiveTerminalPane({
     };
   }, [run?.id, expanded, api, ws]);
 
-  // Hydrate initial log chunks & subscribe to live WS chunks
   useEffect(() => {
     const term = termRef.current;
     if (!term || !run) return;
@@ -292,26 +296,30 @@ function LiveTerminalPane({
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)]">
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
-          <TerminalSquare className="h-3.5 w-3.5 text-[var(--color-success)]" />
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
+          <TerminalSquare className="h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
           <span className="truncate">
-            {run ? `${run.roleName} · ${run.engine}` : 'Live Terminal'}
+            {run ? `${run.roleName} · ${run.engine}` : t('computers.liveTerminal')}
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <span
-            className={`text-[9px] font-semibold uppercase tracking-wider ${
+            className={`whitespace-nowrap text-[9px] font-semibold uppercase tracking-wider ${
               wsStatus === 'open' ? 'text-[var(--color-success)]' : 'text-[var(--color-warning)]'
             }`}
           >
-            {run ? (wsStatus === 'open' ? 'PTY live' : wsStatus) : 'Idle'}
+            {run
+              ? wsStatus === 'open'
+                ? t('computers.ptyLive')
+                : localizeWsStatus(locale, wsStatus)
+              : t('computers.ptyIdle')}
           </span>
           {onExpand && (
             <button
               type="button"
               onClick={onExpand}
-              title="Expand Live Terminal"
-              aria-label="Expand Live Terminal"
+              title={t('computers.expandTerminal')}
+              aria-label={t('computers.expandTerminal')}
               className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-white/8 hover:text-[var(--text-primary)]"
             >
               <Maximize2 className="h-3 w-3" />
@@ -326,7 +334,7 @@ function LiveTerminalPane({
           <div className="flex h-full flex-col items-center justify-center p-4 text-center">
             <TerminalSquare className="mb-1.5 h-5 w-5 text-[var(--text-muted)]" />
             <div className="text-[11px] text-[var(--text-secondary)]">
-              No active PTY session running
+              {t('computers.noPtySession')}
             </div>
           </div>
         ) : (
@@ -350,6 +358,7 @@ function LeadCommandPane({
   expanded: boolean;
   onExpand?: () => void;
 }) {
+  const { locale, t } = useI18n();
   const sendLeadMessage = useFactoryStore((s) => s.sendLeadMessage);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -373,7 +382,6 @@ function LeadCommandPane({
     }
   };
 
-  // Real spark bars derived strictly from live run count / mergedToday
   const sparkValues = [
     activeRuns.length > 0 ? 70 : 18,
     Math.min(100, 20 + factory.workingCount * 22),
@@ -386,11 +394,13 @@ function LeadCommandPane({
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)]">
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
-          <Bot className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-          <span className="truncate">{factory.leadName} · Lead</span>
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
+          <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+          <span className="truncate">
+            {factory.leadName} · {t('common.lead')}
+          </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <div className="flex h-3.5 items-end gap-0.5">
             {sparkValues.map((v, i) => (
               <span
@@ -409,8 +419,8 @@ function LeadCommandPane({
             <button
               type="button"
               onClick={onExpand}
-              title="Expand Lead Command"
-              aria-label="Expand Lead Command"
+              title={t('computers.expandLead')}
+              aria-label={t('computers.expandLead')}
               className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-white/8 hover:text-[var(--text-primary)]"
             >
               <Maximize2 className="h-3 w-3" />
@@ -426,7 +436,7 @@ function LeadCommandPane({
         {leadMessages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center py-4 text-center text-[11px] text-[var(--text-muted)]">
             <Activity className="mb-1 h-4 w-4" />
-            Steer {factory.leadName} inline to reprioritize or pause work.
+            {t('computers.steerLeadEmpty', { name: factory.leadName })}
           </div>
         ) : (
           leadMessages.map((m) => (
@@ -440,9 +450,9 @@ function LeadCommandPane({
                     : 'mr-4 border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
               }`}
             >
-              <div className="flex items-center justify-between gap-2 text-[9px] text-[var(--text-muted)] mb-0.5">
-                <span className="font-semibold uppercase">{m.role === 'user' ? 'You' : m.role}</span>
-                <span>{formatRelativeTime(m.ts)}</span>
+              <div className="mb-0.5 flex items-center justify-between gap-2 text-[9px] text-[var(--text-muted)]">
+                <span className="font-semibold uppercase">{localizeRole(locale, m.role)}</span>
+                <span>{formatRelativeTime(m.ts, locale)}</span>
               </div>
               <div>{m.text}</div>
             </div>
@@ -458,7 +468,7 @@ function LeadCommandPane({
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={`Message ${factory.leadName}…`}
+          placeholder={t('computers.messageLeadPlaceholder', { name: factory.leadName })}
           className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-terminal)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
         />
         <button
@@ -466,7 +476,7 @@ function LeadCommandPane({
           disabled={!draft.trim() || sending}
           className="flex h-6 w-6 items-center justify-center rounded-md text-[#0B0C0F] disabled:opacity-40"
           style={{ backgroundColor: 'var(--accent-primary)' }}
-          aria-label="Send steer message to lead"
+          aria-label={t('computers.sendLeadAria')}
         >
           <Send className="h-3 w-3" />
         </button>
@@ -481,6 +491,7 @@ export function ComputersStrip({
   leadMessages,
   proofArtifacts = [],
 }: ComputersStripProps) {
+  const { locale, t } = useI18n();
   const api = useFactoryStore((s) => s.api);
   const expandedPane = useFactoryStore((s) => s.expandedPane);
   const setExpandedPane = useFactoryStore((s) => s.setExpandedPane);
@@ -519,11 +530,11 @@ export function ComputersStrip({
       return (
         <div className="flex h-full flex-col overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)]">
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
-              <Video className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-              <span>Before / After Proof</span>
+            <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
+              <Video className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+              <span className="truncate">{t('computers.proofHeader')}</span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <span className="font-mono text-[9px] uppercase text-[var(--text-muted)]">
                 H.264 206
               </span>
@@ -531,8 +542,8 @@ export function ComputersStrip({
                 <button
                   type="button"
                   onClick={expandFn}
-                  title="Expand Proof Recorder"
-                  aria-label="Expand Proof Recorder"
+                  title={t('computers.expandRecorder')}
+                  aria-label={t('computers.expandRecorder')}
                   className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-white/8 hover:text-[var(--text-primary)]"
                 >
                   <Maximize2 className="h-3 w-3" />
@@ -547,7 +558,7 @@ export function ComputersStrip({
               proofUrl={latestProofUrls.proof}
               durationMs={latestProofUrls.durationMs}
               compact={!expanded}
-              label="Latest proof"
+              label={t('computers.latestProof')}
             />
           </div>
         </div>
@@ -564,23 +575,24 @@ export function ComputersStrip({
     );
   };
 
-  const panes: Array<{ kind: Exclude<ExpandedPaneKind, null>; title: string }> = [
-    { kind: 'browser', title: 'Live Browser' },
-    { kind: 'terminal', title: 'Live Terminal' },
-    { kind: 'recorder', title: 'Proof Recorder' },
-    { kind: 'lead', title: 'Lead Command' },
-  ];
+  const paneKinds: Array<Exclude<ExpandedPaneKind, null>> = ['browser', 'terminal', 'recorder', 'lead'];
 
   return (
     <>
       <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/95 px-4 py-2.5">
         <div className="mb-1.5 flex items-center justify-between">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Live Computers · {activeRuns.length} active session{activeRuns.length === 1 ? '' : 's'}
+            {t('computers.header', {
+              count: activeRuns.length,
+              sessionWord:
+                activeRuns.length === 1
+                  ? t('computers.sessionSingular')
+                  : t('computers.sessionPlural'),
+            })}
           </span>
         </div>
         <div className="grid h-[196px] grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-4">
-          {panes.map(({ kind }) => (
+          {paneKinds.map((kind) => (
             <div key={kind} className="relative h-full min-h-0">
               {renderPane(kind, false)}
             </div>
@@ -588,7 +600,6 @@ export function ComputersStrip({
         </div>
       </div>
 
-      {/* Focus Expansion Modal */}
       <AnimatePresence>
         {expandedPane && (
           <motion.div
@@ -608,7 +619,7 @@ export function ComputersStrip({
             >
               <div className="mb-2 flex items-center justify-between px-1">
                 <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                  Focus Mode — {expandedPane}
+                  {t('computers.focusModeTitle', { pane: localizePane(locale, expandedPane) })}
                 </span>
                 <button
                   type="button"
@@ -616,7 +627,7 @@ export function ComputersStrip({
                   className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <Minimize2 className="h-3.5 w-3.5" />
-                  Close
+                  {t('common.close')}
                   <X className="ml-1 h-3.5 w-3.5" />
                 </button>
               </div>

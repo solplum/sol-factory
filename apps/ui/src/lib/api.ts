@@ -1,3 +1,4 @@
+import { tCurrent } from '@/i18n';
 import type {
   AgentRun,
   ApproveAllPlan,
@@ -30,7 +31,7 @@ export class ApiError extends Error {
   detail: string;
 
   constructor(status: number, path: string, detail: string) {
-    super(`API ${status} on ${path}: ${detail}`);
+    super(tCurrent('error.api', { status, path, detail }));
     this.name = 'ApiError';
     this.status = status;
     this.path = path;
@@ -90,7 +91,7 @@ export class SolFactoryApi {
     }
     const res = await fetch(url, { ...init, headers });
     if (!res.ok) {
-      let detail = res.statusText || 'Request failed';
+      let detail = res.statusText || tCurrent('error.requestFailed');
       try {
         const text = await res.text();
         if (text) {

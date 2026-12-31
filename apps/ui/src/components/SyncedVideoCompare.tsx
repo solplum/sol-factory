@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Columns2, Pause, Play, SlidersHorizontal, Video } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 import { formatDurationMs } from '@/lib/format';
 
 export interface SyncedVideoCompareProps {
@@ -35,6 +36,7 @@ export function SyncedVideoCompare({
   compact = false,
   label,
 }: SyncedVideoCompareProps) {
+  const { t } = useI18n();
   const hasPair = Boolean(beforeUrl && afterUrl);
   const singleSrc = proofUrl || afterUrl || beforeUrl || null;
 
@@ -125,11 +127,11 @@ export function SyncedVideoCompare({
       >
         <Video className="mb-2 h-5 w-5 text-[var(--text-muted)]" />
         <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-          No proof video captured yet
+          {t('video.noProof')}
         </div>
         {!compact && (
           <div className="mt-1 text-[10px] text-[var(--text-muted)]">
-            Proof recordings stream live over HTTP 206 once the prover finishes.
+            {t('video.noProofHint')}
           </div>
         )}
       </div>
@@ -138,11 +140,9 @@ export function SyncedVideoCompare({
 
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)]">
-      {/* Stage */}
       <div className={`relative w-full overflow-hidden bg-black ${compact ? 'min-h-[104px] flex-1' : 'aspect-video'}`}>
         {hasPair && mode === 'split' ? (
           <>
-            {/* AFTER (base layer) */}
             <video
               ref={afterRef}
               src={afterUrl!}
@@ -153,7 +153,6 @@ export function SyncedVideoCompare({
               preload="metadata"
               className="absolute inset-0 h-full w-full object-contain"
             />
-            {/* BEFORE (clipped overlay) */}
             <div
               className="absolute inset-0 overflow-hidden"
               style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
@@ -173,7 +172,6 @@ export function SyncedVideoCompare({
               />
             </div>
 
-            {/* Divider line */}
             <div
               className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-[var(--accent-primary)] shadow-[0_0_12px_var(--accent-primary)]"
               style={{ left: `${splitPct}%` }}
@@ -183,25 +181,23 @@ export function SyncedVideoCompare({
               </div>
             </div>
 
-            {/* Labels */}
             <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white/90 backdrop-blur">
-              Before
+              {t('video.before')}
             </span>
             <span
               className="pointer-events-none absolute top-2 right-2 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[#0B0C0F] backdrop-blur"
               style={{ backgroundColor: 'var(--accent-primary)' }}
             >
-              After
+              {t('video.after')}
             </span>
 
-            {/* Invisible range slider across stage */}
             <input
               type="range"
               min={0}
               max={100}
               value={splitPct}
               onChange={(e) => setSplitPct(Number(e.target.value))}
-              aria-label="Before and after split divider"
+              aria-label={t('video.splitDividerAria')}
               className="absolute inset-0 h-full w-full cursor-ew-resize opacity-0"
             />
           </>
@@ -221,7 +217,7 @@ export function SyncedVideoCompare({
                 className="h-full w-full object-contain"
               />
               <span className="absolute top-1.5 left-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-white/90">
-                Before
+                {t('video.before')}
               </span>
             </div>
             <div className="relative h-full bg-black">
@@ -239,7 +235,7 @@ export function SyncedVideoCompare({
                 className="absolute top-1.5 right-1.5 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[#0B0C0F]"
                 style={{ backgroundColor: 'var(--accent-primary)' }}
               >
-                After
+                {t('video.after')}
               </span>
             </div>
           </div>
@@ -267,13 +263,12 @@ export function SyncedVideoCompare({
         )}
       </div>
 
-      {/* Transport bar */}
       <div className="flex items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
         <button
           type="button"
           onClick={togglePlay}
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--accent-primary)] hover:text-[#0B0C0F]"
-          aria-label={playing ? 'Pause proof video' : 'Play proof video'}
+          aria-label={playing ? t('video.pauseAria') : t('video.playAria')}
         >
           {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
         </button>
@@ -285,7 +280,7 @@ export function SyncedVideoCompare({
           step={0.1}
           value={progress}
           onChange={(e) => handleScrub(Number(e.target.value))}
-          aria-label="Scrub proof playback"
+          aria-label={t('video.scrubAria')}
           className="h-1 flex-1 cursor-pointer accent-[var(--accent-primary)]"
         />
 
@@ -298,7 +293,7 @@ export function SyncedVideoCompare({
             type="button"
             onClick={() => setSpeed((s) => (s === 1 ? 1.5 : s === 1.5 ? 2 : 1))}
             className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            title="Playback speed"
+            title={t('video.speedTitle')}
           >
             {speed}x
           </button>
@@ -314,7 +309,7 @@ export function SyncedVideoCompare({
                   ? 'bg-[var(--accent-primary)] text-[#0B0C0F]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
-              title="Split scrubber mode"
+              title={t('video.splitModeTitle')}
             >
               <SlidersHorizontal className="h-3 w-3" />
             </button>
@@ -326,7 +321,7 @@ export function SyncedVideoCompare({
                   ? 'bg-[var(--accent-primary)] text-[#0B0C0F]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
-              title="Side-by-side mode"
+              title={t('video.sideBySideTitle')}
             >
               <Columns2 className="h-3 w-3" />
             </button>

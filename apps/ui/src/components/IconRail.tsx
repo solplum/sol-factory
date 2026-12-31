@@ -6,6 +6,7 @@ import {
   Settings,
   Sunrise,
 } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { ActiveView } from '@/types';
 
@@ -18,6 +19,7 @@ interface RailItem {
 }
 
 export function IconRail() {
+  const { t } = useI18n();
   const activeView = useFactoryStore((s) => s.activeView);
   const selectedFactoryId = useFactoryStore((s) => s.selectedFactoryId);
   const dashboard = useFactoryStore((s) => s.dashboard);
@@ -35,26 +37,26 @@ export function IconRail() {
   const items: RailItem[] = [
     {
       id: 'map',
-      label: 'Factory Map',
+      label: t('nav.map'),
       icon: MapIcon,
     },
     {
       id: 'board',
-      label: 'Active Board',
+      label: t('nav.board'),
       icon: KanbanSquare,
       badge: needsYouCount > 0 ? needsYouCount : undefined,
       badgeTone: redlineCount > 0 ? 'red' : 'amber',
     },
     {
       id: 'briefing',
-      label: 'Morning Briefing',
+      label: t('nav.briefing'),
       icon: Sunrise,
       badge: briefing ? briefing.pendingRedlines.length || undefined : undefined,
       badgeTone: 'red',
     },
     {
       id: 'rules',
-      label: 'Rule Steward Audit',
+      label: t('nav.rules'),
       icon: ScrollText,
       badge: pendingRulesCount > 0 ? pendingRulesCount : undefined,
       badgeTone: 'amber',
@@ -62,8 +64,8 @@ export function IconRail() {
   ];
 
   const bottomItems: RailItem[] = [
-    { id: 'themes', label: 'Theme Studio', icon: Palette },
-    { id: 'settings', label: 'Compliance & Settings', icon: Settings },
+    { id: 'themes', label: t('nav.themes'), icon: Palette },
+    { id: 'settings', label: t('nav.settings'), icon: Settings },
   ];
 
   const handleClick = (id: RailItem['id']) => {
@@ -86,10 +88,9 @@ export function IconRail() {
   return (
     <aside
       className="flex h-full w-14 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] py-3"
-      aria-label="Primary navigation"
+      aria-label={t('nav.primary')}
     >
       <div className="flex flex-col items-center gap-2">
-        {/* Brand spark mark */}
         <button
           type="button"
           onClick={() => setActiveView('map')}

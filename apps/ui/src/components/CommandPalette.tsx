@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  Globe,
   KanbanSquare,
   Map as MapIcon,
   Moon,
@@ -11,6 +12,8 @@ import {
   Sparkles,
   Sunrise,
 } from 'lucide-react';
+import { localizeColumn } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 
 interface PaletteAction {
@@ -23,6 +26,7 @@ interface PaletteAction {
 }
 
 export function CommandPalette() {
+  const { locale, setLocale, t } = useI18n();
   const open = useFactoryStore((s) => s.commandPaletteOpen);
   const setOpen = useFactoryStore((s) => s.setCommandPaletteOpen);
   const setActiveView = useFactoryStore((s) => s.setActiveView);
@@ -60,64 +64,78 @@ export function CommandPalette() {
   }, [open]);
 
   const actions = useMemo<PaletteAction[]>(() => {
+    const nextLocale = locale === 'zh-CN' ? 'en-US' : 'zh-CN';
+    const nextLabel = nextLocale === 'zh-CN' ? t('common.languageZh') : t('common.languageEn');
+
     const list: PaletteAction[] = [
       {
         id: 'nav-map',
-        group: 'Navigate',
-        label: 'Factory Map',
+        group: t('palette.group.navigate'),
+        label: t('nav.map'),
         icon: MapIcon,
         run: () => setActiveView('map'),
       },
       {
         id: 'nav-briefing',
-        group: 'Navigate',
-        label: 'Morning Briefing',
+        group: t('palette.group.navigate'),
+        label: t('nav.briefing'),
         icon: Sunrise,
         run: () => setActiveView('briefing'),
       },
       {
         id: 'nav-rules',
-        group: 'Navigate',
-        label: 'Rule Steward Audit',
+        group: t('palette.group.navigate'),
+        label: t('nav.rules'),
         icon: ScrollText,
         run: () => setActiveView('rules'),
       },
       {
         id: 'nav-themes',
-        group: 'Navigate',
-        label: 'Theme Studio',
+        group: t('palette.group.navigate'),
+        label: t('nav.themes'),
         icon: Palette,
         run: () => setThemeStudioOpen(true),
       },
       {
         id: 'nav-settings',
-        group: 'Navigate',
-        label: 'Compliance & Settings',
+        group: t('palette.group.navigate'),
+        label: t('nav.settings'),
         icon: Settings,
         run: () => setActiveView('settings'),
       },
       {
         id: 'act-new-factory',
-        group: 'Actions',
-        label: 'New Factory (1-sentence compile)',
+        group: t('palette.group.actions'),
+        label: t('palette.newFactory'),
         icon: Sparkles,
         run: () => setNewFactoryOpen(true),
       },
       {
         id: 'act-night-shift',
-        group: 'Actions',
-        label: 'Toggle Night Shift (caffeinate)',
+        group: t('palette.group.actions'),
+        label: t('palette.toggleNightShift'),
         icon: Moon,
         run: () => void toggleNightShift(),
+      },
+      {
+        id: 'act-switch-locale',
+        group: t('palette.group.actions'),
+        label: t('palette.switchLanguage', { next: nextLabel }),
+        icon: Globe,
+        run: () => void setLocale(nextLocale),
       },
     ];
 
     for (const f of dashboard?.factories ?? []) {
       list.push({
         id: `fac-${f.id}`,
-        group: 'Factories',
+        group: t('palette.group.factories'),
         label: f.name,
-        subtitle: `Lead: ${f.leadName} · ${f.workingCount} working · ${f.needsYouCount} need you`,
+        subtitle: t('palette.factorySubtitle', {
+          lead: f.leadName,
+          working: f.workingCount,
+          needsYou: f.needsYouCount,
+        }),
         icon: KanbanSquare,
         run: () => void openFactory(f.id),
       });
@@ -126,9 +144,11 @@ export function CommandPalette() {
     for (const c of factoryDetail?.cards ?? []) {
       list.push({
         id: `card-${c.id}`,
-        group: 'Cards',
+        group: t('palette.group.cards'),
         label: `#${c.seqNumber} ${c.title}`,
-        subtitle: `${c.columnState}${c.riskLevel === 'high_redline' ? ' · REDLINE' : ''}`,
+        subtitle: `${localizeColumn(locale, c.columnState)}${
+          c.riskLevel === 'high_redline' ? ` · ${t('enum.risk.high_redline')}` : ''
+        }`,
         icon: Search,
         run: () => void openCard(c.id),
       });
@@ -138,11 +158,14 @@ export function CommandPalette() {
   }, [
     dashboard?.factories,
     factoryDetail?.cards,
+    locale,
     openCard,
     openFactory,
     setActiveView,
+    setLocale,
     setNewFactoryOpen,
     setThemeStudioOpen,
+    t,
     toggleNightShift,
   ]);
 
@@ -167,7 +190,7 @@ export function CommandPalette() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={() => setOpen(false)}
-          className="fixed inset-0 z-[70] flex items-start justify-center bg-black/65 pt-[14vh] px-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[70] flex items-start justify-center bg-black/65 px-4 pt-[14vh] backdrop-blur-sm"
         >
           <motion.div
             initial={{ scale: 0.96, y: -8 }}
@@ -183,7 +206,7 @@ export function CommandPalette() {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Jump to a factory, card, setting, or type a task to Quick Drop…"
+                placeholder={t('palette.placeholder')}
                 className="flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
               />
               <kbd className="rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
@@ -203,7 +226,7 @@ export function CommandPalette() {
                 >
                   <Sparkles className="h-4 w-4 shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold">Quick Drop task</div>
+                    <div className="font-semibold">{t('palette.quickDropTitle')}</div>
                     <div className="truncate text-[11px] opacity-80">“{query.trim()}”</div>
                   </div>
                 </button>
@@ -211,7 +234,7 @@ export function CommandPalette() {
 
               {filtered.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-                  No matching commands or cards.
+                  {t('palette.noMatches')}
                 </div>
               ) : (
                 filtered.map((action) => {

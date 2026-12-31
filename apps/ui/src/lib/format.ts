@@ -1,13 +1,15 @@
-export function formatRelativeTime(ts: number): string {
+import { getActiveLocale, translate, type Locale } from '@/i18n';
+
+export function formatRelativeTime(ts: number, locale: Locale = getActiveLocale()): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 10) return 'just now';
-  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 10) return translate(locale, 'time.justNow');
+  if (diffSec < 60) return translate(locale, 'time.secondsAgo', { n: diffSec });
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return translate(locale, 'time.minutesAgo', { n: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
+  if (diffHr < 24) return translate(locale, 'time.hoursAgo', { n: diffHr });
   const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
+  return translate(locale, 'time.daysAgo', { n: diffDay });
 }
 
 export function formatDurationMs(ms: number | null | undefined): string {
@@ -35,10 +37,13 @@ export function decodeBase64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
-export function computeThroughputMultiplier(series: Array<{ count: number }>): string {
-  if (series.length === 0) return '0/d';
+export function computeThroughputMultiplier(
+  series: Array<{ count: number }>,
+  locale: Locale = getActiveLocale(),
+): string {
+  if (series.length === 0) return translate(locale, 'time.perDay', { n: 0 });
   const sum = series.reduce((acc, p) => acc + p.count, 0);
   const avg = sum / series.length;
-  if (avg >= 10) return `${avg.toFixed(0)}/d`;
-  return `${avg.toFixed(1)}/d`;
+  const formatted = avg >= 10 ? avg.toFixed(0) : avg.toFixed(1);
+  return translate(locale, 'time.perDay', { n: formatted });
 }

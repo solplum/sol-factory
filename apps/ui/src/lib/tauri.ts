@@ -1,6 +1,17 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { normalizeLocale, tCurrent, type Locale } from '@/i18n';
 import type { DaemonConnection, LoadedTheme, ThemeSummary } from '@/types';
+
+export interface TrayLocaleReport {
+  locale: Locale;
+  menuLabels: string[];
+  title: string;
+  tooltip: string;
+  working: number;
+  needsYou: number;
+  redlines: number;
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
@@ -54,42 +65,56 @@ export async function getDaemonConnection(): Promise<DaemonConnection> {
   if (preview) {
     return preview;
   }
-  throw new Error(
-    'Not running inside the Tauri desktop shell and no daemon connection was provided via window.__SOL_FACTORY_CONN__ or ?baseUrl=...&token=....',
-  );
+  throw new Error(tCurrent('error.tauriConnectionRequired'));
+}
+
+export async function getNativeLocale(): Promise<Locale | null> {
+  if (!isTauriRuntime()) return null;
+  const raw = await invoke<string>('get_locale');
+  return normalizeLocale(raw);
+}
+
+export async function setNativeLocale(locale: Locale): Promise<TrayLocaleReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<TrayLocaleReport>('set_locale', { locale });
+}
+
+export async function getTrayState(): Promise<TrayLocaleReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<TrayLocaleReport>('get_tray_state');
 }
 
 export async function listThemes(): Promise<ThemeSummary[]> {
   if (!isTauriRuntime()) {
-    throw new Error('Theme discovery requires the Tauri native shell (~/.sol-factory/themes/).');
+    throw new Error(tCurrent('error.tauriThemesList'));
   }
   return invoke<ThemeSummary[]>('list_themes');
 }
 
 export async function getActiveTheme(): Promise<LoadedTheme> {
   if (!isTauriRuntime()) {
-    throw new Error('Loading active theme requires the Tauri native shell.');
+    throw new Error(tCurrent('error.tauriThemeActive'));
   }
   return invoke<LoadedTheme>('get_active_theme');
 }
 
 export async function setActiveTheme(id: string): Promise<LoadedTheme> {
   if (!isTauriRuntime()) {
-    throw new Error('Applying themes requires the Tauri native shell.');
+    throw new Error(tCurrent('error.tauriThemeApply'));
   }
   return invoke<LoadedTheme>('set_active_theme', { id });
 }
 
 export async function openThemesDir(): Promise<void> {
   if (!isTauriRuntime()) {
-    throw new Error('Opening ~/.sol-factory/themes/ requires the Tauri native shell.');
+    throw new Error(tCurrent('error.tauriThemesOpen'));
   }
   await invoke<void>('open_themes_dir');
 }
 
 export async function keychainSetSecret(key: string, value: string): Promise<{ ok: boolean }> {
   if (!isTauriRuntime()) {
-    throw new Error('macOS Keychain access requires the Tauri native shell.');
+    throw new Error(tCurrent('error.tauriKeychain'));
   }
   return invoke<{ ok: boolean }>('keychain_set_secret', { key, value });
 }
@@ -101,7 +126,7 @@ export async function keychainHasSecret(key: string): Promise<boolean> {
 
 export async function keychainDeleteSecret(key: string): Promise<{ ok: boolean }> {
   if (!isTauriRuntime()) {
-    throw new Error('macOS Keychain access requires the Tauri native shell.');
+    throw new Error(tCurrent('error.tauriKeychain'));
   }
   return invoke<{ ok: boolean }>('keychain_delete_secret', { key });
 }
@@ -126,7 +151,7 @@ export async function sendNativeNotification(payload: {
 
 export async function setNightShiftPowerGuard(enabled: boolean): Promise<{ active: boolean }> {
   if (!isTauriRuntime()) {
-    throw new Error('macOS caffeinate power guard requires the Tauri native shell.');
+    throw new Error(tCurrent('error.tauriPowerGuard'));
   }
   return invoke<{ active: boolean }>('set_night_shift_power_guard', { enabled });
 }
@@ -136,6 +161,16 @@ export async function listenThemesUpdated(cb: (theme?: LoadedTheme) => void): Pr
     return () => undefined;
   }
   return listen<LoadedTheme>('themes-updated', (event) => cb(event.payload));
+}
+
+export async function listenLocaleUpdated(cb: (locale: Locale) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => undefined;
+  }
+  return listen<string>('locale-updated', (event) => {
+    const parsed = normalizeLocale(event.payload);
+    if (parsed) cb(parsed);
+  });
 }
 
 export async function listenTrayAction(

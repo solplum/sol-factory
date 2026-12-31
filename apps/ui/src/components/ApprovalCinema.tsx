@@ -14,11 +14,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
+import { localizeArtifactKind, localizeColumn } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import { diffStats, parseUnifiedDiff, tokenizeCodeLine } from '@/lib/diff';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
 import { useFactoryStore } from '@/store/factoryStore';
 
 export function ApprovalCinema() {
+  const { locale, t } = useI18n();
   const api = useFactoryStore((s) => s.api);
   const selectedCardId = useFactoryStore((s) => s.selectedCardId);
   const cardDetail = useFactoryStore((s) => s.cardDetail);
@@ -119,7 +122,6 @@ export function ApprovalCinema() {
     <AnimatePresence>
       {selectedCardId && (
         <div className="fixed inset-0 z-50 flex justify-end">
-          {/* Backdrop */}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -128,7 +130,6 @@ export function ApprovalCinema() {
             className="absolute inset-0 bg-black/65 backdrop-blur-sm"
           />
 
-          {/* Drawer */}
           <motion.aside
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
@@ -136,7 +137,6 @@ export function ApprovalCinema() {
             transition={{ type: 'spring', stiffness: 360, damping: 36 }}
             className="relative z-10 flex h-full w-full max-w-[780px] flex-col border-l border-[var(--border-card)] bg-[var(--bg-canvas)] shadow-2xl"
           >
-            {/* Header */}
             <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-4">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -146,7 +146,7 @@ export function ApprovalCinema() {
                     </span>
                   )}
                   <span className="rounded-full border border-[var(--border-card)] bg-white/5 px-2 py-0.5 text-[10px] font-medium uppercase text-[var(--text-secondary)]">
-                    {card?.columnState.replace('_', ' ') ?? 'loading'}
+                    {card ? localizeColumn(locale, card.columnState) : t('common.loading')}
                   </span>
                   {isRedline && (
                     <span
@@ -154,7 +154,7 @@ export function ApprovalCinema() {
                       style={{ color: 'var(--color-redline)' }}
                     >
                       <ShieldAlert className="h-3 w-3" />
-                      Redline Shield
+                      {t('approval.redlineShield')}
                     </span>
                   )}
                   {card?.gatekeeperStatus && (
@@ -167,12 +167,12 @@ export function ApprovalCinema() {
                             : 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
                       }`}
                     >
-                      Gatekeeper: {card.gatekeeperStatus}
+                      {t('approval.gatekeeperLabel', { status: card.gatekeeperStatus })}
                     </span>
                   )}
                 </div>
                 <h2 className="mt-1.5 text-base font-semibold tracking-tight text-[var(--text-primary)]">
-                  {card?.title ?? 'Loading card…'}
+                  {card?.title ?? t('approval.loadingCard')}
                 </h2>
                 {card?.branchName && (
                   <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-[var(--text-muted)]">
@@ -180,7 +180,7 @@ export function ApprovalCinema() {
                     <span>{card.branchName}</span>
                     {card.mergeSha && (
                       <span className="text-[var(--color-success)]">
-                        merged {card.mergeSha.slice(0, 7)}
+                        {t('approval.mergedSha', { sha: card.mergeSha.slice(0, 7) })}
                       </span>
                     )}
                   </div>
@@ -191,29 +191,32 @@ export function ApprovalCinema() {
                 type="button"
                 onClick={closeCard}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                aria-label="Close approval drawer"
+                aria-label={t('approval.closeAria')}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Scrollable Body */}
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
               {cardLoading && !cardDetail ? (
                 <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-                  Loading proof artifacts, breaker report, and unified diff…
+                  {t('approval.loadingBody')}
                 </div>
               ) : cardDetail ? (
                 <>
-                  {/* 10-Second Before / After Proof Cinema */}
                   <section>
                     <div className="mb-2 flex items-center justify-between">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Proof Cinema (HTTP 206 VideoToolbox)
+                        {t('approval.proofCinemaHeading')}
                       </h3>
                       <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                        {cardDetail.artifacts.length} artifact
-                        {cardDetail.artifacts.length === 1 ? '' : 's'}
+                        {t('approval.artifactsCount', {
+                          count: cardDetail.artifacts.length,
+                          artifactWord:
+                            cardDetail.artifacts.length === 1
+                              ? t('approval.artifactSingular')
+                              : t('approval.artifactPlural'),
+                        })}
                       </span>
                     </div>
                     <SyncedVideoCompare
@@ -223,27 +226,25 @@ export function ApprovalCinema() {
                       beforePoster={media.shotBefore}
                       afterPoster={media.shotAfter}
                       durationMs={media.durationMs}
-                      label="Recorded proof"
+                      label={t('video.recordedProofLabel')}
                     />
                   </section>
 
-                  {/* Deterministic Redline Shield Panel */}
                   {isRedline && card && (
                     <section className="rounded-2xl border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/8 p-4">
                       <div className="flex items-start gap-3">
                         <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-redline)]" />
                         <div className="flex-1">
                           <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-redline)]">
-                            Redline Shield — Explicit Confirmation Required
+                            {t('approval.redlineHeading')}
                           </h3>
                           <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                            This change cannot be auto-merged or approved via bulk Approve All.
-                            Review each triggered redline reason below before unlocking Approve.
+                            {t('approval.redlineDesc')}
                           </p>
                           <ul className="mt-2.5 space-y-1">
                             {(card.riskReasons.length > 0
                               ? card.riskReasons
-                              : ['Flagged as high-risk redline change by static diff scanner']
+                              : [t('approval.redlineFallbackReason')]
                             ).map((reason, idx) => (
                               <li
                                 key={idx}
@@ -263,10 +264,7 @@ export function ApprovalCinema() {
                                 onChange={(e) => setExplicitConfirm(e.target.checked)}
                                 className="h-4 w-4 accent-[var(--color-redline)]"
                               />
-                              <span>
-                                I reviewed the diff, proof, and redline reasons and explicitly
-                                approve merging this high-risk change.
-                              </span>
+                              <span>{t('approval.redlineCheckbox')}</span>
                             </label>
                           )}
                         </div>
@@ -274,10 +272,9 @@ export function ApprovalCinema() {
                     </section>
                   )}
 
-                  {/* Adversarial Breaker Report */}
                   <section>
                     <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Adversarial Breaker
+                      {t('approval.breakerHeading')}
                     </h3>
                     {cardDetail.breakerReport ? (
                       <div className="forge-surface rounded-2xl p-4">
@@ -294,16 +291,24 @@ export function ApprovalCinema() {
                             ) : (
                               <XCircle className="h-3.5 w-3.5" />
                             )}
-                            {cardDetail.breakerReport.passed ? 'Breaker Passed' : 'Breaker Failed'}
+                            {cardDetail.breakerReport.passed
+                              ? t('approval.breakerPassed')
+                              : t('approval.breakerFailed')}
                           </span>
                           <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-white/5 px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
-                            consoleErrors: {cardDetail.breakerReport.consoleErrors.length}
+                            {t('approval.consoleErrors', {
+                              count: cardDetail.breakerReport.consoleErrors.length,
+                            })}
                           </span>
                           <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-white/5 px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
-                            pageErrors: {cardDetail.breakerReport.pageErrors.length}
+                            {t('approval.pageErrors', {
+                              count: cardDetail.breakerReport.pageErrors.length,
+                            })}
                           </span>
                           <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-white/5 px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
-                            failedRequests: {cardDetail.breakerReport.failedRequests.length}
+                            {t('approval.failedRequests', {
+                              count: cardDetail.breakerReport.failedRequests.length,
+                            })}
                           </span>
                         </div>
                         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -333,12 +338,11 @@ export function ApprovalCinema() {
                       </div>
                     ) : (
                       <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-3 text-xs text-[var(--text-muted)]">
-                        No Breaker report captured for this card yet.
+                        {t('approval.breakerEmpty')}
                       </div>
                     )}
                   </section>
 
-                  {/* Description & Gatekeeper Notes */}
                   {(card?.description || card?.gatekeeperNotes) && (
                     <section className="space-y-2">
                       {card.description && (
@@ -349,7 +353,7 @@ export function ApprovalCinema() {
                       {card.gatekeeperNotes && (
                         <div className="rounded-xl border border-[var(--color-link)]/25 bg-[var(--color-link)]/8 p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
                           <span className="font-semibold text-[var(--color-link)]">
-                            Visual Gatekeeper:{' '}
+                            {t('approval.gatekeeperNotes')}{' '}
                           </span>
                           {card.gatekeeperNotes}
                         </div>
@@ -357,22 +361,23 @@ export function ApprovalCinema() {
                     </section>
                   )}
 
-                  {/* Unified Git Diff */}
                   <section>
                     <div className="mb-2 flex items-center justify-between">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Unified Git Diff
+                        {t('approval.diffHeading')}
                       </h3>
                       <div className="tabular-nums flex items-center gap-2 font-mono text-[10px]">
                         <span style={{ color: 'var(--syntax-inserted)' }}>+{stats.added}</span>
                         <span style={{ color: 'var(--syntax-deleted)' }}>-{stats.deleted}</span>
-                        <span className="text-[var(--text-muted)]">{stats.files} file(s)</span>
+                        <span className="text-[var(--text-muted)]">
+                          {t('approval.diffFiles', { count: stats.files })}
+                        </span>
                       </div>
                     </div>
 
                     {diffLines.length === 0 ? (
                       <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-4 text-xs text-[var(--text-muted)]">
-                        No diff patch recorded yet.
+                        {t('approval.diffEmpty')}
                       </div>
                     ) : (
                       <div className="overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] font-mono text-[11px]">
@@ -444,11 +449,10 @@ export function ApprovalCinema() {
                     )}
                   </section>
 
-                  {/* Artifacts metadata */}
                   {cardDetail.artifacts.length > 0 && (
                     <section>
                       <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Captured Artifacts
+                        {t('approval.capturedArtifacts')}
                       </h3>
                       <div className="flex flex-wrap gap-2">
                         {cardDetail.artifacts.map((art) => (
@@ -456,20 +460,21 @@ export function ApprovalCinema() {
                             key={art.id}
                             className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 font-mono text-[10px] text-[var(--text-secondary)]"
                           >
-                            <span className="text-[var(--text-primary)]">{art.kind}</span> ·{' '}
-                            {formatBytes(art.byteSize)}
+                            <span className="text-[var(--text-primary)]">
+                              {localizeArtifactKind(locale, art.kind)}
+                            </span>{' '}
+                            · {formatBytes(art.byteSize)}
                           </div>
                         ))}
                       </div>
                     </section>
                   )}
 
-                  {/* Audit Events */}
                   {cardDetail.auditEvents.length > 0 && (
                     <section>
                       <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         <History className="h-3.5 w-3.5" />
-                        Audit Trail
+                        {t('approval.auditTrail')}
                       </h3>
                       <div className="space-y-1.5">
                         {cardDetail.auditEvents.map((evt) => (
@@ -481,15 +486,17 @@ export function ApprovalCinema() {
                               <span className="font-semibold text-[var(--text-primary)]">
                                 {evt.action}
                               </span>{' '}
-                              <span className="text-[var(--text-muted)]">by {evt.actor}</span>
+                              <span className="text-[var(--text-muted)]">
+                                {t('approval.auditBy', { actor: evt.actor })}
+                              </span>
                               {evt.detail && (
                                 <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
                                   {evt.detail}
                                 </div>
                               )}
                             </div>
-                            <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
-                              {formatRelativeTime(evt.ts)}
+                            <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+                              {formatRelativeTime(evt.ts, locale)}
                             </span>
                           </div>
                         ))}
@@ -500,20 +507,19 @@ export function ApprovalCinema() {
               ) : null}
             </div>
 
-            {/* Footer Action Bar */}
             {card && (
               <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-3.5">
                 {rejectOpen && (
                   <div className="mb-3 space-y-2 rounded-xl border border-[var(--accent-primary)]/35 bg-[var(--bg-card)] p-3">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
                       <MessageSquareWarning className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                      Reject with feedback (triggers rework + Rule Steward)
+                      {t('approval.rejectHeading')}
                     </div>
                     <textarea
                       rows={2}
                       value={feedback}
                       onChange={(e) => setFeedback(e.target.value)}
-                      placeholder="Explain what should change so the builder fixes it and Rule Steward learns…"
+                      placeholder={t('approval.rejectPlaceholder')}
                       className="w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                     />
                     <div className="flex justify-end gap-2">
@@ -522,7 +528,7 @@ export function ApprovalCinema() {
                         onClick={() => setRejectOpen(false)}
                         className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
                       >
-                        Cancel
+                        {t('common.cancel')}
                       </button>
                       <button
                         type="button"
@@ -530,7 +536,7 @@ export function ApprovalCinema() {
                         onClick={() => void handleReject()}
                         className="rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
                       >
-                        Send back for rework
+                        {t('approval.sendRework')}
                       </button>
                     </div>
                   </div>
@@ -543,10 +549,10 @@ export function ApprovalCinema() {
                         type="button"
                         disabled={busy}
                         onClick={() => void handleRollback()}
-                        className="flex items-center gap-1.5 rounded-xl border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/10 px-3.5 py-2 text-xs font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20 disabled:opacity-40"
+                        className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/10 px-3.5 py-2 text-xs font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20 disabled:opacity-40"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Rollback Merge
+                        {t('approval.rollbackMerge')}
                       </button>
                     )}
 
@@ -555,9 +561,9 @@ export function ApprovalCinema() {
                         type="button"
                         disabled={busy}
                         onClick={() => setRejectOpen((v) => !v)}
-                        className="flex items-center gap-1.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--color-redline)]/50 hover:text-[var(--text-primary)]"
+                        className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--color-redline)]/50 hover:text-[var(--text-primary)]"
                       >
-                        Reject with feedback
+                        {t('approval.rejectBtn')}
                       </button>
                     )}
                   </div>
@@ -567,14 +573,16 @@ export function ApprovalCinema() {
                       type="button"
                       disabled={!canApprove || busy}
                       onClick={() => void handleApprove()}
-                      className="flex items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-semibold text-[#0B0C0F] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="flex items-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-xs font-semibold transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                       style={{
                         backgroundColor: isRedline ? 'var(--color-redline)' : 'var(--accent-primary)',
                         color: isRedline ? '#FFFFFF' : '#0B0C0F',
                       }}
                     >
                       <Check className="h-4 w-4" />
-                      {isRedline ? 'Confirm & Merge Redline' : 'Approve & Merge'}
+                      {isRedline
+                        ? t('approval.confirmMergeRedline')
+                        : t('approval.approveAndMerge')}
                     </button>
                   )}
                 </div>

@@ -10,10 +10,13 @@ import {
   Wrench,
 } from 'lucide-react';
 import { BotAvatar, YouAvatar } from '@/components/BotAvatar';
+import { localizePreset, localizeRepoKind } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import { computeThroughputMultiplier } from '@/lib/format';
 import { useFactoryStore } from '@/store/factoryStore';
 
 export function FactoryMapView() {
+  const { locale, t } = useI18n();
   const dashboard = useFactoryStore((s) => s.dashboard);
   const repoFilterId = useFactoryStore((s) => s.repoFilterId);
   const setRepoFilter = useFactoryStore((s) => s.setRepoFilter);
@@ -26,18 +29,17 @@ export function FactoryMapView() {
   if (!dashboard) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
-        Loading live factory telemetry…
+        {t('map.loading')}
       </div>
     );
   }
 
   const maxBar = Math.max(1, ...dashboard.throughputSeries.map((d) => d.count));
-  const rateLabel = computeThroughputMultiplier(dashboard.throughputSeries);
+  const rateLabel = computeThroughputMultiplier(dashboard.throughputSeries, locale);
   const eligibleEstimate = Math.max(0, dashboard.needsYouCount - dashboard.redlineCount);
 
   return (
-    <div className="relative flex h-full flex-col overflow-y-auto overflow-x-hidden">
-      {/* Dynamic theme wallpaper layer */}
+    <div className="relative flex h-full flex-col overflow-x-hidden overflow-y-auto">
       <div
         className="forge-wallpaper-layer"
         style={{
@@ -46,7 +48,6 @@ export function FactoryMapView() {
         }}
       />
 
-      {/* Ambient obsidian-orange radial glow */}
       <div
         className="pointer-events-none absolute top-0 left-1/2 h-[380px] w-[860px] -translate-x-1/2 rounded-full blur-[120px]"
         style={{
@@ -57,16 +58,23 @@ export function FactoryMapView() {
       />
 
       <div className="relative z-10 mx-auto flex w-full max-w-[1380px] flex-1 flex-col px-6 pt-5 pb-8">
-        {/* Top Action Bar */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
-              Factory Map
+              {t('map.title')}
             </h1>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              {dashboard.totalAgents} agents across {dashboard.factories.length} factor
-              {dashboard.factories.length === 1 ? 'y' : 'ies'} · {dashboard.workingCount} working
-              {dashboard.needsYouCount > 0 && ` · ${dashboard.needsYouCount} waiting on you`}
+              {t('map.summary', {
+                agents: dashboard.totalAgents,
+                factories: dashboard.factories.length,
+                factoryWord:
+                  dashboard.factories.length === 1
+                    ? t('map.factorySingular')
+                    : t('map.factoryPlural'),
+                working: dashboard.workingCount,
+              })}
+              {dashboard.needsYouCount > 0 &&
+                t('map.summaryWaiting', { count: dashboard.needsYouCount })}
             </p>
           </div>
 
@@ -75,40 +83,41 @@ export function FactoryMapView() {
               <button
                 type="button"
                 onClick={() => void approveAllGlobal()}
-                className="flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-[#0B0C0F] transition-transform hover:scale-[1.02] active:scale-[0.98]"
+                className="flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold text-[#0B0C0F] transition-transform hover:scale-[1.02] active:scale-[0.98]"
                 style={{
                   backgroundColor: 'var(--accent-primary)',
                   boxShadow: '0 0 24px -6px var(--color-glow)',
                 }}
                 title={
                   dashboard.redlineCount > 0
-                    ? `Approves ${eligibleEstimate} low-risk change(s); automatically skips ${dashboard.redlineCount} redline card(s) requiring explicit single-card confirmation.`
-                    : `Approve all ${dashboard.needsYouCount} low-risk waiting change(s)`
+                    ? t('map.approveAllTitleWithRedline', {
+                        eligible: eligibleEstimate,
+                        redlines: dashboard.redlineCount,
+                      })
+                    : t('map.approveAllTitleLowRisk', { count: dashboard.needsYouCount })
                 }
               >
                 <CheckCheck className="h-3.5 w-3.5" />
                 <span className="tabular-nums">
-                  {dashboard.needsYouCount} wait for a yes
+                  {t('map.waitForYes', { count: dashboard.needsYouCount })}
                 </span>
                 {dashboard.redlineCount > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-black/20 px-1.5 py-0.5 text-[10px]">
                     <ShieldAlert className="h-3 w-3" />
-                    {dashboard.redlineCount} locked
+                    {t('map.lockedBadge', { count: dashboard.redlineCount })}
                   </span>
                 )}
               </button>
             ) : (
-              <div className="flex items-center gap-1.5 rounded-full border border-[var(--color-success)]/30 bg-[var(--color-success)]/10 px-3.5 py-1.5 text-xs font-medium text-[var(--color-success)]">
+              <div className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--color-success)]/30 bg-[var(--color-success)]/10 px-3.5 py-1.5 text-xs font-medium text-[var(--color-success)]">
                 <ShieldCheck className="h-3.5 w-3.5" />
-                All clear
+                {t('map.allClear')}
               </div>
             )}
           </div>
         </div>
 
-        {/* Hero Strip: KPI | Central "You" Node | Throughput Chart */}
         <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
-          {/* KPI Counters */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -116,7 +125,7 @@ export function FactoryMapView() {
             className="forge-surface flex flex-col justify-between rounded-2xl p-5 lg:col-span-4"
           >
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Shipped Output
+              {t('map.shippedOutput')}
             </div>
             <div className="mt-3 grid grid-cols-3 gap-3">
               <div>
@@ -124,7 +133,7 @@ export function FactoryMapView() {
                   {dashboard.mergedThisMonth}
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                  Merged this mo
+                  {t('map.mergedThisMo')}
                 </div>
               </div>
               <div>
@@ -135,7 +144,7 @@ export function FactoryMapView() {
                   {rateLabel}
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                  Throughput
+                  {t('map.throughput')}
                 </div>
               </div>
               <div>
@@ -143,20 +152,21 @@ export function FactoryMapView() {
                   {dashboard.rollbackRatePct.toFixed(1)}%
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                  Rollback rate
+                  {t('map.rollbackRate')}
                 </div>
               </div>
             </div>
             <div className="mt-4 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-[11px] text-[var(--text-muted)]">
-              <span className="tabular-nums">Total merged: {dashboard.mergedTotal}</span>
+              <span className="tabular-nums">
+                {t('map.totalMerged', { count: dashboard.mergedTotal })}
+              </span>
               <span className="inline-flex items-center gap-1 text-[var(--color-success)]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-success)]" />
-                {dashboard.workingCount} running live
+                {t('map.runningLive', { count: dashboard.workingCount })}
               </span>
             </div>
           </motion.div>
 
-          {/* Central "You" Node */}
           <motion.div
             initial={{ opacity: 0, y: 12, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -172,9 +182,11 @@ export function FactoryMapView() {
             }}
           >
             <YouAvatar size={54} />
-            <div className="mt-3 text-sm font-semibold text-[var(--text-primary)]">You</div>
+            <div className="mt-3 text-sm font-semibold text-[var(--text-primary)]">
+              {t('map.you')}
+            </div>
             <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-              Sets the goal, has the last word
+              {t('map.youSubtitle')}
             </div>
             <div
               className={`mt-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
@@ -187,20 +199,24 @@ export function FactoryMapView() {
                 <>
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-primary)]" />
                   <span className="tabular-nums">
-                    Say yes to {dashboard.needsYouCount} change
-                    {dashboard.needsYouCount === 1 ? '' : 's'}?
+                    {t('map.sayYes', {
+                      count: dashboard.needsYouCount,
+                      changeWord:
+                        dashboard.needsYouCount === 1
+                          ? t('map.changeSingular')
+                          : t('map.changePlural'),
+                    })}
                   </span>
                 </>
               ) : (
                 <>
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>Nothing waiting on you</span>
+                  <span>{t('map.nothingWaiting')}</span>
                 </>
               )}
             </div>
           </motion.div>
 
-          {/* Animated Throughput Bar Chart */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -209,16 +225,16 @@ export function FactoryMapView() {
           >
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Daily Throughput
+                {t('map.dailyThroughput')}
               </span>
               <span className="tabular-nums text-[11px] text-[var(--text-secondary)]">
-                {dashboard.throughputSeries.length}d window
+                {t('map.windowDays', { count: dashboard.throughputSeries.length })}
               </span>
             </div>
-            <div className="mt-4 flex h-24 items-end gap-1.5">
+            <div className="mt-4 flex h-24 items-end justify-center gap-1.5">
               {dashboard.throughputSeries.length === 0 ? (
                 <div className="flex h-full w-full items-center justify-center text-[11px] text-[var(--text-muted)]">
-                  No merges recorded yet
+                  {t('map.noMergesYet')}
                 </div>
               ) : (
                 dashboard.throughputSeries.map((point, idx) => {
@@ -227,8 +243,8 @@ export function FactoryMapView() {
                   return (
                     <div
                       key={`${point.label}-${idx}`}
-                      className="group flex flex-1 flex-col items-center gap-1"
-                      title={`${point.label}: ${point.count} merged`}
+                      className="group flex flex-1 max-w-[72px] flex-col items-center gap-1"
+                      title={t('map.barTooltip', { label: point.label, count: point.count })}
                     >
                       <div className="flex h-20 w-full items-end">
                         <motion.div
@@ -260,7 +276,6 @@ export function FactoryMapView() {
           </motion.div>
         </div>
 
-        {/* Glowing SVG Org-Tree Connector Lines to Lead Bots */}
         {dashboard.leadBots.length > 0 && (
           <div className="mt-1">
             <div className="relative h-12 w-full overflow-visible">
@@ -302,7 +317,6 @@ export function FactoryMapView() {
               </svg>
             </div>
 
-            {/* Lead Bot Cards */}
             <div
               className="grid gap-3"
               style={{
@@ -346,26 +360,25 @@ export function FactoryMapView() {
           </div>
         )}
 
-        {/* Repo Filter Pills */}
         <div className="mt-7 mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => void setRepoFilter(null)}
-              className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                 repoFilterId === null
                   ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary)]/14 text-[var(--accent-primary)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              All repos ({dashboard.repos.length})
+              {t('map.allRepos', { count: dashboard.repos.length })}
             </button>
             {dashboard.repos.map((repo) => (
               <button
                 key={repo.id}
                 type="button"
                 onClick={() => void setRepoFilter(repo.id)}
-                className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                   repoFilterId === repo.id
                     ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary)]/14 text-[var(--accent-primary)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -373,22 +386,21 @@ export function FactoryMapView() {
               >
                 {repo.name}
                 <span className="ml-1.5 font-mono text-[10px] text-[var(--text-muted)]">
-                  {repo.repoKind}
+                  {localizeRepoKind(locale, repo.repoKind)}
                 </span>
               </button>
             ))}
             <button
               type="button"
               onClick={() => setAddRepoOpen(true)}
-              className="flex items-center gap-1 rounded-full border border-dashed border-[var(--border-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] transition-colors hover:border-[var(--accent-primary)]/60 hover:text-[var(--text-primary)]"
+              className="flex items-center gap-1 whitespace-nowrap rounded-full border border-dashed border-[var(--border-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] transition-colors hover:border-[var(--accent-primary)]/60 hover:text-[var(--text-primary)]"
             >
               <Plus className="h-3.5 w-3.5" />
-              Add repo
+              {t('map.addRepo')}
             </button>
           </div>
         </div>
 
-        {/* Factory Cards Grid */}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {dashboard.factories.map((factory, idx) => {
             const hasNeedsYou = factory.needsYouCount > 0;
@@ -426,7 +438,10 @@ export function FactoryMapView() {
                         </span>
                       </div>
                       <div className="mt-1 truncate text-[11px] text-[var(--text-muted)]">
-                        Lead: {factory.leadName} · {factory.preset.replace('_', ' ')}
+                        {t('map.leadLabel', {
+                          name: factory.leadName,
+                          preset: localizePreset(locale, factory.preset),
+                        })}
                       </div>
                     </div>
 
@@ -446,26 +461,25 @@ export function FactoryMapView() {
                     {factory.goal}
                   </p>
 
-                  {/* Live status line */}
                   <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-terminal)]/80 px-2.5 py-2 font-mono text-[10px] text-[var(--text-secondary)]">
-                    {factory.activeActivity || 'Idle — waiting for queued cards'}
+                    {factory.activeActivity || t('map.idleActivity')}
                   </div>
                 </div>
 
                 <div className="mt-4 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-[11px]">
                   <div className="flex items-center gap-2.5">
-                    <span className="tabular-nums font-medium text-[var(--color-success)]">
-                      {factory.workingCount} working
+                    <span className="tabular-nums whitespace-nowrap font-medium text-[var(--color-success)]">
+                      {t('map.workingCount', { count: factory.workingCount })}
                     </span>
                     {hasNeedsYou && (
                       <span
-                        className="tabular-nums inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold"
+                        className="tabular-nums inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-semibold"
                         style={{
                           backgroundColor: 'rgba(249,115,22,0.18)',
                           color: 'var(--accent-primary)',
                         }}
                       >
-                        {factory.needsYouCount} need you
+                        {t('map.needYouCount', { count: factory.needsYouCount })}
                       </span>
                     )}
                     {factory.redlineCount > 0 && (
@@ -478,8 +492,10 @@ export function FactoryMapView() {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]">
-                    <span className="tabular-nums">{factory.mergedToday} today</span>
+                  <div className="flex items-center gap-1.5 whitespace-nowrap text-[var(--text-muted)] group-hover:text-[var(--text-primary)]">
+                    <span className="tabular-nums">
+                      {t('map.mergedToday', { count: factory.mergedToday })}
+                    </span>
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                   </div>
                 </div>
@@ -487,7 +503,6 @@ export function FactoryMapView() {
             );
           })}
 
-          {/* Dashed + New Factory Card */}
           <button
             type="button"
             onClick={() => setNewFactoryOpen(true)}
@@ -502,25 +517,26 @@ export function FactoryMapView() {
             >
               <Sparkles className="h-5 w-5" />
             </div>
-            <div className="text-sm font-semibold text-[var(--text-primary)]">+ New factory</div>
-            <div className="mt-1 max-w-[210px] text-[11px] leading-relaxed text-[var(--text-muted)]">
-              Describe what you want in 1 sentence and compile a 6-box autonomous loop.
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
+              {t('map.newFactoryTitle')}
+            </div>
+            <div className="mt-1 max-w-[220px] text-[11px] leading-relaxed text-[var(--text-muted)]">
+              {t('map.newFactoryDesc')}
             </div>
           </button>
         </div>
 
-        {/* Bottom Brain / Skills Bar */}
         <div className="mt-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/85 p-4">
           <div className="mb-2.5 flex items-center justify-between">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Shared Brain & Official Runners
+              {t('map.sharedBrain')}
             </span>
             <button
               type="button"
               onClick={() => setActiveView('settings')}
-              className="text-[11px] font-medium text-[var(--accent-primary)] hover:underline"
+              className="whitespace-nowrap text-[11px] font-medium text-[var(--accent-primary)] hover:underline"
             >
-              Compliance & routing →
+              {t('map.complianceRouting')}
             </button>
           </div>
           <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">

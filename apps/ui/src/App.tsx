@@ -14,6 +14,7 @@ import { AddRepoModal } from '@/components/AddRepoModal';
 import { ThemeStudioModal } from '@/components/ThemeStudioModal';
 import { CommandPalette } from '@/components/CommandPalette';
 import { ToastStack } from '@/components/ToastStack';
+import { tCurrent } from '@/i18n';
 import {
   listenDaemonError,
   listenDaemonRestarted,
@@ -47,8 +48,8 @@ export function App() {
     void listenDaemonRestarted((nextConn) => {
       pushToast({
         tone: 'warning',
-        title: 'Daemon restarted',
-        detail: `Reconnecting on port ${nextConn.port}…`,
+        title: tCurrent('toast.daemonRestarted'),
+        detail: tCurrent('toast.daemonRestartedDetail', { port: nextConn.port }),
       });
       void connect(nextConn);
     }).then((fn) => {
@@ -58,7 +59,7 @@ export function App() {
     void listenDaemonError((msg) => {
       pushToast({
         tone: 'error',
-        title: 'Sidecar daemon error',
+        title: tCurrent('toast.sidecarError'),
         detail: msg,
       });
     }).then((fn) => {
@@ -110,7 +111,6 @@ export function App() {
           </main>
         </div>
 
-        {/* Global Drawers & Modals */}
         <ApprovalCinema />
         <NewFactoryModal />
         <AddRepoModal />

@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, Copy, FolderOpen, Palette, ShieldCheck, ShieldAlert, X } from 'lucide-react';
+import { Check, Copy, FolderOpen, Palette, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { localizeThemeMode } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import { isTauriRuntime, openThemesDir } from '@/lib/tauri';
 import { useFactoryStore } from '@/store/factoryStore';
 
-const FACTORY_THEME_PROMPT = `/factory-theme Create a new custom theme for Sol Software Factory in ~/.sol-factory/themes/ with WCAG AA contrast >= 4.5:1, matching syntax colors, and a subtle fading obsidian wallpaper.`;
-
 export function ThemeStudioModal() {
+  const { locale, t } = useI18n();
   const open = useFactoryStore((s) => s.themeStudioOpen);
   const setThemeStudioOpen = useFactoryStore((s) => s.setThemeStudioOpen);
   const activeTheme = useFactoryStore((s) => s.activeTheme);
@@ -17,13 +18,15 @@ export function ThemeStudioModal() {
 
   const [copied, setCopied] = useState(false);
 
+  const factoryThemePrompt = t('theme.factoryPrompt');
+
   const handleCopyPrompt = async () => {
     try {
-      await navigator.clipboard.writeText(FACTORY_THEME_PROMPT);
+      await navigator.clipboard.writeText(factoryThemePrompt);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      pushToast({ tone: 'error', title: 'Clipboard unavailable' });
+      pushToast({ tone: 'error', title: t('toast.clipboardUnavailable') });
     }
   };
 
@@ -33,7 +36,7 @@ export function ThemeStudioModal() {
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Cannot open themes folder',
+        title: t('toast.openThemesFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -60,9 +63,12 @@ export function ThemeStudioModal() {
               <div className="flex items-center gap-2.5">
                 <Palette className="h-5 w-5 text-[var(--accent-primary)]" />
                 <div>
-                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">Theme Studio</h2>
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                    {t('theme.title')}
+                  </h2>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Hot-reloaded strictly from <code className="font-mono">~/.sol-factory/themes/</code>
+                    {t('theme.subtitlePrefix')}{' '}
+                    <code className="font-mono">~/.sol-factory/themes/</code>
                   </p>
                 </div>
               </div>
@@ -70,28 +76,28 @@ export function ThemeStudioModal() {
                 type="button"
                 onClick={() => setThemeStudioOpen(false)}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                aria-label={t('common.close')}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
-              {/* Active Theme WCAG AA Badges */}
               <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-terminal)] p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Active Theme
+                      {t('theme.activeLabel')}
                     </div>
                     <div className="mt-0.5 text-sm font-semibold text-[var(--text-primary)]">
                       {activeTheme.label}{' '}
                       <span className="font-mono text-[11px] font-normal text-[var(--text-muted)]">
-                        ({activeTheme.mode})
+                        ({localizeThemeMode(locale, activeTheme.mode)})
                       </span>
                     </div>
                   </div>
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-semibold ${
                       activeTheme.wcag.passed
                         ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
                         : 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
@@ -102,25 +108,25 @@ export function ThemeStudioModal() {
                     ) : (
                       <ShieldAlert className="h-3.5 w-3.5" />
                     )}
-                    {activeTheme.wcag.passed ? 'WCAG AA Pass' : 'Contrast Warning'}
+                    {activeTheme.wcag.passed ? t('theme.wcagPass') : t('theme.wcagWarn')}
                   </span>
                 </div>
 
                 <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[11px]">
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2">
-                    <div className="text-[9px] text-[var(--text-muted)]">BODY</div>
+                    <div className="text-[9px] text-[var(--text-muted)]">{t('theme.metricBody')}</div>
                     <div className="tabular-nums font-semibold text-[var(--text-primary)]">
                       {activeTheme.wcag.bodyContrast.toFixed(1)}:1
                     </div>
                   </div>
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2">
-                    <div className="text-[9px] text-[var(--text-muted)]">PRIMARY</div>
+                    <div className="text-[9px] text-[var(--text-muted)]">{t('theme.metricPrimary')}</div>
                     <div className="tabular-nums font-semibold text-[var(--text-primary)]">
                       {activeTheme.wcag.primaryContrast.toFixed(1)}:1
                     </div>
                   </div>
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2">
-                    <div className="text-[9px] text-[var(--text-muted)]">CARD</div>
+                    <div className="text-[9px] text-[var(--text-muted)]">{t('theme.metricCard')}</div>
                     <div className="tabular-nums font-semibold text-[var(--text-primary)]">
                       {activeTheme.wcag.cardContrast.toFixed(1)}:1
                     </div>
@@ -134,38 +140,35 @@ export function ThemeStudioModal() {
                 </div>
               )}
 
-              {/* Installed Themes */}
               <div>
-                <div className="mb-2.5 flex items-center justify-between">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    Installed Themes ({themes.length})
+                    {t('theme.installedHeading', { count: themes.length })}
                   </span>
                   <button
                     type="button"
                     disabled={!isTauriRuntime()}
                     onClick={() => void handleOpenFolder()}
-                    className="flex items-center gap-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
-                    Open Themes Folder
+                    {t('theme.openFolder')}
                   </button>
                 </div>
 
                 {themes.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-5 text-center text-xs text-[var(--text-muted)]">
-                    {isTauriRuntime()
-                      ? 'No custom themes found yet in ~/.sol-factory/themes/.'
-                      : 'Theme switching reads ~/.sol-factory/themes/ through the Tauri native shell. Displaying built-in obsidian-forge-dark fallback.'}
+                    {isTauriRuntime() ? t('theme.emptyTauri') : t('theme.emptyBrowser')}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    {themes.map((t) => {
-                      const isActive = t.id === activeTheme.id;
+                    {themes.map((th) => {
+                      const isActive = th.id === activeTheme.id;
                       return (
                         <button
-                          key={t.id}
+                          key={th.id}
                           type="button"
-                          onClick={() => void applyThemeById(t.id)}
+                          onClick={() => void applyThemeById(th.id)}
                           className={`flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all ${
                             isActive
                               ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/10'
@@ -175,19 +178,19 @@ export function ThemeStudioModal() {
                           <div className="flex items-center gap-3">
                             <div
                               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/15"
-                              style={{ backgroundColor: t.background }}
+                              style={{ backgroundColor: th.background }}
                             >
                               <span
                                 className="h-4 w-4 rounded-full"
-                                style={{ backgroundColor: t.primary }}
+                                style={{ backgroundColor: th.primary }}
                               />
                             </div>
                             <div>
                               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                                {t.label}
+                                {th.label}
                               </div>
                               <div className="font-mono text-[10px] text-[var(--text-muted)]">
-                                {t.id} · {t.mode}
+                                {th.id} · {localizeThemeMode(locale, th.mode)}
                               </div>
                             </div>
                           </div>
@@ -196,10 +199,12 @@ export function ThemeStudioModal() {
                           ) : (
                             <span
                               className={`text-[9px] font-semibold uppercase ${
-                                t.passed ? 'text-[var(--color-success)]' : 'text-[var(--color-warning)]'
+                                th.passed
+                                  ? 'text-[var(--color-success)]'
+                                  : 'text-[var(--color-warning)]'
                               }`}
                             >
-                              {t.passed ? 'AA' : 'Warn'}
+                              {th.passed ? t('theme.badgeAA') : t('theme.badgeWarn')}
                             </span>
                           )}
                         </button>
@@ -209,23 +214,26 @@ export function ThemeStudioModal() {
                 )}
               </div>
 
-              {/* /factory-theme helper */}
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5">
-                <div className="mb-1.5 flex items-center justify-between">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-[var(--text-primary)]">
-                    Craft a custom theme with /factory-theme
+                    {t('theme.craftHeading')}
                   </span>
                   <button
                     type="button"
                     onClick={() => void handleCopyPrompt()}
-                    className="flex items-center gap-1 rounded-md border border-[var(--border-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    className="flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
-                    {copied ? <Check className="h-3 w-3 text-[var(--color-success)]" /> : <Copy className="h-3 w-3" />}
-                    {copied ? 'Copied' : 'Copy prompt'}
+                    {copied ? (
+                      <Check className="h-3 w-3 text-[var(--color-success)]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copied ? t('common.copied') : t('common.copyPrompt')}
                   </button>
                 </div>
                 <pre className="whitespace-pre-wrap rounded-lg bg-[var(--bg-terminal)] p-2.5 font-mono text-[10px] leading-relaxed text-[var(--text-secondary)]">
-                  {FACTORY_THEME_PROMPT}
+                  {factoryThemePrompt}
                 </pre>
               </div>
             </div>

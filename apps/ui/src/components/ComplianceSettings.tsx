@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Cpu,
   FolderGit2,
+  Globe,
   KeyRound,
   Pencil,
   Plus,
@@ -11,6 +12,8 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { SUPPORTED_LOCALES, localizeAuthMode, localizeRepoKind } from '@/i18n';
+import { useI18n } from '@/i18n/useI18n';
 import {
   isTauriRuntime,
   keychainDeleteSecret,
@@ -20,15 +23,12 @@ import {
 import { useFactoryStore } from '@/store/factoryStore';
 import type { EngineId, RedlineConfig, Repo, RepoKind, RoleRoutingConfig } from '@/types';
 
-const SECRET_KEYS = [
-  { key: 'ANTHROPIC_API_KEY', label: 'Anthropic API Key (Claude Code Night Shift)' },
-  { key: 'OPENAI_API_KEY', label: 'OpenAI API Key (Codex API mode)' },
-] as const;
-
 const ENGINE_OPTIONS: EngineId[] = ['agy_acp', 'agy_headless', 'codex', 'claude', 'zcode'];
 const EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh'] as const;
+const REPO_KINDS: RepoKind[] = ['web', 'fullstack', 'cli', 'library'];
 
 export function ComplianceSettings() {
+  const { locale, setLocale, t } = useI18n();
   const api = useFactoryStore((s) => s.api);
   const health = useFactoryStore((s) => s.health);
   const dashboard = useFactoryStore((s) => s.dashboard);
@@ -40,6 +40,11 @@ export function ComplianceSettings() {
   const updateRepo = useFactoryStore((s) => s.updateRepo);
   const deleteRepo = useFactoryStore((s) => s.deleteRepo);
   const pushToast = useFactoryStore((s) => s.pushToast);
+
+  const secretKeys = [
+    { key: 'ANTHROPIC_API_KEY', label: t('settings.secret.anthropicLabel') },
+    { key: 'OPENAI_API_KEY', label: t('settings.secret.openaiLabel') },
+  ] as const;
 
   const [hasKeys, setHasKeys] = useState<Record<string, boolean>>({});
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
@@ -65,7 +70,9 @@ export function ComplianceSettings() {
 
   useEffect(() => {
     void Promise.all(
-      SECRET_KEYS.map(async (s) => [s.key, await keychainHasSecret(s.key)] as const),
+      ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'].map(
+        async (k) => [k, await keychainHasSecret(k)] as const,
+      ),
     ).then((pairs) => {
       setHasKeys(Object.fromEntries(pairs));
     });
@@ -103,15 +110,15 @@ export function ComplianceSettings() {
       setKeyDrafts((prev) => ({ ...prev, [key]: '' }));
       pushToast({
         tone: 'success',
-        title: `${key} updated`,
+        title: t('toast.secretUpdated', { key }),
         detail: isTauriRuntime()
-          ? 'Stored securely in macOS Keychain and injected into daemon memory.'
-          : 'Injected into daemon memory for this session only.',
+          ? t('toast.secretUpdatedKeychain')
+          : t('toast.secretUpdatedMemory'),
       });
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: `Failed to save ${key}`,
+        title: t('toast.secretSaveFailed', { key }),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -129,11 +136,11 @@ export function ComplianceSettings() {
         );
       }
       setHasKeys((prev) => ({ ...prev, [key]: false }));
-      pushToast({ tone: 'info', title: `Removed ${key}` });
+      pushToast({ tone: 'info', title: t('toast.secretRemoved', { key }) });
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: `Failed to delete ${key}`,
+        title: t('toast.secretDeleteFailed', { key }),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -177,7 +184,7 @@ export function ComplianceSettings() {
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Failed to update repo',
+        title: t('toast.repoUpdateFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -201,7 +208,7 @@ export function ComplianceSettings() {
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Failed to save redline rules',
+        title: t('toast.redlinesSaveFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -214,7 +221,7 @@ export function ComplianceSettings() {
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Failed to save role routing',
+        title: t('toast.routingSaveFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -225,24 +232,63 @@ export function ComplianceSettings() {
       <div className="mx-auto max-w-[1160px] space-y-6">
         <div>
           <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
-            Compliance & Settings
+            {t('settings.title')}
           </h1>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            Official unmodified CLI runners, macOS Keychain API secrets, role routing, and
-            deterministic Redline Shield policy.
+            {t('settings.subtitle')}
           </p>
         </div>
 
+        {/* 0. Interface Language Preference */}
+        <section className="forge-surface flex flex-col gap-3 rounded-2xl p-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+              <Globe className="h-4 w-4 text-[var(--accent-primary)]" />
+              {t('settings.languageHeading')}
+              <span className="rounded-full bg-[var(--color-success)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--color-success)]">
+                {t('settings.languageSyncedTray')}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+              {t('settings.languageDesc')}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] p-1">
+            {SUPPORTED_LOCALES.map((loc) => {
+              const active = locale === loc;
+              return (
+                <button
+                  key={loc}
+                  type="button"
+                  data-testid={`settings-locale-${loc}`}
+                  onClick={() => void setLocale(loc)}
+                  className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-[var(--accent-primary)] text-[#0B0C0F]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {loc === 'zh-CN' ? t('common.languageZh') : t('common.languageEn')}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         {/* 1. 4-Engine Compliance Table */}
         <section className="forge-surface overflow-hidden rounded-2xl">
-          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-3.5">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
               <Cpu className="h-4 w-4 text-[var(--accent-primary)]" />
-              Official Engine Discovery ({health?.engines.length ?? 0})
+              {t('settings.engineDiscovery', { count: health?.engines.length ?? 0 })}
             </div>
             {health && (
               <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                daemon v{health.version} · blood {health.bloodVersion} · pid {health.pid}
+                {t('settings.daemonMeta', {
+                  version: health.version,
+                  blood: health.bloodVersion,
+                  pid: health.pid,
+                })}
               </span>
             )}
           </div>
@@ -250,12 +296,12 @@ export function ComplianceSettings() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[var(--border-subtle)] bg-white/[0.02] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
                 <tr>
-                  <th className="px-4 py-2.5">Engine</th>
-                  <th className="px-4 py-2.5">Binary Path</th>
-                  <th className="px-4 py-2.5">Version</th>
-                  <th className="px-4 py-2.5">Auth Mode</th>
-                  <th className="px-4 py-2.5">Night Shift</th>
-                  <th className="px-4 py-2.5">Compliance Note</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">{t('settings.col.engine')}</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">{t('settings.col.binaryPath')}</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">{t('settings.col.version')}</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">{t('settings.col.authMode')}</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">{t('settings.col.nightShift')}</th>
+                  <th className="whitespace-nowrap px-4 py-2.5">{t('settings.col.complianceNote')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -264,12 +310,12 @@ export function ComplianceSettings() {
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
                         {eng.available ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-success)]" />
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
                         ) : (
-                          <XCircle className="h-3.5 w-3.5 text-[var(--color-redline)]" />
+                          <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--color-redline)]" />
                         )}
                         <div>
-                          <div>{eng.label}</div>
+                          <div className="whitespace-nowrap">{eng.label}</div>
                           <div className="font-mono text-[10px] text-[var(--text-muted)]">
                             {eng.id}
                           </div>
@@ -277,17 +323,17 @@ export function ComplianceSettings() {
                       </div>
                     </td>
                     <td className="px-4 py-2.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                      {eng.binaryPath ?? 'not found'}
+                      {eng.binaryPath ?? t('common.notFound')}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                      {eng.version ?? '—'}
+                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                      {eng.version ?? t('common.none')}
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td className="whitespace-nowrap px-4 py-2.5">
                       <span className="rounded bg-white/6 px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                        {eng.authMode}
+                        {localizeAuthMode(locale, eng.authMode)}
                       </span>
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td className="whitespace-nowrap px-4 py-2.5">
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           eng.nightShiftAllowed
@@ -295,7 +341,7 @@ export function ComplianceSettings() {
                             : 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
                         }`}
                       >
-                        {eng.nightShiftAllowed ? 'Allowed' : 'Blocked'}
+                        {eng.nightShiftAllowed ? t('common.allowed') : t('common.blocked')}
                       </span>
                     </td>
                     <td className="max-w-xs px-4 py-2.5 text-[11px] text-[var(--text-secondary)]">
@@ -310,25 +356,25 @@ export function ComplianceSettings() {
 
         {/* 2. Registered Repositories */}
         <section className="forge-surface rounded-2xl p-5">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
               <FolderGit2 className="h-4 w-4 text-[var(--accent-primary)]" />
-              Registered Repositories ({dashboard?.repos.length ?? 0})
+              {t('settings.reposHeading', { count: dashboard?.repos.length ?? 0 })}
             </div>
             <button
               type="button"
               onClick={() => setAddRepoOpen(true)}
-              className="flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold text-[#0B0C0F]"
+              className="flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold text-[#0B0C0F]"
               style={{ backgroundColor: 'var(--accent-primary)' }}
             >
               <Plus className="h-3.5 w-3.5" />
-              Add repo
+              {t('map.addRepo')}
             </button>
           </div>
           <div className="space-y-2">
             {dashboard?.repos.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-xs text-[var(--text-muted)]">
-                No repositories registered yet.
+                {t('settings.reposEmpty')}
               </div>
             ) : (
               dashboard?.repos.map((repo) =>
@@ -339,7 +385,7 @@ export function ComplianceSettings() {
                   >
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                       <label>
-                        Name
+                        {t('addRepo.name')}
                         <input
                           type="text"
                           value={repoDraft.name}
@@ -348,7 +394,7 @@ export function ComplianceSettings() {
                         />
                       </label>
                       <label>
-                        Kind
+                        {t('addRepo.kind')}
                         <select
                           value={repoDraft.repoKind}
                           onChange={(e) =>
@@ -356,14 +402,15 @@ export function ComplianceSettings() {
                           }
                           className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                         >
-                          <option value="web">web</option>
-                          <option value="fullstack">fullstack</option>
-                          <option value="cli">cli</option>
-                          <option value="library">library</option>
+                          {REPO_KINDS.map((k) => (
+                            <option key={k} value={k}>
+                              {localizeRepoKind(locale, k)}
+                            </option>
+                          ))}
                         </select>
                       </label>
                       <label>
-                        Target Branch
+                        {t('settings.repoTargetBranch')}
                         <input
                           type="text"
                           value={repoDraft.targetBranch}
@@ -375,7 +422,7 @@ export function ComplianceSettings() {
                       </label>
                     </div>
                     <label className="block">
-                      Local Path
+                      {t('settings.repoLocalPath')}
                       <input
                         type="text"
                         value={repoDraft.rootPath}
@@ -385,7 +432,7 @@ export function ComplianceSettings() {
                     </label>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                       <label>
-                        Dev Command
+                        {t('addRepo.devCommand')}
                         <input
                           type="text"
                           value={repoDraft.devCommand}
@@ -396,7 +443,7 @@ export function ComplianceSettings() {
                         />
                       </label>
                       <label>
-                        Test Command
+                        {t('addRepo.testCommand')}
                         <input
                           type="text"
                           value={repoDraft.testCommand}
@@ -407,7 +454,7 @@ export function ComplianceSettings() {
                         />
                       </label>
                       <label>
-                        Lint Command
+                        {t('addRepo.lintCommand')}
                         <input
                           type="text"
                           value={repoDraft.lintCommand}
@@ -420,7 +467,7 @@ export function ComplianceSettings() {
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <div className="flex flex-wrap items-center gap-4">
-                        <label className="flex items-center gap-1.5">
+                        <label className="flex items-center gap-1.5 font-mono">
                           <input
                             type="checkbox"
                             checked={repoDraft.autoCommit}
@@ -431,7 +478,7 @@ export function ComplianceSettings() {
                           />
                           autoCommit
                         </label>
-                        <label className="flex items-center gap-1.5">
+                        <label className="flex items-center gap-1.5 font-mono">
                           <input
                             type="checkbox"
                             checked={repoDraft.autoPush}
@@ -442,7 +489,7 @@ export function ComplianceSettings() {
                           />
                           autoPush
                         </label>
-                        <label className="flex items-center gap-1.5">
+                        <label className="flex items-center gap-1.5 font-mono">
                           <input
                             type="checkbox"
                             checked={repoDraft.openPr}
@@ -463,14 +510,14 @@ export function ComplianceSettings() {
                           }}
                           className="rounded-lg border border-[var(--border-card)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
                         >
-                          Cancel
+                          {t('common.cancel')}
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleSaveRepoEdit()}
                           className="rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[#0B0C0F]"
                         >
-                          Save Changes
+                          {t('common.saveChanges')}
                         </button>
                       </div>
                     </div>
@@ -481,42 +528,44 @@ export function ComplianceSettings() {
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)] px-4 py-3"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-semibold text-[var(--text-primary)]">
                           {repo.name}
                         </span>
                         <span className="rounded bg-white/6 px-1.5 py-0.5 font-mono text-[9px] uppercase text-[var(--text-secondary)]">
-                          {repo.repoKind}
+                          {localizeRepoKind(locale, repo.repoKind)}
                         </span>
                         <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                          branch: {repo.deliveryPolicy.targetBranch}
+                          {t('settings.repoBranchLabel', {
+                            branch: repo.deliveryPolicy.targetBranch,
+                          })}
                         </span>
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-secondary)]">
                         {repo.rootPath}
                       </div>
                       <div className="mt-1 flex flex-wrap gap-3 font-mono text-[10px] text-[var(--text-muted)]">
-                        {repo.devCommand && <span>dev: {repo.devCommand}</span>}
-                        {repo.testCommand && <span>test: {repo.testCommand}</span>}
-                        {repo.lintCommand && <span>lint: {repo.lintCommand}</span>}
+                        {repo.devCommand && <span>{t('settings.repoCmdDev', { cmd: repo.devCommand })}</span>}
+                        {repo.testCommand && <span>{t('settings.repoCmdTest', { cmd: repo.testCommand })}</span>}
+                        {repo.lintCommand && <span>{t('settings.repoCmdLint', { cmd: repo.lintCommand })}</span>}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => startEditRepo(repo)}
-                        className="flex items-center gap-1 rounded-lg border border-[var(--border-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
+                        className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
                       >
                         <Pencil className="h-3.5 w-3.5" />
-                        Edit
+                        {t('common.edit')}
                       </button>
                       <button
                         type="button"
                         onClick={() => void deleteRepo(repo.id)}
-                        className="flex items-center gap-1 rounded-lg border border-[var(--border-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--color-redline)]/50 hover:text-[var(--color-redline)]"
+                        className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--color-redline)]/50 hover:text-[var(--color-redline)]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
-                        Remove
+                        {t('common.remove')}
                       </button>
                     </div>
                   </div>
@@ -530,15 +579,14 @@ export function ComplianceSettings() {
         <section className="forge-surface rounded-2xl p-5">
           <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
             <KeyRound className="h-4 w-4 text-[var(--accent-primary)]" />
-            macOS Keychain API Keys (Write-Only)
+            {t('settings.keychainHeading')}
           </div>
           <p className="mb-4 text-[11px] text-[var(--text-muted)]">
-            Secrets are stored strictly in macOS Keychain and injected into daemon memory on
-            demand. Values are never persisted to SQLite or returned by any GET endpoint.
+            {t('settings.keychainDesc')}
           </p>
 
           <div className="space-y-3">
-            {SECRET_KEYS.map(({ key, label }) => {
+            {secretKeys.map(({ key, label }) => {
               const configured = Boolean(hasKeys[key]);
               return (
                 <div
@@ -551,13 +599,13 @@ export function ComplianceSettings() {
                         {key}
                       </span>
                       <span
-                        className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                        className={`whitespace-nowrap rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
                           configured
                             ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
                             : 'bg-white/8 text-[var(--text-muted)]'
                         }`}
                       >
-                        {configured ? 'Set' : 'Not set'}
+                        {configured ? t('common.set') : t('common.notSet')}
                       </span>
                     </div>
                     <div className="text-[10px] text-[var(--text-muted)]">{label}</div>
@@ -568,25 +616,25 @@ export function ComplianceSettings() {
                     onChange={(e) =>
                       setKeyDrafts((prev) => ({ ...prev, [key]: e.target.value }))
                     }
-                    placeholder={configured ? 'Enter new key to rotate…' : 'sk-…'}
+                    placeholder={configured ? t('settings.secretRotatePlaceholder') : 'sk-…'}
                     className="flex-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                   />
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       disabled={!(keyDrafts[key] ?? '').trim()}
                       onClick={() => void handleSaveSecret(key)}
-                      className="rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
+                      className="whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
                     >
-                      Save
+                      {t('common.save')}
                     </button>
                     {configured && (
                       <button
                         type="button"
                         onClick={() => void handleDeleteSecret(key)}
-                        className="rounded-lg border border-[var(--color-redline)]/40 px-2.5 py-1.5 text-xs text-[var(--color-redline)]"
+                        className="whitespace-nowrap rounded-lg border border-[var(--color-redline)]/40 px-2.5 py-1.5 text-xs text-[var(--color-redline)]"
                       >
-                        Delete
+                        {t('common.delete')}
                       </button>
                     )}
                   </div>
@@ -599,17 +647,17 @@ export function ComplianceSettings() {
         {/* 4. Role Routing Matrix */}
         {routingDraft && (
           <section className="forge-surface rounded-2xl p-5">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold text-[var(--text-primary)]">
-                Role Routing Matrix
+                {t('settings.routingHeading')}
               </h2>
               <button
                 type="button"
                 onClick={() => void handleSaveRouting()}
-                className="flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[#0B0C0F]"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[#0B0C0F]"
               >
                 <Save className="h-3.5 w-3.5" />
-                Save Routing
+                {t('settings.saveRouting')}
               </button>
             </div>
             <div className="space-y-2">
@@ -673,23 +721,23 @@ export function ComplianceSettings() {
         {/* 5. Deterministic Redline Shield Policy */}
         {redlineDraft && (
           <section className="forge-surface rounded-2xl p-5">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-[var(--color-redline)]">
                 <ShieldAlert className="h-4 w-4" />
-                Deterministic Redline Shield Rules
+                {t('settings.redlinesHeading')}
               </div>
               <button
                 type="button"
                 onClick={() => void handleSaveRedlines()}
-                className="flex items-center gap-1.5 rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white"
               >
                 <Save className="h-3.5 w-3.5" />
-                Save Redlines
+                {t('settings.saveRedlines')}
               </button>
             </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <label className="block text-[11px] text-[var(--text-secondary)]">
-                Path Patterns (one per line)
+                {t('settings.pathPatterns')}
                 <textarea
                   rows={6}
                   value={pathText}
@@ -698,7 +746,7 @@ export function ComplianceSettings() {
                 />
               </label>
               <label className="block text-[11px] text-[var(--text-secondary)]">
-                Diff Content Patterns (one per line)
+                {t('settings.contentPatterns')}
                 <textarea
                   rows={6}
                   value={contentText}
@@ -709,7 +757,7 @@ export function ComplianceSettings() {
             </div>
             <div className="mt-4 grid grid-cols-2 gap-4 text-[11px] text-[var(--text-secondary)]">
               <label>
-                Max Changed Files before Redline
+                {t('settings.maxFiles')}
                 <input
                   type="number"
                   min={1}
@@ -721,7 +769,7 @@ export function ComplianceSettings() {
                 />
               </label>
               <label>
-                Max Changed Lines before Redline
+                {t('settings.maxLines')}
                 <input
                   type="number"
                   min={1}
