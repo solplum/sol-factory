@@ -21,7 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { BotAvatar } from '@/components/BotAvatar';
-import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
+import { BilingualTextBlock, needsZhTranslation } from '@/components/v2/BilingualTextBlock';
 import { DecisionForkCard } from '@/components/v2/DecisionForkCard';
 import { DependencyGateBadge } from '@/components/v2/DependencyGateBadge';
 import { NightShiftTrailPanel } from '@/components/v2/NightShiftTrailPanel';
@@ -383,6 +383,7 @@ export function FactoryBoardView() {
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
   const undoRule = useFactoryStore((s) => s.undoRule);
+  const translateRule = useFactoryStore((s) => s.translateRule);
   const lockUpstreamCard = useFactoryStore((s) => s.lockUpstreamCard);
   const resolveDecisionFork = useFactoryStore((s) => s.resolveDecisionFork);
   const translateCard = useFactoryStore((s) => s.translateCard);
@@ -804,22 +805,41 @@ export function FactoryBoardView() {
                             {rule.targetFile ?? 'AGENTS.md'}
                           </span>
                         </div>
-                        <p className="text-[11px] leading-snug text-[var(--text-primary)]">
-                          {rule.ruleText}
-                        </p>
+                        <BilingualTextBlock
+                          canonicalEn={rule.canonicalEn ?? rule.ruleText}
+                          displayZh={rule.displayZh}
+                          canonicalMode="agents_md"
+                          compact
+                          onTranslate={async () => {
+                            const res = await translateRule(rule.id);
+                            if (!res) throw new Error('translation_failed');
+                          }}
+                          textClassName="text-[11px] leading-snug text-[var(--text-primary)]"
+                        />
                         {rule.reason && (
                           <p className="mt-1 text-[10px] text-[var(--text-muted)]">
                             {localizeRuleReason(locale, rule.reason)}
                           </p>
                         )}
                         <div className="mt-2 flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => void approveRule(rule.id)}
-                            className="flex-1 rounded-md bg-[var(--accent-primary)] px-2 py-1 text-[10px] font-semibold text-[var(--accent-primary-fg)]"
-                          >
-                            {t('common.approve')}
-                          </button>
+                          {(() => {
+                            const awaitingZh = needsZhTranslation(
+                              locale,
+                              rule.canonicalEn ?? rule.ruleText,
+                              rule.displayZh,
+                            );
+                            return (
+                              <button
+                                type="button"
+                                disabled={awaitingZh}
+                                title={awaitingZh ? t('rules.approveWaitingZhTooltip') : undefined}
+                                onClick={() => void approveRule(rule.id)}
+                                className="flex-1 rounded-md bg-[var(--accent-primary)] px-2 py-1 text-[10px] font-semibold text-[var(--accent-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                              >
+                                {t('common.approve')}
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() => void ignoreRule(rule.id)}
@@ -849,9 +869,17 @@ export function FactoryBoardView() {
                             {t('common.undo')}
                           </button>
                         </div>
-                        <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
-                          {rule.ruleText}
-                        </p>
+                        <BilingualTextBlock
+                          canonicalEn={rule.canonicalEn ?? rule.ruleText}
+                          displayZh={rule.displayZh}
+                          canonicalMode="agents_md"
+                          compact
+                          onTranslate={async () => {
+                            const res = await translateRule(rule.id);
+                            if (!res) throw new Error('translation_failed');
+                          }}
+                          textClassName="text-[11px] leading-snug text-[var(--text-secondary)]"
+                        />
                       </div>
                     ))}
 

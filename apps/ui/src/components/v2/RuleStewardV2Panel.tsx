@@ -120,7 +120,6 @@ export function RuleStewardV2Panel({
         canonicalEn={canonicalText}
         displayZh={rule.displayZh}
         canonicalMode="agents_md"
-        allowRetranslate={Boolean(onTranslateRule)}
         onTranslate={onTranslateRule ? () => onTranslateRule(rule.id) : undefined}
         textClassName="text-sm font-medium text-[var(--text-primary)]"
       />

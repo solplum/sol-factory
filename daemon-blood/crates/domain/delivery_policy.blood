@@ -468,7 +468,7 @@ pub fn build_hypothesis_decision_fork(
     let sunk_cost_risk = "Shipping full implementation before locking '$hyp' risks scrapping or rewriting: $assets_summary."
 
     let title = "Lock direction hypothesis before committing sunk cost?"
-    let title_zh = "是否先验证并锁定方向假设，再投入沉没成本？"
+    let title_zh = "是否先验证方向假设，再投入全面开发？"
     let summary = "Hypothesis to validate: $hyp. Assets at risk ($asset_count): $assets_summary."
     let summary_zh = "待验证核心假设：$hyp。若方向调整，面临返工的下游资产（$asset_count 项）：$assets_summary。"
 

@@ -350,12 +350,12 @@ mod tests {
     fn tooltip_always_reports_all_three_stats_in_both_locales() {
         let zh = format_tray_tooltip(Locale::ZhCn, 4, 2, 1);
         let en = format_tray_tooltip(Locale::EnUs, 4, 2, 1);
-        assert!(zh.contains("4 运行中") && zh.contains("2 待拍板") && zh.contains("1 红线"));
+        assert!(zh.contains("4 运行中") && zh.contains("2 待确认") && zh.contains("1 红线"));
         assert!(en.contains("4 working") && en.contains("2 need you") && en.contains("1 redline"));
 
         let zh_idle = format_tray_tooltip(Locale::ZhCn, 4, 0, 0);
         let en_idle = format_tray_tooltip(Locale::EnUs, 4, 0, 0);
-        assert!(zh_idle.contains("4 运行中") && zh_idle.contains("0 待拍板") && zh_idle.contains("0 红线"));
+        assert!(zh_idle.contains("4 运行中") && zh_idle.contains("0 待确认") && zh_idle.contains("0 红线"));
         assert!(en_idle.contains("4 working") && en_idle.contains("0 need you") && en_idle.contains("0 redline"));
     }
 

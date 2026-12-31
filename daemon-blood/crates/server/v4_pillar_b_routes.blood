@@ -1063,7 +1063,7 @@ priv fn handle_undo_weave_run(
         snapshot_path: report.snapshot_path.clone(),
         reverted: true,
         items_json: encode_weave_decision_items(updated_items.view_of()),
-        briefing_line_zh: "已撤销本次自动记忆编织并完整恢复至编织前快照。",
+        briefing_line_zh: "已撤回本次规则整理，并恢复到整理前的状态。",
         briefing_line_en: "Undid automatic memory weave and restored exact pre-weave snapshot.",
     }
     db.upsert_memory_weave_run(mut st.store, updated) catch {

@@ -1445,16 +1445,16 @@ priv fn build_briefing_lines(
     no_op_count: u64,
 ) -> (str, str) {
     if auto_apply_count > 0 {
-        let zh = "自动编织完成 ${auto_apply_count} 项记忆更新（去重合并 ${deduped_count}、晋升技术栈 ${promoted_l1_count}、退役已固化 ${retired_count}），已保留完整快照支持一键撤销。"
-        let en = "Auto-wove ${auto_apply_count} memory update(s) (${deduped_count} deduped, ${promoted_l1_count} promoted to L1 stack, ${retired_count} retired as codified); full snapshot saved for one-click Undo."
+        let zh = "已自动整理 ${auto_apply_count} 条规则（去重合并 ${deduped_count}、归入同类项目 ${promoted_l1_count}、移除冗余 ${retired_count}），已保留快照支持一键撤回。"
+        let en = "Auto-organized ${auto_apply_count} rule update(s) (${deduped_count} deduped, ${promoted_l1_count} promoted to by-stack, ${retired_count} retired as redundant); snapshot saved for one-click Undo."
         (zh, en)
     } else if require_approval_count > 0 {
-        let zh = "本次编织无自动写入，有 ${require_approval_count} 项高影响变更待你拍板（静默过滤 ${no_op_count} 条噪音）。"
-        let en = "No automatic memory changes; ${require_approval_count} high-impact item(s) await your approval (${no_op_count} noise item(s) silently filtered)."
+        let zh = "本次整理无自动修改，有 ${require_approval_count} 项高影响改动待你确认（已过滤 ${no_op_count} 条无效记录）。"
+        let en = "No automatic rule changes; ${require_approval_count} high-impact item(s) await your review (${no_op_count} noise item(s) filtered)."
         (zh, en)
     } else {
-        let zh = "记忆库保持整洁，本次编织无变更（静默过滤 ${no_op_count} 条噪音）。"
-        let en = "Memory store is clean; no changes needed (${no_op_count} noise item(s) silently filtered)."
+        let zh = "规则库保持整洁，本次无需调整（已过滤 ${no_op_count} 条无效记录）。"
+        let en = "Rules are clean; no changes needed (${no_op_count} noise item(s) filtered)."
         (zh, en)
     }
 }

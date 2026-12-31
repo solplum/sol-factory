@@ -266,32 +266,56 @@ describe('V2 Composable Components', () => {
     expect(getByText('Isolated to checkout retry button state machine')).toBeInTheDocument();
   });
 
-  it('BilingualTextBlock toggles canonical English in zh-CN, offers onTranslate when missing, and shows canonical English directly in en-US', () => {
+  it('BilingualTextBlock auto-translates missing Chinese in zh-CN, hides manual translate buttons, shows retry only on failure, and renders English directly in en-US', async () => {
     const canonical = 'Always run typecheck before merging redline cards.';
     const zh = '合并红线卡片前必须先运行类型检查。';
-    const onTranslate = vi.fn();
+    const onTranslateOk = vi.fn().mockResolvedValue(undefined);
+    const onTranslateFail = vi.fn().mockRejectedValue(new Error('cli_failed'));
 
     setTestLocale('zh-CN');
     const { getByTestId, queryByTestId, rerender } = render(
-      <BilingualTextBlock canonicalEn={canonical} displayZh={zh} />,
+      <BilingualTextBlock canonicalEn={canonical} displayZh={zh} onTranslate={onTranslateOk} />,
     );
 
     expect(getByTestId('bilingual-text-block')).toHaveTextContent(zh);
     expect(queryByTestId('bilingual-canonical-en')).not.toBeInTheDocument();
+    expect(queryByTestId('bilingual-generate-zh')).not.toBeInTheDocument();
+    expect(queryByTestId('bilingual-retranslate')).not.toBeInTheDocument();
+    expect(onTranslateOk).not.toHaveBeenCalled();
 
     fireEvent.click(getByTestId('bilingual-toggle-canonical'));
     expect(getByTestId('bilingual-canonical-en')).toHaveTextContent(canonical);
 
-    // No displayZh yet on English text -> shows one-click translate action
-    rerender(<BilingualTextBlock canonicalEn={canonical} displayZh={null} onTranslate={onTranslate} />);
-    fireEvent.click(getByTestId('bilingual-generate-zh'));
-    expect(onTranslate).toHaveBeenCalledTimes(1);
-
-    // Already Chinese text -> no translate CTA
-    rerender(<BilingualTextBlock canonicalEn={zh} displayZh={null} onTranslate={onTranslate} />);
+    // Missing displayZh on English text triggers automatic translation once (no manual button)
+    await act(async () => {
+      rerender(<BilingualTextBlock canonicalEn={canonical} displayZh={null} onTranslate={onTranslateOk} />);
+    });
+    expect(onTranslateOk).toHaveBeenCalledTimes(1);
     expect(queryByTestId('bilingual-generate-zh')).not.toBeInTheDocument();
+    expect(queryByTestId('bilingual-retry-zh')).not.toBeInTheDocument();
 
-    // en-US -> shows canonical English directly without toggle
+    // Failed translation exposes retry button cleanly
+    await act(async () => {
+      rerender(
+        <BilingualTextBlock
+          canonicalEn="Enforce explicit timeouts on external HTTP clients."
+          displayZh={null}
+          onTranslate={onTranslateFail}
+        />,
+      );
+    });
+    expect(onTranslateFail).toHaveBeenCalledTimes(1);
+    expect(getByTestId('bilingual-retry-zh')).toBeInTheDocument();
+
+    // Already Chinese text does not trigger translation
+    const onTranslateSkip = vi.fn();
+    await act(async () => {
+      rerender(<BilingualTextBlock canonicalEn={zh} displayZh={null} onTranslate={onTranslateSkip} />);
+    });
+    expect(onTranslateSkip).not.toHaveBeenCalled();
+    expect(queryByTestId('bilingual-translating')).not.toBeInTheDocument();
+
+    // en-US shows canonical English directly without toggle
     act(() => {
       setTestLocale('en-US');
     });
@@ -513,7 +537,7 @@ describe('V2 Composable Components', () => {
       </div>,
     );
 
-    expect(getByTestId('rule-source-badge-rule-incoming')).toHaveTextContent('破壁反复失败');
+    expect(getByTestId('rule-source-badge-rule-incoming')).toHaveTextContent('异常测试反复失败');
     expect(getByTestId('rule-codification-badge-rule-incoming')).toHaveTextContent('单元测试');
 
     // Expand canonical English preview for AGENTS.md

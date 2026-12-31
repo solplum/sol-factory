@@ -12,7 +12,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
-import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
+import { BilingualTextBlock, needsZhTranslation } from '@/components/v2/BilingualTextBlock';
 import { DecisionForkCard } from '@/components/v2/DecisionForkCard';
 import { NightShiftTrailPanel } from '@/components/v2/NightShiftTrailPanel';
 import {
@@ -359,8 +359,10 @@ export function MorningBriefing() {
                         canonicalEn={rule.canonicalEn ?? rule.ruleText}
                         displayZh={rule.displayZh}
                         canonicalMode="agents_md"
-                        allowRetranslate
-                        onTranslate={() => translateRule(rule.id).then(() => undefined)}
+                        onTranslate={async () => {
+                          const res = await translateRule(rule.id);
+                          if (!res) throw new Error('translation_failed');
+                        }}
                         textClassName="text-xs leading-relaxed text-[var(--text-primary)]"
                       />
                     </div>
@@ -369,13 +371,24 @@ export function MorningBriefing() {
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void approveRule(rule.id)}
-                      className="flex-1 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)]"
-                    >
-                      {t('briefing.approveRule')}
-                    </button>
+                    {(() => {
+                      const awaitingZh = needsZhTranslation(
+                        locale,
+                        rule.canonicalEn ?? rule.ruleText,
+                        rule.displayZh,
+                      );
+                      return (
+                        <button
+                          type="button"
+                          disabled={awaitingZh}
+                          title={awaitingZh ? t('rules.approveWaitingZhTooltip') : undefined}
+                          onClick={() => void approveRule(rule.id)}
+                          className="flex-1 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {t('briefing.approveRule')}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => void ignoreRule(rule.id)}

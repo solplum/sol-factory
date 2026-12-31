@@ -1,5 +1,6 @@
-import { useState, type MouseEvent } from 'react';
-import { ChevronDown, ChevronRight, Languages, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { ChevronDown, ChevronRight, Loader2, RotateCcw } from 'lucide-react';
+import type { Locale } from '@/i18n/types';
 import { useI18n } from '@/i18n/useI18n';
 import type { TranslationStatus } from '@/types';
 
@@ -13,6 +14,19 @@ export function looksMostlyChinese(text: string): boolean {
   return cjk > 0 && cjk >= latin / 2;
 }
 
+export function needsZhTranslation(
+  locale: Locale,
+  canonicalEn: string,
+  displayZh?: string | null,
+): boolean {
+  if (locale !== 'zh-CN') return false;
+  const trimmedEn = (canonicalEn ?? '').trim();
+  if (!trimmedEn) return false;
+  const trimmedZh = displayZh?.trim() ?? '';
+  if (trimmedZh.length > 0 && hasCjkChars(trimmedZh)) return false;
+  return !looksMostlyChinese(trimmedEn);
+}
+
 export interface BilingualTextBlockProps {
   canonicalEn: string;
   displayZh?: string | null;
@@ -23,7 +37,6 @@ export interface BilingualTextBlockProps {
   className?: string;
   textClassName?: string;
   canonicalMode?: 'default' | 'agents_md';
-  allowRetranslate?: boolean;
 }
 
 export function BilingualTextBlock({
@@ -36,13 +49,51 @@ export function BilingualTextBlock({
   className = '',
   textClassName = '',
   canonicalMode = 'default',
-  allowRetranslate = false,
 }: BilingualTextBlockProps) {
   const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [autoTranslating, setAutoTranslating] = useState(false);
+  const [translationFailed, setTranslationFailed] = useState(false);
+  const attemptedEnRef = useRef<string | null>(null);
 
-  const trimmedEn = canonicalEn ?? '';
+  const trimmedEn = (canonicalEn ?? '').trim();
   const trimmedZh = displayZh?.trim() ?? '';
+  const hasZh = trimmedZh.length > 0 && hasCjkChars(trimmedZh);
+  const needsAutoTranslate = needsZhTranslation(locale, trimmedEn, trimmedZh);
+  const isBusy = translating || autoTranslating || translationStatus === 'pending';
+  const showFailed = translationFailed || translationStatus === 'failed';
+
+  useEffect(() => {
+    if (hasZh || locale !== 'zh-CN') {
+      attemptedEnRef.current = null;
+      setTranslationFailed(false);
+      setAutoTranslating(false);
+      return;
+    }
+    if (!needsAutoTranslate || !onTranslate) return;
+    if (translating || translationStatus === 'pending' || translationStatus === 'failed') return;
+    if (attemptedEnRef.current === trimmedEn) return;
+
+    attemptedEnRef.current = trimmedEn;
+    let cancelled = false;
+    setTranslationFailed(false);
+    setAutoTranslating(true);
+    Promise.resolve(onTranslate())
+      .catch(() => {
+        if (!cancelled) {
+          setTranslationFailed(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAutoTranslating(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasZh, locale, needsAutoTranslate, onTranslate, translating, translationStatus, trimmedEn]);
 
   if (locale === 'en-US') {
     return (
@@ -52,20 +103,24 @@ export function BilingualTextBlock({
     );
   }
 
-  // Reject English-poisoned displayZh (copied from canonicalEn with zero CJK characters).
-  const hasZh = trimmedZh.length > 0 && hasCjkChars(trimmedZh);
-  const alreadyChinese = !hasZh && looksMostlyChinese(trimmedEn);
-  const isBusy = translating || translationStatus === 'pending';
-
   const handleToggle = (e: MouseEvent) => {
     e.stopPropagation();
     setExpanded((v) => !v);
   };
 
-  const handleTranslate = (e: MouseEvent) => {
+  const handleRetry = (e: MouseEvent) => {
     e.stopPropagation();
     if (!onTranslate || isBusy) return;
-    void onTranslate();
+    attemptedEnRef.current = trimmedEn;
+    setTranslationFailed(false);
+    setAutoTranslating(true);
+    Promise.resolve(onTranslate())
+      .catch(() => {
+        setTranslationFailed(true);
+      })
+      .finally(() => {
+        setAutoTranslating(false);
+      });
   };
 
   const toggleLabel =
@@ -81,43 +136,23 @@ export function BilingualTextBlock({
     <div data-testid="bilingual-text-block" className={`space-y-1 ${className}`}>
       <div className={textClassName}>{hasZh ? trimmedZh : trimmedEn}</div>
 
-      {hasZh && ((trimmedEn && trimmedEn !== trimmedZh) || (allowRetranslate && onTranslate)) && (
-        <div className="flex flex-wrap items-center gap-3">
-          {trimmedEn && trimmedEn !== trimmedZh && (
-            <button
-              type="button"
-              data-testid="bilingual-toggle-canonical"
-              onClick={handleToggle}
-              className={`inline-flex items-center gap-1 rounded font-medium text-[var(--color-link)] hover:underline ${
-                compact ? 'text-[10px]' : 'text-[11px]'
-              }`}
-            >
-              {expanded ? (
-                <ChevronDown className="h-3 w-3 shrink-0" />
-              ) : (
-                <ChevronRight className="h-3 w-3 shrink-0" />
-              )}
-              <span>{toggleLabel}</span>
-            </button>
-          )}
-          {allowRetranslate && onTranslate && (
-            <button
-              type="button"
-              data-testid="bilingual-retranslate"
-              disabled={isBusy}
-              onClick={handleTranslate}
-              className={`inline-flex items-center gap-1 rounded font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--accent-primary)] disabled:opacity-50 ${
-                compact ? 'text-[10px]' : 'text-[11px]'
-              }`}
-            >
-              {isBusy ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Languages className="h-3 w-3" />
-              )}
-              <span>{isBusy ? t('v2.bilingual.translating') : t('v2.bilingual.retranslateZh')}</span>
-            </button>
-          )}
+      {hasZh && trimmedEn && trimmedEn !== trimmedZh && (
+        <div>
+          <button
+            type="button"
+            data-testid="bilingual-toggle-canonical"
+            onClick={handleToggle}
+            className={`inline-flex items-center gap-1 rounded font-medium text-[var(--color-link)] hover:underline ${
+              compact ? 'text-[10px]' : 'text-[11px]'
+            }`}
+          >
+            {expanded ? (
+              <ChevronDown className="h-3 w-3 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0" />
+            )}
+            <span>{toggleLabel}</span>
+          </button>
         </div>
       )}
 
@@ -132,29 +167,30 @@ export function BilingualTextBlock({
         </div>
       )}
 
-      {!hasZh && !alreadyChinese && trimmedEn && onTranslate && (
+      {!hasZh && needsAutoTranslate && onTranslate && isBusy && (
+        <span
+          data-testid="bilingual-translating"
+          className={`inline-flex items-center gap-1 text-[var(--text-muted)] ${
+            compact ? 'text-[10px]' : 'text-[11px]'
+          }`}
+        >
+          <Loader2 className="h-3 w-3 animate-spin" />
+          <span>{t('v2.bilingual.translating')}</span>
+        </span>
+      )}
+
+      {!hasZh && needsAutoTranslate && onTranslate && !isBusy && showFailed && (
         <div>
           <button
             type="button"
-            data-testid="bilingual-generate-zh"
-            disabled={isBusy}
-            onClick={handleTranslate}
-            className={`inline-flex items-center gap-1 rounded font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--accent-primary)] disabled:opacity-50 ${
+            data-testid="bilingual-retry-zh"
+            onClick={handleRetry}
+            className={`inline-flex items-center gap-1 rounded font-medium text-[var(--color-warning)] hover:underline ${
               compact ? 'text-[10px]' : 'text-[11px]'
             }`}
           >
-            {isBusy ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : (
-              <Languages className="h-3 w-3" />
-            )}
-            <span>
-              {isBusy
-                ? t('v2.bilingual.translating')
-                : translationStatus === 'failed'
-                  ? t('v2.bilingual.retryZh')
-                  : t('v2.bilingual.generateZh')}
-            </span>
+            <RotateCcw className="h-3 w-3" />
+            <span>{t('v2.bilingual.retryZh')}</span>
           </button>
         </div>
       )}

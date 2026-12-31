@@ -13,7 +13,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
+import { BilingualTextBlock, needsZhTranslation } from '@/components/v2/BilingualTextBlock';
 import { ProseFatAuditBar, RuleStewardV2Panel } from '@/components/v2/RuleStewardV2Panel';
 import {
   localizeRuleReason,
@@ -523,11 +523,11 @@ export function RuleStewardView() {
                     canonicalEn={entry.canonicalEn}
                     displayZh={entry.displayZh}
                     translating={translatingId === entry.id}
-                    allowRetranslate
                     onTranslate={async () => {
                       setTranslatingId(entry.id);
                       try {
-                        await translateMemoryEntry(entry.id);
+                        const res = await translateMemoryEntry(entry.id);
+                        if (!res) throw new Error('translation_failed');
                       } finally {
                         setTranslatingId(null);
                       }
@@ -590,11 +590,11 @@ export function RuleStewardView() {
                       canonicalEn={entry.canonicalEn}
                       displayZh={entry.displayZh}
                       translating={translatingId === entry.id}
-                      allowRetranslate
                       onTranslate={async () => {
                         setTranslatingId(entry.id);
                         try {
-                          await translateMemoryEntry(entry.id);
+                          const res = await translateMemoryEntry(entry.id);
+                          if (!res) throw new Error('translation_failed');
                         } finally {
                           setTranslatingId(null);
                         }
@@ -652,7 +652,8 @@ export function RuleStewardView() {
                         onTranslateRule={async (ruleId) => {
                           setTranslatingId(ruleId);
                           try {
-                            await translateRule(ruleId);
+                            const res = await translateRule(ruleId);
+                            if (!res) throw new Error('translation_failed');
                           } finally {
                             setTranslatingId(null);
                           }
@@ -664,26 +665,35 @@ export function RuleStewardView() {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      {rule.status === 'pending' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => void approveRule(rule.id)}
-                            className="flex items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)]"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            {t('common.approve')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void ignoreRule(rule.id)}
-                            className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                            {t('common.ignore')}
-                          </button>
-                        </>
-                      )}
+                      {rule.status === 'pending' && (() => {
+                        const awaitingZh = needsZhTranslation(
+                          locale,
+                          rule.canonicalEn ?? rule.ruleText,
+                          rule.displayZh,
+                        );
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              disabled={awaitingZh}
+                              title={awaitingZh ? t('rules.approveWaitingZhTooltip') : undefined}
+                              onClick={() => void approveRule(rule.id)}
+                              className="flex items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              {t('common.approve')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void ignoreRule(rule.id)}
+                              className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              {t('common.ignore')}
+                            </button>
+                          </>
+                        );
+                      })()}
                       {rule.status === 'active' && (
                         <button
                           type="button"

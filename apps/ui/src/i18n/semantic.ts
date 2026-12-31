@@ -121,14 +121,14 @@ export function localizeRuleSourceKind(
   const mapZh: Record<string, string> = {
     human_reject: '人工打回',
     post_merge_rollback: '合并后回滚',
-    repeated_breaker_fail: '破壁反复失败',
+    repeated_breaker_fail: '异常测试反复失败',
     consecutive_rework: '连续返工',
     manual: '手动录入',
   };
   const mapEn: Record<string, string> = {
     human_reject: 'Human Reject',
     post_merge_rollback: 'Post-Merge Rollback',
-    repeated_breaker_fail: 'Repeated Breaker Fail',
+    repeated_breaker_fail: 'Repeated Stress Check Fail',
     consecutive_rework: 'Consecutive Rework',
     manual: 'Manual',
   };
@@ -146,14 +146,14 @@ export function localizeCodificationLevel(
     lint_rule: '静态规则',
     unit_test: '单元测试',
     redline_pattern: '红线模式',
-    prose_agents_md: 'AGENTS.md 约定',
+    prose_agents_md: 'AGENTS.md 规则',
   };
   const mapEn: Record<string, string> = {
     type_constraint: 'Type Constraint',
     lint_rule: 'Lint Rule',
     unit_test: 'Unit Test',
     redline_pattern: 'Redline Pattern',
-    prose_agents_md: 'AGENTS.md Prose',
+    prose_agents_md: 'AGENTS.md Rule',
   };
   return (zh ? mapZh : mapEn)[level] ?? level;
 }
@@ -166,7 +166,7 @@ export function localizeStagingMode(
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
     ship_complete: '一次完整交付',
-    unvalidated_hypothesis: '未验证高沉没成本假设',
+    unvalidated_hypothesis: '未验证的关键假设',
     external_hard_blocker: '外部硬阻塞分期',
   };
   const mapEn: Record<string, string> = {
@@ -185,13 +185,13 @@ export function localizeDecisionForkKind(
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
     boundary_breach: '受保护契约边界冲突',
-    unvalidated_sunk_cost_hypothesis: '未验证高沉没成本假设',
-    merge_intent_conflict: '合流意图冲突',
+    unvalidated_sunk_cost_hypothesis: '未验证的关键假设',
+    merge_intent_conflict: '批量合并冲突',
   };
   const mapEn: Record<string, string> = {
     boundary_breach: 'Protected Boundary Breach',
     unvalidated_sunk_cost_hypothesis: 'Unvalidated Sunk-Cost Hypothesis',
-    merge_intent_conflict: 'Merge Intent Conflict',
+    merge_intent_conflict: 'Batch Merge Conflict',
   };
   return (zh ? mapZh : mapEn)[kind] ?? kind;
 }
@@ -235,16 +235,16 @@ export function localizeRole(locale: Locale, role: string | null | undefined): s
   const zh: Record<string, string> = {
     lead: '负责人',
     builder: '构建者',
-    prover: '验货员',
-    gatekeeper: '审片员',
-    breaker: '破壁测试',
-    steward: '规则审计员',
+    prover: '验证代理',
+    gatekeeper: '自动审核',
+    breaker: '异常测试',
+    steward: '规则管理',
     user: '你',
     human: '人工',
     human_bulk: '人工批量',
-    daemon: '守护进程',
+    daemon: '后台服务',
     system: '系统',
-    rule_steward: '规则审计员',
+    rule_steward: '规则管理',
     merge_queue: '合并队列',
   };
   const en: Record<string, string> = {
@@ -503,7 +503,7 @@ export function localizeGatekeeperNotes(locale: Locale, notes: string | null | u
       .map((r) => localizeRiskReason(locale, r))
       .join(zh ? '；' : '; ');
     return zh
-      ? `独立审片员（${eng}）：检测到高危红线（${reasons}），需人工单卡显式确认。`
+      ? `自动审核（${eng}）：检测到红线改动（${reasons}），需人工单独确认。`
       : `Independent Gatekeeper (${eng}): High-risk redline detected (${reasons}). Explicit single-card human approval required.`;
   }
 
@@ -513,7 +513,7 @@ export function localizeGatekeeperNotes(locale: Locale, notes: string | null | u
   if (breakerMatch) {
     const eng = localizeEngineLabel(locale, breakerMatch[1]);
     return zh
-      ? `独立审片员（${eng}）：对抗式破壁检查未通过（控制台错误 ${breakerMatch[2]}，页面异常 ${breakerMatch[3]}，失败请求 ${breakerMatch[4]}）。`
+      ? `自动审核（${eng}）：异常压力测试未通过（控制台错误 ${breakerMatch[2]}，页面异常 ${breakerMatch[3]}，失败请求 ${breakerMatch[4]}）。`
       : `Independent Gatekeeper (${eng}): Adversarial breaker failed (console: ${breakerMatch[2]}, page: ${breakerMatch[3]}, network: ${breakerMatch[4]}).`;
   }
 
@@ -523,7 +523,7 @@ export function localizeGatekeeperNotes(locale: Locale, notes: string | null | u
   if (passMatch) {
     const eng = localizeEngineLabel(locale, passMatch[1]);
     return zh
-      ? `独立审片员（${eng}）：低风险 Diff 已通过静态红线扫描与验货检查。`
+      ? `自动审核（${eng}）：低风险改动已通过红线扫描与验证检查。`
       : `Independent Gatekeeper (${eng}): Low-risk diff passed static redline scan and verification checks.`;
   }
 
@@ -695,7 +695,7 @@ export function localizeRuleReason(locale: Locale, reason: string): string {
     return '安全底线拦截：该规则触碰不可妥协的工程安全底线，已自动拒绝。';
   }
   if (zh && /^First-time export of factory-private project rule/i.test(trimmed)) {
-    return '首次将工厂私有项目规则导出到业务仓库前，需要你明确确认。';
+    return '首次将本地项目规则写入业务仓库前，需要你确认。';
   }
   return trimmed;
 }
@@ -706,7 +706,7 @@ export function localizeCompiledSpecItem(locale: Locale, text: string): string {
 
   const exactZh: Record<string, string> = {
     'Build, prove, and safely merge scoped software changes':
-      '在限定范围内完成构建、验货与安全合并',
+      '在限定范围内完成开发、验证与安全合并',
     '1. Intake splits tasks into Planned cards':
       '1. 需求采集将任务拆解为待规划卡片',
     '2. Builder acquires an isolated git worktree and edits code':
@@ -714,15 +714,15 @@ export function localizeCompiledSpecItem(locale: Locale, text: string): string {
     '2. Builder acquires an isolated worktree or APFS sandbox and edits code':
       '2. 构建者在隔离工作树或 APFS 沙箱中修改代码',
     '3. Prover captures real before/after evidence and runs checks':
-      '3. 验货员采集真实改前/改后证据并运行检查',
+      '3. 自动采集改前改后证据并运行检查',
     '4. Static Redline Scanner + Independent Gatekeeper audit the diff':
-      '4. 静态红线扫描器与独立审片员联合审计 Diff',
+      '4. 静态红线扫描与自动审核共同检查改动',
     '5. Low-risk cards enter Serialized Merge Queue; High-Redline cards lock in Needs You':
-      '5. 低风险卡片进入串行合并队列；高危红线卡片锁定在「待你拍板」',
+      '5. 低风险任务进入合并队列；红线任务停留在「待确认」',
     'Real ego-browser before/after H.264 proof.mp4 capture':
       '真实浏览器改前/改后录屏采集',
     'Adversarial Breaker (console errors, page errors, failed requests, reload, resize)':
-      '对抗式破壁检查（控制台错误、页面异常、失败请求、快速刷新与视口缩放）',
+      '异常压力测试（控制台错误、页面异常、失败请求、快速刷新与窗口缩放）',
     'Repository lint & test commands in isolated worktree':
       '在隔离工作区运行项目 Lint 与测试命令',
     'Deterministic static redline diff scan':
@@ -736,13 +736,13 @@ export function localizeCompiledSpecItem(locale: Locale, text: string): string {
     'Max 15 changed files / 800 changed lines before Redline escalation':
       '单卡超过 15 个改动文件或 800 行变更自动升级红线',
     'Zero auto-merge or Approve-All bypass on HighRedline cards':
-      '高危红线卡片绝不允许自动合并或一键放行绕过',
+      '红线改动不允许自动合并或一键批准绕过',
     'Unattended Night Shift blocked on consumer subscription CLI sessions':
       '个人版订阅 CLI 会话禁止无人值守后台自动运行',
     'domain/redline_verify_tests.blood (formal BFS proof)':
       '红线状态机形式化穷举验证',
     'Rule Steward memory loop (AUTO_APPLY / NEEDS_YOU / REJECT)':
-      '规则审计员三态记忆闭环（自动应用 / 待你确认 / 已拒绝）',
+      '规则管理三态流程（自动应用 / 待确认 / 已拒绝）',
     'AGENTS.md project conventions':
       'AGENTS.md 项目约定规范',
   };
@@ -760,12 +760,12 @@ export function localizeActivity(locale: Locale, text: string | null | undefined
   const mapZh: Record<string, string> = {
     'Ready to start': '就绪，等待启动',
     'Paused by operator': '已由你暂停',
-    'Monitoring worktrees & proof queue': '正在监听隔离工作区与验货队列',
-    'Monitoring sandboxes & proof queue': '正在监听隔离沙箱与验货队列',
-    'Marked failed on daemon crash recovery': '守护进程崩溃恢复时已标记失败',
+    'Monitoring worktrees & proof queue': '正在监听隔离工作区与验证队列',
+    'Monitoring sandboxes & proof queue': '正在监听隔离沙箱与验证队列',
+    'Marked failed on daemon crash recovery': '后台服务崩溃恢复时已标记失败',
     'Idle — waiting for queued cards': '空闲 — 等待新任务入队',
     Building: '正在构建改动',
-    Proving: '正在录制验货证据',
+    Proving: '正在录制验证证据',
     'Watching queue': '正在监听任务队列',
   };
   const mapEn: Record<string, string> = {
@@ -797,9 +797,9 @@ export function localizeAuditAction(locale: Locale, action: string): string {
     worktree_created: '已建隔离工作树',
     sandbox_created: '已建隔离沙箱',
     external_staged: '已暂存外部改动',
-    evaluated_AUTO_APPLY: '规则审计（自动应用）',
-    evaluated_NEEDS_YOU: '规则审计（待你确认）',
-    evaluated_REJECT: '规则审计（已拒绝）',
+    evaluated_AUTO_APPLY: '规则评估（自动应用）',
+    evaluated_NEEDS_YOU: '规则评估（待确认）',
+    evaluated_REJECT: '规则评估（已拒绝）',
     ignored: '已忽略',
     undo: '已撤回',
     'pty-input': '终端输入',
@@ -937,11 +937,11 @@ export function localizeError(locale: Locale, err: unknown): string {
   if (err instanceof ApiError) {
     const code = err.code.trim().toLowerCase();
     const mapZh: Record<string, string> = {
-      unauthorized: '身份校验失败，需要有效的本地回环令牌。',
+      unauthorized: '身份校验失败，需要有效的本地访问令牌。',
       not_found: '未找到请求的资源。',
       invalid_request: '请求参数不完整或格式无效。',
       db_error: '本地数据库写入失败。',
-      redline_blocked: '高危红线卡片不允许通过「一键放行」批量合并，请打开单卡确认。',
+      redline_blocked: '红线任务不能通过「一键批准」批量合并，请打开单独确认。',
       redline_confirmation_required: '高危红线卡片必须勾选单卡显式确认后才能合并。',
       redline_invariant_violation: '卡片未满足红线合并安全条件，已拦截。',
       merge_conflict: '合并时发生代码冲突，请检查改动后再试。',
@@ -963,26 +963,26 @@ export function localizeError(locale: Locale, err: unknown): string {
       inspect_failed: '检测本地项目目录失败。',
       dependency_locked: '上游依赖卡片尚未锁定，当前卡片已被门控拦截。',
       dependency_cycle_detected: '检测到任务依赖环路，请调整上游依赖后再创建。',
-      staging_burden_of_proof_failed: '拆分分期未通过举证校验：须明确未验证的高沉没成本假设或外部硬阻塞，否则应一次完整交付。',
-      steward_llm_failed: '规则审计模型调用失败，本次评估未降级放行，请检查引擎状态后重试。',
+      staging_burden_of_proof_failed: '分阶段说明未通过校验：需说明未验证的关键假设或外部阻塞，否则应一次完成。',
+      steward_llm_failed: '规则评估模型调用失败，请检查引擎状态后重试。',
       bilingual_required: '记忆须同时包含纯英文原文与真实简体中文译文，禁止拿英文冒充中文。',
       bilingual_translation_failed: '双语翻译模型调用失败，未写入假译文，请检查引擎登录后重试。',
       one_off_noise_rejected: '属于一次性微调或无效噪音，已拦截，不会写入长期记忆。',
       sharpen_llm_failed: '整理需求模型调用失败，未回退假模板，请检查引擎登录后重试。',
-      l0_cap_reached: '全局底线（L0）已达 12 条上限，请先替换一条已有条目。',
+      l0_cap_reached: '全局规则已达 12 条上限，请先替换一条旧规则。',
       engine_unavailable: '所选引擎当前不可用或未完成登录校验，已按快速失败拦截。',
       route_resolution_failed: '无法解析满足当前档位要求的可用引擎路由，请检查引擎登录或通道配置。',
       channel_tier_mismatch: '当前通道模型能力档位与请求不匹配，已拦截以防静默降级。',
-      merge_train_conflict: '合流验货车次存在未解决的意图冲突，请先拍板。',
-      merge_train_empty: '当前没有可纳入合流车次的候选卡片。',
-      night_shift_invariant_failed: '防休眠无人值守车次未满足四项安全不变量，已拦截自动合入。',
-      verifier_export_failed: '导出验货技能到仓库失败，请检查目标目录权限。',
-      weave_undo_unavailable: '该次记忆编织缺少可恢复快照或已撤回。',
-      judge_self_check_failed_fake_green: '裁判自检未通过：检测到假绿考卷（基线与故障注入均未判红），已拦截发卡。',
-      judge_cheat_blocked: '质检员反作弊审计已拦截该提交，请移除特判、跳过测试或伪造逻辑后修复真根因。',
+      merge_train_conflict: '批量验证存在未解决的冲突，请先确认。',
+      merge_train_empty: '当前没有可加入批量验证的任务。',
+      night_shift_invariant_failed: '夜间批量任务未满足安全条件，已阻止自动合并。',
+      verifier_export_failed: '将验证脚本写入仓库失败，请检查目录权限。',
+      weave_undo_unavailable: '该次规则整理缺少可恢复快照或已撤回。',
+      judge_self_check_failed_fake_green: '测试有效性检查未通过：修改前或注入故障后测试仍通过，已阻止提交。',
+      judge_cheat_blocked: '质量检查已拦截该提交，请移除特判、跳过测试或伪造逻辑后修复根因。',
       judge_fake_score_forbidden: '禁止为半客观品味或开放探索任务启用量化假评分。',
-      night_shift_verifiability_blocked: '该任务不是硬客观类型，夜间自动合入已被硬拦截，须人工拍板。',
-      night_shift_judge_blocked: '夜间自动合入要求硬客观任务通过裁判自检且判定为通过。',
+      night_shift_verifiability_blocked: '该任务不支持自动验收，已阻止夜间自动合并，需人工确认。',
+      night_shift_judge_blocked: '夜间自动合并要求自动验收任务通过有效性检查。',
       direction_lock_required: '开放探索任务须先由你锁定方向，才能继续合入或推进下游。',
     };
     const mapEn: Record<string, string> = {
@@ -1048,7 +1048,7 @@ export function localizeError(locale: Locale, err: unknown): string {
 
   if (/Cannot enable Night Shift power guard: Blood daemon is not running/i.test(raw)) {
     return zh
-      ? '无法开启防休眠守护：后台守护进程未运行。'
+      ? '无法开启防休眠：后台服务未运行。'
       : 'Cannot enable Sleep Guard: background daemon is not running.';
   }
   if (/Failed to spawn caffeinate/i.test(raw)) {
@@ -1067,7 +1067,7 @@ export function localizeError(locale: Locale, err: unknown): string {
     return zh ? '访问 macOS 钥匙串失败。' : 'Failed to access macOS Keychain.';
   }
   if (/Failed to fetch|Load failed|NetworkError/i.test(raw)) {
-    return zh ? '无法连接到本地守护进程，请确认后台服务正在运行。' : 'Could not reach the local daemon. Check that the background service is running.';
+    return zh ? '无法连接到后台服务，请确认服务正在运行。' : 'Could not reach the local service. Check that the background service is running.';
   }
 
   return raw;
@@ -1117,7 +1117,7 @@ export function localizeEvidenceTier(locale: Locale, tier: string | null | undef
   const key = (tier ?? 'none').trim().toLowerCase();
   const zh: Record<string, string> = {
     visual_proof: '实拍视觉证据',
-    breaker_verified: '破壁实测通过',
+    breaker_verified: '异常测试通过',
     tests_passed: '测试已通过',
     diff_only: '仅代码对比',
     none: '暂无实测证据',
@@ -1137,8 +1137,8 @@ export function localizeStageStep(locale: Locale, step: string | null | undefine
   const zh: Record<string, string> = {
     reproduce: '复现',
     code: '编码',
-    clean: '自洁',
-    verify: '验货',
+    clean: '清理',
+    verify: '验证',
   };
   const en: Record<string, string> = {
     reproduce: 'Reproduce',
@@ -1155,7 +1155,7 @@ export function localizeCardMessageKind(locale: Locale, kind: string | null | un
     chat: '对话',
     steer: '纠偏',
     rework_request: '打回返工',
-    explain: '讲明白',
+    explain: '改动说明',
     restatement: '任务复述',
     system: '系统',
   };
@@ -1179,15 +1179,15 @@ export function localizeMergeTrainItemStatus(
   if (!status) return '';
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
-    queued: '排队合流',
-    merging: '正在合流',
-    verifying: '车次验货中',
+    queued: '等待批量验证',
+    merging: '正在合并',
+    verifying: '批量验证中',
     repairing: '隔离修复中',
-    verified: '车次已验',
-    conflict_paused: '冲突待拍板',
-    evicted: '已移出车次',
-    landed: '已合入车次',
-    rolled_back: '车次已回滚',
+    verified: '已通过批量验证',
+    conflict_paused: '冲突待确认',
+    evicted: '已移出本批',
+    landed: '已批量合并',
+    rolled_back: '已回滚本批',
   };
   const mapEn: Record<string, string> = {
     queued: 'Queued',
@@ -1210,14 +1210,14 @@ export function localizeMergeTrainBatchStatus(
   if (!status) return '';
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
-    queued: '待发车',
-    running: '合流验货中',
-    verified: '全绿待合入',
-    partial_evicted: '部分移出已验',
-    paused_conflict: '意图冲突暂停',
-    landed: '已原子合入',
+    queued: '待开始',
+    running: '批量验证中',
+    verified: '已通过待合并',
+    partial_evicted: '部分移出后已通过',
+    paused_conflict: '冲突暂停',
+    landed: '已批量合并',
     rolled_back: '已整批回滚',
-    failed: '车次失败',
+    failed: '批量验证失败',
   };
   const mapEn: Record<string, string> = {
     queued: 'Queued',
@@ -1238,9 +1238,9 @@ export function localizeVerifierStorageScope(
 ): string {
   const zh = locale === 'zh-CN';
   if (scope === 'repo_interop') {
-    return zh ? '仓库互通' : 'Repo Interop';
+    return zh ? '写入项目仓库' : 'Save in Repo';
   }
-  return zh ? '工厂私有' : 'Factory Private';
+  return zh ? '仅本地保存' : 'Local Only';
 }
 
 export function localizeVerifierDriftKind(
@@ -1250,9 +1250,9 @@ export function localizeVerifierDriftKind(
   if (!kind) return '';
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
-    clean: '无漂移',
-    doc_drift: '文档漂移',
-    harness_broken: '验货脚本损坏',
+    clean: '正常',
+    doc_drift: '文档已过时',
+    harness_broken: '验证脚本损坏',
     product_regression: '真实产品回归',
   };
   const mapEn: Record<string, string> = {
@@ -1271,14 +1271,14 @@ export function localizeMemoryScope(
   if (!scope) return '';
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
-    l2_project: '当前项目',
-    l1_stack: '技术栈',
-    l0_global: '全局底线',
+    l2_project: '本项目',
+    l1_stack: '同类项目',
+    l0_global: '全局规则',
   };
   const mapEn: Record<string, string> = {
-    l2_project: 'Project',
-    l1_stack: 'Tech Stack',
-    l0_global: 'Global Floor',
+    l2_project: 'This Project',
+    l1_stack: 'By Stack',
+    l0_global: 'Global',
   };
   return (zh ? mapZh : mapEn)[scope] ?? scope;
 }
@@ -1291,17 +1291,17 @@ export function localizeWeaveActionKind(
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
     dedupe_merge: '去重合并',
-    promote_l1_stack: '提炼至技术栈',
-    retire_codified: '已固化退役',
-    promote_l0_global: '晋升全局底线',
+    promote_l1_stack: '归入同类项目',
+    retire_codified: '已由检查覆盖',
+    promote_l0_global: '加入全局规则',
     resolve_conflict: '规则冲突待决',
-    spawn_hardening_card: '生成加固任务卡',
-    export_private_asset: '导出私有资产',
+    spawn_hardening_card: '转为自动检查任务',
+    export_private_asset: '写入项目仓库',
     reject_one_off: '一次性微调（忽略）',
     reject_covered: '已被静态规则覆盖',
     reject_single_repo: '仅单仓样本（暂缓）',
     reject_reverted: '关联提交已回滚（过滤）',
-    reject_safety_floor: '触及安全底线（拦截）',
+    reject_safety_floor: '违反安全规则（已拦截）',
   };
   const mapEn: Record<string, string> = {
     dedupe_merge: 'Dedupe & Merge',
@@ -1327,14 +1327,14 @@ export function localizeCapabilityTier(
   if (!tier) return '';
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
-    t1_flagship: 'T1 旗舰',
-    t2_workhorse: 'T2 主力',
-    t3_fast: 'T3 轻快',
+    t1_flagship: '高配',
+    t2_workhorse: '标准',
+    t3_fast: '快速',
   };
   const mapEn: Record<string, string> = {
-    t1_flagship: 'T1 Flagship',
-    t2_workhorse: 'T2 Workhorse',
-    t3_fast: 'T3 Fast',
+    t1_flagship: 'High',
+    t2_workhorse: 'Standard',
+    t3_fast: 'Fast',
   };
   return (zh ? mapZh : mapEn)[tier] ?? tier;
 }
@@ -1349,7 +1349,7 @@ export function localizeTaskSpecialty(
     ui_clean: '界面与交互实现',
     long_horizon_debug: '长链路排障与架构',
     modeling_algo: '建模与核心算法',
-    mechanical_verify: '机械验货与回归检查',
+    mechanical_verify: '常规验证与回归检查',
   };
   const mapEn: Record<string, string> = {
     ui_clean: 'Clean UI & Interaction',
@@ -1433,13 +1433,13 @@ export function localizeWeaveReason(
     return localizeRuleReason(locale, trimmed);
   }
   if (/^First-time export of factory-private project rule/i.test(trimmed)) {
-    return '首次将工厂私有项目规则导出到业务仓库前，需要你明确确认。';
+    return '首次将本地项目规则写入业务仓库前，需要你确认。';
   }
   if (/^L0 global promotion/i.test(trimmed) || actionKind === 'promote_l0_global') {
     if (/full|cap|12/i.test(trimmed)) {
-      return 'L0 全局底线已满 12 条，请选择要替换的现有槽位。';
+      return '全局规则已满 12 条，请选择要替换的旧规则。';
     }
-    return '升格至 L0 全局底线前，需要你人工拍板确认。';
+    return '加入全局规则前，需要你确认。';
   }
   if (/dedup|synonym|merged equivalent/i.test(trimmed) || actionKind === 'dedupe_merge') {
     return '已将语义重复的规则自动合并精炼，并保留可撤回快照。';
@@ -1448,13 +1448,13 @@ export function localizeWeaveReason(
     return '该约定已由真实 lint、测试或验证脚本接管，自动退役旧自然语言规则。';
   }
   if (/promoted to l1|verified across/i.test(trimmed) || actionKind === 'promote_l1_stack') {
-    return '已在至少 2 个同技术栈项目中验证且无冲突，自动归入 L1 技术栈经验包。';
+    return '已在至少 2 个同类项目中验证，已归入同类项目规则。';
   }
   if (/conflict/i.test(trimmed) || actionKind === 'resolve_conflict') {
     return '发现同域新旧规则冲突，需要你二选一裁决。';
   }
   if (/hardening card/i.test(trimmed) || actionKind === 'spawn_hardening_card') {
-    return '派生改动业务仓库的工程加固卡片前，需要你确认。';
+    return '创建自动检查任务前，需要你确认。';
   }
   if (/revert|ghost/i.test(trimmed) || actionKind === 'reject_reverted') {
     return '关联改动已被 Git 回滚推翻，已作为幽灵经验静默过滤。';
@@ -1478,7 +1478,7 @@ export function localizeProseFatCoveredBy(locale: Locale, coveredBy: string): st
     lint_command: 'Lint 检查',
     typecheck: '类型检查',
     test_command: '自动化测试',
-    verify_skill: '验货技能',
+    verify_skill: '验证脚本',
   };
   const en: Record<string, string> = {
     redline_config: 'Redline Scanner',
@@ -1507,7 +1507,7 @@ export function localizeProseFatReason(locale: Locale, reason: string, coveredBy
     return '测试执行要求已由仓库测试命令自动执行。';
   }
   if (/verify-<app>/i.test(trimmed) || coveredBy === 'verify_skill') {
-    return '验货步骤已固化在项目验货技能中。';
+    return '验证步骤已写入项目验证脚本。';
   }
   return trimmed;
 }
@@ -1540,13 +1540,13 @@ export function localizeDecisionMeta(locale: Locale, raw: string): string {
     'Bounded to current card': '仅限当前卡片范围',
     'Preserves existing branch/worktree for rework': '保留现有分支与工作树以便返工',
     'Clean card continues; conflicting card returns to rework': '干净卡片继续放行，冲突卡片退回返工',
-    'No code deleted; requires explicit human direction': '不静默删代码，等待人工拍板',
+    'No code deleted; requires explicit human direction': '不删除代码，等待确认',
     'Silently resolving contradicting product intents or protected boundaries risks regressions or data loss.':
       '若静默消解相互矛盾的产品意图或受保护边界，可能导致功能退化或数据丢失。',
     'Low: zero code deleted; original card worktree preserved intact.':
       '低：不删任何代码，原卡片工作树完整保留。',
     'Medium: supersedes conflicting hunks from earlier train item after explicit human sign-off.':
-      '中：经人工拍板后，将覆盖合流车次中前序卡片的冲突片段。',
+      '中：确认后将覆盖本批前面任务中的冲突修改。',
     'Contained to internal implementation; zero breaking public contract exposure.':
       '仅限内部实现改动，不破坏对外契约。',
     'Low: preserves existing callers and avoids emergency migration rollback.':
@@ -1572,7 +1572,7 @@ export function localizeDecisionMeta(locale: Locale, raw: string): string {
   // merge_train.blood: Affects [<files>] in train sandbox; must pass full verification before landing.
   const affMatch = /^Affects\s*\[([^\]]+)\]\s*in train sandbox; must pass full verification before landing\.?$/i.exec(trimmed);
   if (affMatch) {
-    return `影响合流沙盒内的 [${affMatch[1]}]，落袋前必须通过完整验货。`;
+    return `影响隔离环境中的 [${affMatch[1]}]，合并前需完成完整验证。`;
   }
   // delivery_policy.blood: Protected path breaches (n): ... | Online-compat violations (m): ...
   if (/Protected path breaches|Online-compat violations/i.test(trimmed)) {
@@ -1617,13 +1617,13 @@ export function localizeDecisionMeta(locale: Locale, raw: string): string {
     return '保留列车基线并剥离冲突卡返工（不删分支）';
   }
   if (/unvalidated|sunk cost/i.test(trimmed)) {
-    return '若方向未验证即推进，可能产生返工与沉没成本。';
+    return '若方向未验证就推进，可能增加返工风险。';
   }
   if (/rework|re-run|rerun/i.test(trimmed)) {
     return '仅触发受影响卡片的隔离返工与重验';
   }
   if (/no sunk cost/i.test(trimmed)) {
-    return '无额外沉没成本';
+    return '无额外返工风险';
   }
   if (/protected boundary/i.test(trimmed)) {
     return '涉及受保护边界，可能影响现有兼容契约';
@@ -1632,7 +1632,7 @@ export function localizeDecisionMeta(locale: Locale, raw: string): string {
     return '其余干净卡片不受影响，可继续放行';
   }
   if (/override/i.test(trimmed)) {
-    return '按人工批准覆盖目标边界并重验合流';
+    return '按人工确认覆盖目标边界并重新验证';
   }
   return trimmed;
 }
@@ -1646,14 +1646,14 @@ export function localizeVerifiabilityTier(
   if (!tier) return '';
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
-    hard_oracle: '硬客观',
-    floor_plus_taste: '底线 + 品味',
-    open_exploratory: '开放探索',
+    hard_oracle: '自动验收',
+    floor_plus_taste: '需人工看效果',
+    open_exploratory: '探索方案',
   };
   const mapEn: Record<string, string> = {
-    hard_oracle: 'Hard Oracle',
-    floor_plus_taste: 'Floor + Taste',
-    open_exploratory: 'Open Exploratory',
+    hard_oracle: 'Auto-verified',
+    floor_plus_taste: 'Visual Review',
+    open_exploratory: 'Exploratory',
   };
   return (zh ? mapZh : mapEn)[tier] ?? tier;
 }
@@ -1664,7 +1664,7 @@ export function localizeJudgeMode(
 ): string {
   if (!mode) return '';
   const zh = locale === 'zh-CN';
-  if (mode === 'metric_hillclimb') return zh ? '量化爬坡' : 'Metric Hill-Climb';
+  if (mode === 'metric_hillclimb') return zh ? '指标优化' : 'Score Trend';
   return zh ? '二值判分' : 'Binary';
 }
 
@@ -1676,8 +1676,8 @@ export function localizeJudgeSelfCheckStatus(
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
     pending: '待自检',
-    passed: '已证可判红',
-    failed_fake_green: '假绿已拦截',
+    passed: '检查有效',
+    failed_fake_green: '无效测试已拦截',
   };
   const mapEn: Record<string, string> = {
     pending: 'Pending',
@@ -1694,13 +1694,13 @@ export function localizeJudgeVerdict(
   if (!verdict) return '';
   const zh = locale === 'zh-CN';
   const mapZh: Record<string, string> = {
-    pass: '质检通过',
+    pass: '检查通过',
     reject_rework: '打回自修',
     cheat_blocked: '作弊拦截',
-    awaiting_taste_signoff: '待品味拍板',
+    awaiting_taste_signoff: '待看效果确认',
     awaiting_direction_lock: '待锁方向',
     max_rounds_exhausted: '超轮次停住',
-    self_check_blocked: '裁判假绿拦截',
+    self_check_blocked: '无效测试已拦截',
   };
   const mapEn: Record<string, string> = {
     pass: 'Judge Passed',

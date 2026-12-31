@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+
+const inFlightTranslations = new Map<string, Promise<unknown>>();
 import {
   detectInitialLocale,
   localizeError,
@@ -1879,22 +1881,32 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   translateRule: async (id) => {
     const api = get().api;
     if (!api) return null;
-    try {
-      const updated = await api.translateRule(id);
-      get().pushToast({ tone: 'success', title: tCurrent('toast.cardTranslated') });
-      await Promise.all([
-        get().refreshRules(),
-        get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
-      ]);
-      return updated;
-    } catch (err) {
-      get().pushToast({
-        tone: 'error',
-        title: tCurrent('toast.cardTranslateFailed'),
-        detail: localizeError(get().locale, err),
-      });
-      return null;
+    const key = `rule:${id}`;
+    const existing = inFlightTranslations.get(key);
+    if (existing) {
+      return (await existing) as MemoryRule | null;
     }
+    const task = (async () => {
+      try {
+        const updated = await api.translateRule(id);
+        await Promise.all([
+          get().refreshRules(),
+          get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+        ]);
+        return updated;
+      } catch (err) {
+        get().pushToast({
+          tone: 'error',
+          title: tCurrent('toast.cardTranslateFailed'),
+          detail: localizeError(get().locale, err),
+        });
+        return null;
+      } finally {
+        inFlightTranslations.delete(key);
+      }
+    })();
+    inFlightTranslations.set(key, task);
+    return await task;
   },
 
   saveRedlines: async (cfg) => {
@@ -2327,30 +2339,40 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   translateCard: async (cardId, force = false) => {
     const api = get().api;
     if (!api) return null;
-    try {
-      const updated = await api.translateCard(cardId, { force });
-      set((s) => ({
-        factoryDetail: s.factoryDetail
-          ? {
-              ...s.factoryDetail,
-              cards: upsertCardInList(s.factoryDetail.cards, updated),
-            }
-          : s.factoryDetail,
-        cardDetail:
-          s.cardDetail && s.cardDetail.card.id === cardId
-            ? { ...s.cardDetail, card: updated }
-            : s.cardDetail,
-      }));
-      get().pushToast({ tone: 'success', title: tCurrent('toast.cardTranslated') });
-      return updated;
-    } catch (err) {
-      get().pushToast({
-        tone: 'error',
-        title: tCurrent('toast.cardTranslateFailed'),
-        detail: localizeError(get().locale, err),
-      });
-      throw err;
+    const key = `card:${cardId}`;
+    const existing = inFlightTranslations.get(key);
+    if (existing) {
+      return (await existing) as Card | null;
     }
+    const task = (async () => {
+      try {
+        const updated = await api.translateCard(cardId, { force });
+        set((s) => ({
+          factoryDetail: s.factoryDetail
+            ? {
+                ...s.factoryDetail,
+                cards: upsertCardInList(s.factoryDetail.cards, updated),
+              }
+            : s.factoryDetail,
+          cardDetail:
+            s.cardDetail && s.cardDetail.card.id === cardId
+              ? { ...s.cardDetail, card: updated }
+              : s.cardDetail,
+        }));
+        return updated;
+      } catch (err) {
+        get().pushToast({
+          tone: 'error',
+          title: tCurrent('toast.cardTranslateFailed'),
+          detail: localizeError(get().locale, err),
+        });
+        throw err;
+      } finally {
+        inFlightTranslations.delete(key);
+      }
+    })();
+    inFlightTranslations.set(key, task);
+    return await task;
   },
 
   createHardeningCard: async (ruleId, factoryId) => {
@@ -2702,19 +2724,29 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   translateMemoryEntry: async (entryId) => {
     const api = get().api;
     if (!api) return null;
-    try {
-      const updated = await api.translateMemoryEntry(entryId);
-      get().pushToast({ tone: 'success', title: tCurrent('toast.cardTranslated') });
-      await get().refreshMemoryEntries();
-      return updated;
-    } catch (err) {
-      get().pushToast({
-        tone: 'error',
-        title: tCurrent('toast.cardTranslateFailed'),
-        detail: localizeError(get().locale, err),
-      });
-      return null;
+    const key = `mem:${entryId}`;
+    const existing = inFlightTranslations.get(key);
+    if (existing) {
+      return (await existing) as MemoryEntryV4 | null;
     }
+    const task = (async () => {
+      try {
+        const updated = await api.translateMemoryEntry(entryId);
+        await get().refreshMemoryEntries();
+        return updated;
+      } catch (err) {
+        get().pushToast({
+          tone: 'error',
+          title: tCurrent('toast.cardTranslateFailed'),
+          detail: localizeError(get().locale, err),
+        });
+        return null;
+      } finally {
+        inFlightTranslations.delete(key);
+      }
+    })();
+    inFlightTranslations.set(key, task);
+    return await task;
   },
 
   refreshWeaveRuns: async () => {

@@ -392,11 +392,11 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
     const { getByTestId, queryByTestId, rerender } = render(<FactoryBoardView />);
 
     expect(getByTestId('card-merge-train-badge')).toHaveTextContent('Train Verified');
-    expect(getByTestId('card-merge-train-evicted')).toHaveTextContent('Evicted');
+    expect(getByTestId('card-merge-train-evicted')).toHaveTextContent('Removed');
 
     const landBtn = getByTestId('needs-you-land-train-btn') as HTMLButtonElement;
     expect(landBtn).not.toBeDisabled();
-    expect(landBtn.textContent).toContain('Land Verified Train (1)');
+    expect(landBtn.textContent).toContain('Batch Merge (1)');
 
     await act(async () => {
       fireEvent.click(landBtn);
@@ -493,7 +493,7 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
       <DecisionForkCard decision={conflictDecision} onResolve={onResolve} />,
     );
     expect(getByTestId('decision-kind-merge-intent-conflict')).toHaveTextContent(
-      'Merge Intent Conflict',
+      'Batch Merge Conflict',
     );
     fireEvent.click(getByTestId('decision-option-option_a'));
     expect(onResolve).toHaveBeenCalledWith('dec-merge-1', 'option_a');
@@ -503,7 +503,7 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
       useFactoryStore.setState({ locale: 'zh-CN' });
     });
     rerender(<DecisionForkCard decision={conflictDecision} onResolve={onResolve} />);
-    expect(getByTestId('decision-kind-merge-intent-conflict')).toHaveTextContent('合流意图冲突');
+    expect(getByTestId('decision-kind-merge-intent-conflict')).toHaveTextContent('批量合并冲突');
   });
 
   it('renders Able-to-fail Mermaid counterexample diagram and effective engine/model/effort/channel badge in CardDetailView', () => {
@@ -744,8 +744,8 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
     const { getByTestId, queryByTestId } = render(<ComplianceSettings />);
 
     // General tab: verifier storage scope badge, Export to Repo (only for factory_private), and Check Drift
-    expect(getByTestId('verifier-scope-badge-repo-1')).toHaveTextContent('Factory Private');
-    expect(getByTestId('verifier-scope-badge-repo-2')).toHaveTextContent('Repo Interop');
+    expect(getByTestId('verifier-scope-badge-repo-1')).toHaveTextContent('Local Only');
+    expect(getByTestId('verifier-scope-badge-repo-2')).toHaveTextContent('Save in Repo');
     expect(getByTestId('verifier-export-btn-repo-1')).toBeInTheDocument();
     expect(queryByTestId('verifier-export-btn-repo-2')).toBeNull();
 
@@ -766,9 +766,9 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
     // Strictly 3 clean tier cards
     const tierGrid = getByTestId('tier-cards-grid');
     expect(tierGrid.children).toHaveLength(3);
-    expect(getByTestId('tier-card-t1_flagship')).toHaveTextContent('T1 Flagship');
-    expect(getByTestId('tier-card-t2_workhorse')).toHaveTextContent('T2 Workhorse');
-    expect(getByTestId('tier-card-t3_fast')).toHaveTextContent('T3 Fast');
+    expect(getByTestId('tier-card-t1_flagship')).toHaveTextContent('High');
+    expect(getByTestId('tier-card-t2_workhorse')).toHaveTextContent('Standard');
+    expect(getByTestId('tier-card-t3_fast')).toHaveTextContent('Fast');
 
     // Real cc-switch channel & login probe + 1-click Login in Terminal for unauthenticated codex
     expect(getByTestId('engine-channel-info-claude')).toHaveTextContent('cc-switch Third-Party');
@@ -925,7 +925,7 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
         'First-time export of factory-private project rule into a clean business repository requires explicit approval',
         'export_private_asset',
       ),
-    ).toBe('首次将工厂私有项目规则导出到业务仓库前，需要你明确确认。');
+    ).toBe('首次将本地项目规则写入业务仓库前，需要你确认。');
     expect(
       localizeRuleReason(
         'zh-CN',
@@ -933,7 +933,7 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
       ),
     ).toContain('安全底线拦截');
     expect(localizeDecisionMeta('zh-CN', 'No code deleted; requires explicit human direction')).toBe(
-      '不静默删代码，等待人工拍板',
+      '不删除代码，等待确认',
     );
     expect(
       localizeDecisionMeta(

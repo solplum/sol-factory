@@ -142,7 +142,7 @@ describe('i18n dictionaries', () => {
 
   it('interpolates parameters and formats relative times/throughput per locale', () => {
     expect(translate('en-US', 'map.waitForYes', { count: 3 })).toBe('3 wait for a yes');
-    expect(translate('zh-CN', 'map.waitForYes', { count: 3 })).toBe('3 项待你放行');
+    expect(translate('zh-CN', 'map.waitForYes', { count: 3 })).toBe('3 项待确认');
 
     expect(formatRelativeTime(Date.now() - 2_000, 'en-US')).toBe('just now');
     expect(formatRelativeTime(Date.now() - 2_000, 'zh-CN')).toBe('刚刚');
@@ -155,7 +155,7 @@ describe('i18n dictionaries', () => {
     expect(localizeGatekeeperStatus('en-US', 'RISK')).toBe('Risk');
     expect(localizeEffort('zh-CN', 'xhigh')).toBe('超高');
     expect(localizeEffort('en-US', 'medium')).toBe('Medium');
-    expect(localizeRole('zh-CN', 'Gatekeeper')).toBe('审片员');
+    expect(localizeRole('zh-CN', 'Gatekeeper')).toBe('自动审核');
     expect(localizeRole('en-US', 'merge_queue')).toBe('Merge Queue');
     expect(localizeThemeLabel('zh-CN', 'obsidian-forge-dark', 'Obsidian Forge')).toBe('黑曜铸炉');
     expect(localizeThemeLabel('zh-CN', 'daylight-studio-light', 'Daylight Studio')).toBe('日光工作室');
@@ -175,7 +175,7 @@ describe('i18n dictionaries', () => {
         'zh-CN',
         "Independent Gatekeeper (claude): High-Redline detected (path 'billing.ts' matches redline pattern 'billing'). Explicit single-card human approval required.",
       ),
-    ).toContain('独立审片员');
+    ).toContain('自动审核');
     expect(localizeBreakerCheck('zh-CN', 'rapid_reload')).toBe('连续快速刷新稳定性');
     expect(
       localizeBreakerDetail('zh-CN', 'rapid_reload', 'Survived 2 rapid reloads cleanly (textLen=420)'),
@@ -211,7 +211,7 @@ describe('i18n dictionaries', () => {
     expect(localizeError('zh-CN', new ApiError(403, '/v1/cards/c1/approve', 'msg', 'redline_confirmation_required'))).toContain('单卡显式确认');
     expect(localizeError('zh-CN', new ApiError(409, '/v1/cards/c1/sandbox', 'msg', 'dependency_locked'))).toContain('上游依赖');
     expect(localizeError('en-US', new ApiError(409, '/v1/factories/f1/cards', 'msg', 'dependency_cycle_detected'))).toContain('cycle');
-    expect(localizeError('zh-CN', new ApiError(422, '/v1/factories/f1/cards', 'msg', 'staging_burden_of_proof_failed'))).toContain('举证');
+    expect(localizeError('zh-CN', new ApiError(422, '/v1/factories/f1/cards', 'msg', 'staging_burden_of_proof_failed'))).toContain('分阶段说明');
     expect(localizeError('en-US', new ApiError(502, '/v1/rules/evaluate', 'msg', 'steward_llm_failed'))).toContain('fail-closed');
 
     // V2 enum semantic localizers
@@ -225,43 +225,43 @@ describe('i18n dictionaries', () => {
     expect(localizeCodificationLevel('zh-CN', 'type_constraint')).toBe('类型约束');
     expect(localizeStagingMode('zh-CN', 'ship_complete')).toBe('一次完整交付');
     expect(localizeDecisionForkKind('zh-CN', 'boundary_breach')).toContain('契约');
-    expect(localizeDecisionForkKind('zh-CN', 'merge_intent_conflict')).toBe('合流意图冲突');
-    expect(localizeDecisionForkKind('en-US', 'merge_intent_conflict')).toBe('Merge Intent Conflict');
+    expect(localizeDecisionForkKind('zh-CN', 'merge_intent_conflict')).toBe('批量合并冲突');
+    expect(localizeDecisionForkKind('en-US', 'merge_intent_conflict')).toBe('Batch Merge Conflict');
     expect(localizeDefectSeverity('zh-CN', 'critical')).toBe('严重');
 
     // V4 semantic localizers & error codes
-    expect(localizeMergeTrainItemStatus('zh-CN', 'verified')).toBe('车次已验');
+    expect(localizeMergeTrainItemStatus('zh-CN', 'verified')).toBe('已通过批量验证');
     expect(localizeMergeTrainItemStatus('en-US', 'evicted')).toBe('Evicted');
-    expect(localizeMergeTrainBatchStatus('zh-CN', 'landed')).toBe('已原子合入');
-    expect(localizeVerifierStorageScope('zh-CN', 'factory_private')).toBe('工厂私有');
-    expect(localizeVerifierStorageScope('en-US', 'repo_interop')).toBe('Repo Interop');
-    expect(localizeVerifierDriftKind('zh-CN', 'doc_drift')).toBe('文档漂移');
-    expect(localizeMemoryScope('zh-CN', 'l0_global')).toBe('全局底线');
-    expect(localizeMemoryScope('en-US', 'l1_stack')).toBe('Tech Stack');
-    expect(localizeWeaveActionKind('zh-CN', 'promote_l0_global')).toBe('晋升全局底线');
-    expect(localizeCapabilityTier('zh-CN', 't1_flagship')).toBe('T1 旗舰');
-    expect(localizeCapabilityTier('en-US', 't3_fast')).toBe('T3 Fast');
+    expect(localizeMergeTrainBatchStatus('zh-CN', 'landed')).toBe('已批量合并');
+    expect(localizeVerifierStorageScope('zh-CN', 'factory_private')).toBe('仅本地保存');
+    expect(localizeVerifierStorageScope('en-US', 'repo_interop')).toBe('Save in Repo');
+    expect(localizeVerifierDriftKind('zh-CN', 'doc_drift')).toBe('文档已过时');
+    expect(localizeMemoryScope('zh-CN', 'l0_global')).toBe('全局规则');
+    expect(localizeMemoryScope('en-US', 'l1_stack')).toBe('By Stack');
+    expect(localizeWeaveActionKind('zh-CN', 'promote_l0_global')).toBe('加入全局规则');
+    expect(localizeCapabilityTier('zh-CN', 't1_flagship')).toBe('高配');
+    expect(localizeCapabilityTier('en-US', 't3_fast')).toBe('Fast');
     expect(localizeTaskSpecialty('zh-CN', 'ui_clean')).toBe('界面与交互实现');
     expect(localizeAuthProbeStatus('zh-CN', 'unauthenticated')).toBe('未登录');
     expect(localizeClaudeChannelSource('zh-CN', 'cc_switch_third_party')).toContain('cc-switch');
     expect(localizeProxyMode('zh-CN', 'auto_system')).toBe('自动继承系统代理');
     expect(localizeError('zh-CN', new ApiError(422, '/v1/memory/entries', 'cap', 'l0_cap_reached'))).toContain('12');
     expect(localizeError('en-US', new ApiError(422, '/v1/engines/resolve-route', 'mismatch', 'channel_tier_mismatch'))).toContain('tier');
-    expect(localizeError('zh-CN', new ApiError(422, '/v1/merge-train/b1/land', 'fail', 'night_shift_invariant_failed'))).toContain('四项安全不变量');
+    expect(localizeError('zh-CN', new ApiError(422, '/v1/merge-train/b1/land', 'fail', 'night_shift_invariant_failed'))).toContain('安全条件');
 
     // AI Judge semantic localizers & error codes
-    expect(localizeVerifiabilityTier('zh-CN', 'hard_oracle')).toBe('硬客观');
-    expect(localizeVerifiabilityTier('en-US', 'floor_plus_taste')).toBe('Floor + Taste');
-    expect(localizeVerifiabilityTier('zh-CN', 'open_exploratory')).toBe('开放探索');
-    expect(localizeJudgeMode('zh-CN', 'metric_hillclimb')).toBe('量化爬坡');
-    expect(localizeJudgeSelfCheckStatus('zh-CN', 'failed_fake_green')).toBe('假绿已拦截');
+    expect(localizeVerifiabilityTier('zh-CN', 'hard_oracle')).toBe('自动验收');
+    expect(localizeVerifiabilityTier('en-US', 'floor_plus_taste')).toBe('Visual Review');
+    expect(localizeVerifiabilityTier('zh-CN', 'open_exploratory')).toBe('探索方案');
+    expect(localizeJudgeMode('zh-CN', 'metric_hillclimb')).toBe('指标优化');
+    expect(localizeJudgeSelfCheckStatus('zh-CN', 'failed_fake_green')).toBe('无效测试已拦截');
     expect(localizeJudgeVerdict('zh-CN', 'cheat_blocked')).toBe('作弊拦截');
     expect(localizeJudgeVerdict('en-US', 'awaiting_taste_signoff')).toBe('Awaiting Taste Sign-Off');
     expect(localizeAntiCheatStatus('zh-CN', 'flagged')).toBe('发现作弊风险');
     expect(localizeAntiCheatViolationKind('zh-CN', 'hardcoded_special_case')).toBe('硬编码特判');
     expect(localizeJudgeAction('zh-CN', 'rollback_regressed')).toBe('跌分已回滚');
-    expect(localizeError('zh-CN', new ApiError(422, '/v1/cards/c1/judge/prepare', 'fg', 'judge_self_check_failed_fake_green'))).toContain('假绿');
-    expect(localizeError('zh-CN', new ApiError(403, '/v1/merge-train/b1/land', 'ns', 'night_shift_verifiability_blocked'))).toContain('硬拦截');
+    expect(localizeError('zh-CN', new ApiError(422, '/v1/cards/c1/judge/prepare', 'fg', 'judge_self_check_failed_fake_green'))).toContain('测试有效性检查未通过');
+    expect(localizeError('zh-CN', new ApiError(403, '/v1/merge-train/b1/land', 'ns', 'night_shift_verifiability_blocked'))).toContain('自动验收');
     expect(localizeError('en-US', new ApiError(422, '/v1/cards/c1/judge/prepare', 'fake', 'judge_fake_score_forbidden'))).toContain('forbidden');
 
     expect(formatThroughputDate('zh-CN', '2026-12-31')).toBe('12月31日');

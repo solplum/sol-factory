@@ -207,8 +207,8 @@ describe('JudgeHealthPanel & NightShiftTrailPanel Judge integration', () => {
   it('renders hard_oracle hill-climb sparkline and rollback trajectory in zh-CN and en-US', () => {
     setLocale('zh-CN');
     const { rerender } = render(<JudgeHealthPanel report={HILLCLIMB_REPORT} />);
-    expect(screen.getByTestId('judge-tier-badge').textContent).toBe('硬客观');
-    expect(screen.getByTestId('judge-verdict-badge').textContent).toBe('质检通过');
+    expect(screen.getByTestId('judge-tier-badge').textContent).toBe('自动验收');
+    expect(screen.getByTestId('judge-verdict-badge').textContent).toBe('检查通过');
     expect(screen.getByTestId('judge-hillclimb-sparkline')).toBeTruthy();
     expect(screen.getByTestId('judge-round-chip-2').textContent).toContain('跌分已回滚');
     expect(screen.getByTestId('judge-best-score').textContent).toContain('94');
@@ -217,16 +217,16 @@ describe('JudgeHealthPanel & NightShiftTrailPanel Judge integration', () => {
       setLocale('en-US');
     });
     rerender(<JudgeHealthPanel report={HILLCLIMB_REPORT} />);
-    expect(screen.getByTestId('judge-tier-badge').textContent).toBe('Hard Oracle');
+    expect(screen.getByTestId('judge-tier-badge').textContent).toBe('Auto-verified');
     expect(screen.getByTestId('judge-round-chip-2').textContent).toContain('Rolled Back');
   });
 
   it('renders floor_plus_taste without fake score and shows Night Shift blocked badge', () => {
     setLocale('zh-CN');
     render(<JudgeHealthPanel report={TASTE_REPORT} />);
-    expect(screen.getByTestId('judge-tier-badge').textContent).toBe('底线 + 品味');
-    expect(screen.getByTestId('judge-nightshift-badge').textContent).toContain('禁止夜间自动落袋');
-    expect(screen.getByTestId('judge-floor-taste-section').textContent).toContain('不为品味编造假分');
+    expect(screen.getByTestId('judge-tier-badge').textContent).toBe('需人工看效果');
+    expect(screen.getByTestId('judge-nightshift-badge').textContent).toContain('禁止夜间自动合并');
+    expect(screen.getByTestId('judge-floor-taste-section').textContent).toContain('不做主观打分');
     expect(screen.getByTestId('judge-floor-taste-section').textContent).toContain('零控制台、页面或未处理运行时报错');
     expect(screen.getByTestId('judge-floor-taste-section').textContent).toContain('深浅双主题均满足可读 WCAG 对比度');
     expect(screen.queryByTestId('judge-hillclimb-sparkline')).toBeNull();
@@ -285,7 +285,7 @@ describe('JudgeHealthPanel & NightShiftTrailPanel Judge integration', () => {
     ];
     render(<NightShiftTrailPanel rows={rows} defaultExpanded />);
     const table = screen.getByTestId('night-shift-tsv-table');
-    expect(within(table).getByText('硬客观')).toBeTruthy();
+    expect(within(table).getByText('自动验收')).toBeTruthy();
     expect(within(table).getByText('跌分已回滚')).toBeTruthy();
     expect(within(table).getByText('得分 42')).toBeTruthy();
     expect(within(table).getByText('最佳 78.5')).toBeTruthy();

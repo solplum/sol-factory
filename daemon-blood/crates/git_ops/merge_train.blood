@@ -917,30 +917,30 @@ pub fn build_merge_intent_conflict_fork(
     } else {
         "Contradicting product intent"
     }
-    let title = "Merge Train conflict on #$card_seq ($card_title)"
-    let title_zh = "合流验证冲突：卡片 #$card_seq（$card_title）"
+    let title = "Batch verify conflict on #$card_seq ($card_title)"
+    let title_zh = "批量验证冲突：卡片 #$card_seq（$card_title）"
     let summary = "$guard_tag in [$files_str]. $conflict_summary"
-    let summary_zh = "在 [$files_str] 检测到意图冲突或受保护边界冲突（绝不静默删代码）。请决策保留合流基线并移出重做，或显式采纳当前卡片意图并在合流沙箱重验。"
+    let summary_zh = "在 [$files_str] 检测到内容冲突或触及受保护范围（不会静默删除代码）。请选择保留现有变更并移出本批重做，或采纳当前卡片改动后重新验证。"
 
     let option_a = domain.DecisionForkOption {
         id: "option_a",
-        label: "Keep train baseline & evict #$card_seq for rework",
-        label_zh: .Some("保留合流基线并移出卡片 #$card_seq 重做"),
-        summary: "Preserve earlier verified train changes, mark card #$card_seq evicted without deleting its branch, and rebuild/re-verify the remaining clean train.",
-        summary_zh: .Some("保留前置已验卡片改动，将卡片 #$card_seq 标记为移出（保留原分支现场供重做），并重建重验其余干净车次。"),
-        blast_radius: "Clean train continues unblocked; #$card_seq isolated for targeted rebase/rework.",
+        label: "Keep existing changes & remove #$card_seq from batch",
+        label_zh: .Some("保留现有变更并移出卡片 #$card_seq 重做"),
+        summary: "Preserve earlier verified changes, remove card #$card_seq without deleting its branch, and re-verify the remaining batch.",
+        summary_zh: .Some("保留前面已通过验证的改动，将卡片 #$card_seq 移出本批（保留原分支供重做），并重新验证其余卡片。"),
+        blast_radius: "Clean batch continues unblocked; #$card_seq isolated for targeted rebase/rework.",
         sunk_cost_impact: "Low: zero code deleted; original card worktree preserved intact.",
         action_kind: "refactor_within_boundary",
     }
 
     let option_b = domain.DecisionForkOption {
         id: "option_b",
-        label: "Accept #$card_seq intent & re-verify in train",
-        label_zh: .Some("采纳卡片 #$card_seq 意图并重跑合流验证"),
-        summary: "Explicitly prioritize card #$card_seq on [$files_str] inside the isolated Merge Train sandbox and run full pstack verification before landing.",
-        summary_zh: .Some("在隔离合流沙箱中显式以卡片 #$card_seq 为准处理 [$files_str]，并完整重跑验证门禁后才允许合入。"),
-        blast_radius: "Affects [$files_str] in train sandbox; must pass full verification before landing.",
-        sunk_cost_impact: "Medium: supersedes conflicting hunks from earlier train item after explicit human sign-off.",
+        label: "Accept #$card_seq changes & re-verify batch",
+        label_zh: .Some("采纳卡片 #$card_seq 改动并重新验证"),
+        summary: "Explicitly prioritize card #$card_seq on [$files_str] inside the isolated sandbox and run full verification before merging.",
+        summary_zh: .Some("在隔离环境中以卡片 #$card_seq 为准处理 [$files_str]，完整重新验证后再允许合并。"),
+        blast_radius: "Affects [$files_str] in isolated sandbox; must pass full verification before merging.",
+        sunk_cost_impact: "Medium: supersedes conflicting hunks from earlier batch item after explicit human sign-off.",
         action_kind: "approve_boundary_override",
     }
 

@@ -95,7 +95,7 @@ pub fn tray_menu_labels(locale: Locale, sleep_guard_active: bool) -> Vec<String>
 pub fn format_tray_tooltip(locale: Locale, working: u32, needs_you: u32, redlines: u32) -> String {
     match locale {
         Locale::ZhCn => format!(
-            "Sol Software Factory — {} 运行中 · {} 待拍板 · {} 红线",
+            "Sol Software Factory — {} 运行中 · {} 待确认 · {} 红线",
             working, needs_you, redlines
         ),
         Locale::EnUs => format!(
@@ -149,8 +149,8 @@ pub fn picker_dispatch_error(locale: Locale, err: &str) -> String {
 
 pub fn power_daemon_not_running_error(locale: Locale) -> &'static str {
     match locale {
-        Locale::ZhCn => "无法开启防休眠：守护进程尚未运行",
-        Locale::EnUs => "Cannot enable Sleep Guard: daemon is not running",
+        Locale::ZhCn => "无法开启防休眠：后台服务尚未运行",
+        Locale::EnUs => "Cannot enable Sleep Guard: background service is not running",
     }
 }
 
@@ -343,7 +343,7 @@ mod tests {
 
         let tip_zh = format_tray_tooltip(Locale::ZhCn, 2, 3, 1);
         let tip_en = format_tray_tooltip(Locale::EnUs, 2, 3, 1);
-        assert!(tip_zh.contains("2 运行中") && tip_zh.contains("3 待拍板") && tip_zh.contains("1 红线"));
+        assert!(tip_zh.contains("2 运行中") && tip_zh.contains("3 待确认") && tip_zh.contains("1 红线"));
         assert!(tip_en.contains("2 working") && tip_en.contains("3 need you") && tip_en.contains("1 redline"));
         assert_ne!(tip_zh, tip_en);
     }
@@ -364,11 +364,11 @@ mod tests {
     fn localized_power_and_keychain_errors_match_locale() {
         assert_eq!(
             power_daemon_not_running_error(Locale::ZhCn),
-            "无法开启防休眠：守护进程尚未运行"
+            "无法开启防休眠：后台服务尚未运行"
         );
         assert_eq!(
             power_daemon_not_running_error(Locale::EnUs),
-            "Cannot enable Sleep Guard: daemon is not running"
+            "Cannot enable Sleep Guard: background service is not running"
         );
         assert!(keychain_empty_value_error(Locale::ZhCn, "OPENAI_API_KEY").contains("不能为空"));
         assert!(keychain_empty_value_error(Locale::EnUs, "OPENAI_API_KEY").contains("cannot be empty"));
