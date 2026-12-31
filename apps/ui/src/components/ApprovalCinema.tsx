@@ -684,7 +684,7 @@ export function ApprovalCinema() {
                                   className={`px-3 py-0.5 text-[10px] ${
                                     line.kind === 'hunk'
                                       ? 'bg-[var(--color-link)]/15 text-[var(--color-link)]'
-                                      : 'bg-[#141820] text-[var(--text-terminal-muted)]'
+                                      : 'border-b border-white/10 bg-[var(--bg-terminal)] text-[var(--text-terminal-muted)]'
                                   }`}
                                 >
                                   {line.text}

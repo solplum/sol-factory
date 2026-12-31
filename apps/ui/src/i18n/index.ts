@@ -6,6 +6,7 @@ export type { Locale, MessageKey, MessageParams };
 export { LOCALE_STORAGE_KEY, SUPPORTED_LOCALES } from './types';
 export {
   formatThroughputDate,
+  formatThroughputTick,
   localizeActivity,
   localizeAuditAction,
   localizeAuditActor,

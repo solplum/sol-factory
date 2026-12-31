@@ -356,7 +356,8 @@ export function FactoryBoardView() {
           </button>
 
           <BotAvatar
-            name={factory.leadAvatar || factory.leadName}
+            name={factory.leadName}
+            avatar={factory.leadAvatar}
             size={32}
             active={factory.workingCount > 0}
             needsYou={factory.needsYouCount > 0}

@@ -11,6 +11,7 @@ import {
 import { BotAvatar } from '@/components/BotAvatar';
 import {
   formatThroughputDate,
+  formatThroughputTick,
   localizeActivity,
   localizePreset,
   localizeRepoKind,
@@ -234,17 +235,18 @@ export function FactoryMapView() {
               <span className="self-center text-[10px] font-medium text-[var(--text-muted)]">
                 {t('map.dailyTrendLabel')}
               </span>
-              <div className="flex h-11 items-end gap-1.5">
+              <div className="flex h-11 items-end gap-2">
                 {dashboard.throughputSeries.map((point, idx) => {
                   const rawDate = point.date ?? point.label;
-                  const formattedLabel = formatThroughputDate(locale, rawDate);
+                  const tooltipDate = formatThroughputDate(locale, rawDate);
+                  const tickLabel = formatThroughputTick(locale, rawDate);
                   const pct = point.count === 0 ? 10 : Math.max(18, Math.round((point.count / maxBar) * 100));
                   const isLast = idx === dashboard.throughputSeries.length - 1;
                   return (
                     <div
                       key={`${rawDate}-${idx}`}
-                      className="flex w-7 flex-col items-center gap-0.5"
-                      title={t('map.barTooltip', { label: formattedLabel, count: point.count })}
+                      className="flex w-9 flex-col items-center gap-0.5"
+                      title={t('map.barTooltip', { label: tooltipDate, count: point.count })}
                     >
                       <div className="flex h-7 w-full items-end">
                         <div
@@ -260,8 +262,8 @@ export function FactoryMapView() {
                           }}
                         />
                       </div>
-                      <span className="truncate font-mono text-[8px] text-[var(--text-muted)]">
-                        {formattedLabel}
+                      <span className="whitespace-nowrap font-mono text-[8px] text-[var(--text-muted)]">
+                        {tickLabel}
                       </span>
                     </div>
                   );
@@ -315,7 +317,6 @@ export function FactoryMapView() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {dashboard.factories.map((factory, idx) => {
             const hasNeedsYou = factory.needsYouCount > 0;
-            const avatarKey = factory.leadAvatar || factory.leadName;
 
             return (
               <motion.button
@@ -357,7 +358,8 @@ export function FactoryMapView() {
                     </div>
 
                     <BotAvatar
-                      name={avatarKey}
+                      name={factory.leadName}
+                      avatar={factory.leadAvatar}
                       size={34}
                       active={factory.workingCount > 0}
                       needsYou={hasNeedsYou}

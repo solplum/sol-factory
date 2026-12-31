@@ -347,18 +347,20 @@ describe('UI UX invariants: rapid-review queue, safe shortcuts, toast policy, KP
     expect(approveSpy).not.toHaveBeenCalled();
 
     // 2. Low-risk card: ⌘↵ triggers approveCard(id, false)
-    useFactoryStore.setState({
-      selectedCardId: 'c-low',
-      cardDetail: {
-        card: lowCard,
-        artifacts: [],
-        breakerReport: null,
-        diffPatch: '',
-        runs: [],
-        auditEvents: [],
-      },
+    await act(async () => {
+      useFactoryStore.setState({
+        selectedCardId: 'c-low',
+        cardDetail: {
+          card: lowCard,
+          artifacts: [],
+          breakerReport: null,
+          diffPatch: '',
+          runs: [],
+          auditEvents: [],
+        },
+      });
+      rerender(createElement(ApprovalCinema));
     });
-    rerender(createElement(ApprovalCinema));
     await act(async () => {
       fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
     });

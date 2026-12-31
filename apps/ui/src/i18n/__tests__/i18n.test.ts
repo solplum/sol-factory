@@ -7,6 +7,7 @@ import {
   DICTIONARIES,
   LOCALE_STORAGE_KEY,
   formatThroughputDate,
+  formatThroughputTick,
   localizeActivity,
   localizeAuditAction,
   localizeAuditActor,
@@ -160,9 +161,18 @@ describe('i18n dictionaries', () => {
     expect(localizeAuditAction('zh-CN', 'worktree_created')).toBe('已建隔离工作树');
     expect(localizeAuditActor('zh-CN', 'human_bulk')).toBe('人工批量');
     expect(localizeAuditDetail('zh-CN', 'merged', 'Merged via serialized queue (abc1234)')).toContain('abc1234');
+    expect(localizeAuditDetail('zh-CN', 'worktree_created', 'Created git worktree at /tmp/wt')).toBe('已创建隔离工作树：/tmp/wt');
+    expect(localizeAuditDetail('zh-CN', 'sandbox_created', 'Created APFS CoW sandbox at /tmp/sbx')).toBe('已创建 APFS 隔离沙箱：/tmp/sbx');
+    expect(localizeAuditDetail('zh-CN', 'external_staged', 'Staged external create for /tmp/out.txt')).toBe('已暂存外部文件新增：/tmp/out.txt');
+    expect(localizeAuditDetail('zh-CN', 'merged', 'Applied APFS sandbox changes with path-ownership routing')).toContain('路径归属路由');
+    expect(
+      localizeAuditDetail('zh-CN', 'rollback', 'Reverted sub-repo web (def5678); Restored snapshot /tmp/snap'),
+    ).toBe('已回滚子仓 web（def5678）；已恢复快照：/tmp/snap');
     expect(localizeError('zh-CN', new ApiError(403, '/v1/cards/c1/approve', 'msg', 'redline_confirmation_required'))).toContain('单卡显式确认');
     expect(formatThroughputDate('zh-CN', '2026-12-31')).toBe('12月31日');
     expect(formatThroughputDate('en-US', '2026-12-31')).toBe('Dec 31');
+    expect(formatThroughputTick('zh-CN', '2026-12-31')).toBe('12/31');
+    expect(formatThroughputTick('en-US', '2026-12-31')).toBe('Dec 31');
     expect(formatThroughputDate('zh-CN', 'Today')).toBe('今天');
   });
 });

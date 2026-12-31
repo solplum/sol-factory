@@ -41,7 +41,6 @@ import type {
   DaemonConnection,
   DashboardResponse,
   EvaluateRuleRequest,
-  ExpandedPaneKind,
   Factory,
   FactoryDetailResponse,
   HealthResponse,
@@ -291,7 +290,6 @@ interface FactoryStoreState {
   addRepoOpen: boolean;
   themeStudioOpen: boolean;
   commandPaletteOpen: boolean;
-  expandedPane: ExpandedPaneKind;
 
   // Night Shift power guard
   nightShiftActive: boolean;
@@ -332,7 +330,6 @@ interface FactoryStoreState {
   setAddRepoOpen: (open: boolean) => void;
   setThemeStudioOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
-  setExpandedPane: (pane: ExpandedPaneKind) => void;
 
   // Data loaders
   refreshDashboard: () => Promise<void>;
@@ -436,7 +433,6 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   addRepoOpen: false,
   themeStudioOpen: false,
   commandPaletteOpen: false,
-  expandedPane: null,
 
   nightShiftActive: false,
 
@@ -714,7 +710,6 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     if (open) void get().refreshThemes();
   },
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
-  setExpandedPane: (pane) => set({ expandedPane: pane }),
 
   refreshDashboard: async () => {
     const api = get().api;

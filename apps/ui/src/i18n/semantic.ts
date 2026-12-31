@@ -128,22 +128,22 @@ export function localizeEngineComplianceNote(
 
   const zh = locale === 'zh-CN';
 
-  if (code === 'agy_acp_official' || id === 'agy_acp') {
+  if (code === 'agy_acp_protocol' || id === 'agy_acp') {
     return zh
       ? '官方未修改的 agy acp --stdio --process-per-session JSON-RPC 协议。'
       : 'Official unmodified agy acp --stdio --process-per-session JSON-RPC protocol.';
   }
-  if (code === 'agy_headless_official' || id === 'agy_headless') {
+  if (code === 'agy_headless_protocol' || id === 'agy_headless') {
     return zh
       ? '官方未修改的 agy -p --output-format stream-json 无头执行模式。'
       : 'Official unmodified agy -p --output-format stream-json headless execution.';
   }
-  if (code === 'codex_official' || id === 'codex') {
+  if (code === 'codex_protocol' || id === 'codex') {
     return zh
       ? '官方未修改的 codex exec --json --cd <worktree> 与 codex exec review。'
       : 'Official unmodified codex exec --json --cd <worktree> and codex exec review.';
   }
-  if (code === 'zcode_official' || id === 'zcode') {
+  if (code === 'zcode_protocol' || id === 'zcode') {
     return zh
       ? '官方未修改的 zcode app-server 与 zcode -p <prompt> --cwd <worktree>。'
       : 'Official unmodified zcode app-server and zcode -p <prompt> --cwd <worktree>.';
@@ -585,8 +585,8 @@ export function localizeAuditActor(locale: Locale, actor: string): string {
   return localizeRole(locale, actor);
 }
 
-export function localizeAuditDetail(locale: Locale, _action: string, detail: string): string {
-  const trimmed = detail.trim();
+function localizeAuditDetailSegment(locale: Locale, segment: string): string {
+  const trimmed = segment.trim();
   if (!trimmed) return '';
   const zh = locale === 'zh-CN';
 
@@ -599,19 +599,44 @@ export function localizeAuditDetail(locale: Locale, _action: string, detail: str
     return zh ? '已批准无隔离工作树的卡片' : 'Approved card without worktree';
   }
 
+  if (/^Applied APFS sandbox changes with path-ownership routing$/i.test(trimmed)) {
+    return zh
+      ? '已按路径归属路由应用 APFS 沙箱改动'
+      : 'Applied APFS sandbox changes with path-ownership routing';
+  }
+
+  m = trimmed.match(/^Reverted sub-repo (.+?) \(([^)]+)\)$/i);
+  if (m) {
+    return zh
+      ? `已回滚子仓 ${m[1]}（${m[2]}）`
+      : `Reverted sub-repo ${m[1]} (${m[2]})`;
+  }
+
+  m = trimmed.match(/^Restored snapshot (.+)$/i);
+  if (m) {
+    return zh ? `已恢复快照：${m[1]}` : `Restored snapshot ${m[1]}`;
+  }
+
   m = trimmed.match(/^Reverted ([^\s]+) -> ([^\s]+)$/i);
   if (m) {
     return zh ? `已回滚提交 ${m[1]} → ${m[2]}` : `Reverted ${m[1]} -> ${m[2]}`;
   }
 
-  m = trimmed.match(/^Created worktree at (.+)$/i);
+  m = trimmed.match(/^Created (?:git )?worktree at (.+)$/i);
   if (m) {
-    return zh ? `已创建隔离工作树：${m[1]}` : `Created worktree at ${m[1]}`;
+    return zh ? `已创建隔离工作树：${m[1]}` : `Created git worktree at ${m[1]}`;
   }
 
-  m = trimmed.match(/^Created sandbox at (.+)$/i);
+  m = trimmed.match(/^Created (?:APFS CoW )?sandbox at (.+)$/i);
   if (m) {
-    return zh ? `已创建隔离沙箱：${m[1]}` : `Created sandbox at ${m[1]}`;
+    return zh ? `已创建 APFS 隔离沙箱：${m[1]}` : `Created APFS CoW sandbox at ${m[1]}`;
+  }
+
+  m = trimmed.match(/^Staged external (create|modify|delete) for (.+)$/i);
+  if (m) {
+    return zh
+      ? `已暂存外部文件${localizeExternalOp(locale, m[1].toLowerCase())}：${m[2]}`
+      : `Staged external ${m[1].toLowerCase()} for ${m[2]}`;
   }
 
   m = trimmed.match(/^Registered repo (.+) \((.+)\)$/i);
@@ -637,6 +662,19 @@ export function localizeAuditDetail(locale: Locale, _action: string, detail: str
   }
 
   return localizeRuleReason(locale, localizeRiskReason(locale, trimmed));
+}
+
+export function localizeAuditDetail(locale: Locale, _action: string, detail: string): string {
+  const trimmed = detail.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes(';')) {
+    const parts = trimmed
+      .split(/\s*;\s*/)
+      .filter(Boolean)
+      .map((part) => localizeAuditDetailSegment(locale, part));
+    return parts.join(locale === 'zh-CN' ? '；' : '; ');
+  }
+  return localizeAuditDetailSegment(locale, trimmed);
 }
 
 export function localizeError(locale: Locale, err: unknown): string {
@@ -748,6 +786,26 @@ export function formatThroughputDate(locale: Locale, dateStr: string): string {
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
       if (locale === 'zh-CN') {
         return `${month}月${day}日`;
+      }
+      return `${SHORT_MONTHS_EN[month - 1]} ${day}`;
+    }
+  }
+  return trimmed;
+}
+
+export function formatThroughputTick(locale: Locale, dateStr: string): string {
+  const trimmed = dateStr.trim();
+  if (!trimmed) return '';
+  if (trimmed.toLowerCase() === 'today') {
+    return locale === 'zh-CN' ? '今天' : 'Today';
+  }
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      if (locale === 'zh-CN') {
+        return `${isoMatch[2]}/${isoMatch[3]}`;
       }
       return `${SHORT_MONTHS_EN[month - 1]} ${day}`;
     }

@@ -134,21 +134,6 @@
   -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, black 20%, transparent 92%);
 }
 
-/* Animated connector pulse */
-@keyframes connectorFlow {
-  0% {
-    stroke-dashoffset: 32;
-  }
-  100% {
-    stroke-dashoffset: 0;
-  }
-}
-
-.connector-animated {
-  stroke-dasharray: 5 11;
-  animation: connectorFlow 2.2s linear infinite;
-}
-
 /* Sleek scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

@@ -2,6 +2,7 @@ import { memo } from 'react';
 
 interface BotAvatarProps {
   name: string;
+  avatar?: string;
   color?: string;
   size?: number;
   active?: boolean;
@@ -10,8 +11,8 @@ interface BotAvatarProps {
 }
 
 const BOT_COLORS: Record<string, string> = {
-  daifuku: '#F59E0B',
-  crumb: '#F97316',
+  daifuku: '#F97316',
+  crumb: '#F59E0B',
   matcha: '#22C55E',
   gyoza: '#38BDF8',
   katsu: '#A78BFA',
@@ -29,13 +30,14 @@ function hashColor(name: string): string {
 
 export const BotAvatar = memo(function BotAvatar({
   name,
+  avatar,
   color,
   size = 36,
   active = false,
   needsYou = false,
   className = '',
 }: BotAvatarProps) {
-  const key = name.trim().toLowerCase();
+  const key = (avatar || name).trim().toLowerCase();
   const accent = color || BOT_COLORS[key] || hashColor(key);
   const ringColor = needsYou ? 'var(--accent-primary)' : active ? 'var(--color-success)' : 'var(--border-card)';
 
@@ -152,30 +154,3 @@ export const BotAvatar = memo(function BotAvatar({
     </div>
   );
 });
-
-export function YouAvatar({ size = 48 }: { size?: number }) {
-  return (
-    <div
-      className="relative inline-flex shrink-0 items-center justify-center rounded-full"
-      style={{
-        width: size,
-        height: size,
-        boxShadow: '0 0 0 2px var(--accent-primary), 0 0 28px -6px var(--color-glow)',
-      }}
-    >
-      <svg viewBox="0 0 48 48" width={size} height={size} className="rounded-full">
-        <defs>
-          <radialGradient id="you-grad" cx="30%" cy="22%" r="85%">
-            <stop offset="0%" stopColor="#FB923C" stopOpacity="0.5" />
-            <stop offset="65%" stopColor="#1B191E" />
-            <stop offset="100%" stopColor="#0D0F14" />
-          </radialGradient>
-        </defs>
-        <circle cx="24" cy="24" r="24" fill="url(#you-grad)" />
-        <circle cx="24" cy="18.5" r="7.5" fill="#F2F3F5" />
-        <path d="M10.5 41 C12 31.5, 36 31.5, 37.5 41" fill="#F2F3F5" />
-        <circle cx="24" cy="18.5" r="7.5" fill="#F97316" fillOpacity="0.12" />
-      </svg>
-    </div>
-  );
-}

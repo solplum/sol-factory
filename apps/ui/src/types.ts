@@ -2,8 +2,6 @@ export * from '@contracts/types';
 
 export type ActiveView = 'map' | 'board' | 'briefing' | 'rules' | 'settings';
 
-export type ExpandedPaneKind = 'browser' | 'terminal' | 'recorder' | 'lead' | null;
-
 export interface BrowserFrameEvent {
   runId: string;
   jpegBase64: string;
