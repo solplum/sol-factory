@@ -192,18 +192,21 @@ pub fn staging_mode_from_wire(s: str) -> StagingMode {
 pub enum DecisionForkKind {
     BoundaryBreach
     UnvalidatedSunkCostHypothesis
+    MergeIntentConflict
 }
 
 pub fn decision_fork_kind_to_wire(k: DecisionForkKind) -> str {
     match k {
         .BoundaryBreach => "boundary_breach"
         .UnvalidatedSunkCostHypothesis => "unvalidated_sunk_cost_hypothesis"
+        .MergeIntentConflict => "merge_intent_conflict"
     }
 }
 
 pub fn decision_fork_kind_from_wire(s: str) -> DecisionForkKind {
     match s {
         "unvalidated_sunk_cost_hypothesis" => .UnvalidatedSunkCostHypothesis
+        "merge_intent_conflict" => .MergeIntentConflict
         _ => .BoundaryBreach
     }
 }

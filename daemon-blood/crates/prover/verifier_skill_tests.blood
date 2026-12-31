@@ -129,3 +129,196 @@ Save logs
         std.r#test.TempDir.close(move tmp)?
     }
 }
+
+test "v4 zero-pollution verifier skill stores in factory private dir and exports to repo on demand" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-vskill-v4-zp-")?
+        let repo_root = std.path.join(tmp.path(), "clean-repo")
+        let data_dir = std.path.join(tmp.path(), "factory-data")
+        let res = try {
+            std.sys.Fs.make_dir_all(repo_root)?
+            std.sys.Fs.make_dir_all(data_dir)?
+
+            // Repo without AGENTS.md or .agents/skills -> FactoryPrivate (zero pollution!)
+            assert resolve_verifier_storage_scope(repo_root) == .FactoryPrivate
+
+            let (boot, scope) = bootstrap_verifier_skill_scoped(
+                "repo_zp",
+                repo_root,
+                data_dir,
+                .Some("Clean App"),
+                .Some("echo dev"),
+                .Some("echo test-ok"),
+                .Some("http://127.0.0.1:4000"),
+                1798700001000i64,
+            )?
+            assert scope == .FactoryPrivate
+            assert boot.exists
+            assert boot.skill_dir.starts_with(data_dir)
+            assert boot.skill_dir.ends_with("projects/repo_zp/verify-clean-app")
+            // Verify ZERO pollution in repo_root
+            assert !(std.sys.Fs.exists(std.path.join(repo_root, ".agents")) ?? true)
+
+            // Add custom feature map inside private dir
+            std.sys.write_text(std.path.join(boot.skill_dir, "features/login.md"), "# Login\n```sh\necho login-ok\n```\n")?
+
+            let (disc, disc_scope) = discover_verifier_skill_scoped("repo_zp", repo_root, data_dir)
+            assert disc.exists
+            assert disc_scope == .FactoryPrivate
+            assert disc.feature_map_files.contains("login.md")
+
+            // 1-click export copies skill + features cleanly into <repo>/.agents/skills/verify-clean-app/
+            let exported = export_verifier_skill_to_repo(
+                "repo_zp",
+                repo_root,
+                data_dir,
+                .None,
+                .Some("echo dev"),
+                .Some("echo test-ok"),
+                .Some("http://127.0.0.1:4000"),
+                1798700002000i64,
+            )?
+            assert exported.exists
+            assert exported.skill_dir.starts_with(repo_root)
+            assert exported.skill_dir.ends_with(".agents/skills/verify-clean-app")
+            assert exported.feature_map_files.contains("login.md")
+            assert resolve_verifier_storage_scope(repo_root) == .RepoInterop
+
+            let (disc2, disc2_scope) = discover_verifier_skill_scoped("repo_zp", repo_root, data_dir)
+            assert disc2.exists
+            assert disc2_scope == .RepoInterop
+            true
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert res.is_ok()
+    }
+}
+
+test "v4 repo with AGENTS.md uses RepoInterop directly" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-vskill-v4-interop-")?
+        let repo_root = std.path.join(tmp.path(), "interop-repo")
+        let data_dir = std.path.join(tmp.path(), "factory-data")
+        let res = try {
+            std.sys.Fs.make_dir_all(repo_root)?
+            std.sys.Fs.make_dir_all(data_dir)?
+            std.sys.write_text(std.path.join(repo_root, "AGENTS.md"), "# Agents\n")?
+
+            assert resolve_verifier_storage_scope(repo_root) == .RepoInterop
+            let (boot, scope) = bootstrap_verifier_skill_scoped(
+                "repo_io",
+                repo_root,
+                data_dir,
+                .Some("Interop App"),
+                .None,
+                .Some("echo ok"),
+                .None,
+                1798700003000i64,
+            )?
+            assert scope == .RepoInterop
+            assert boot.skill_dir.starts_with(repo_root)
+            assert boot.skill_dir.ends_with(".agents/skills/verify-interop-app")
+            true
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert res.is_ok()
+    }
+}
+
+test "v4 classify_verifier_drift distinguishes clean, doc_drift, harness_broken, and product_regression" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-vskill-v4-drift-")?
+        let repo_root = std.path.join(tmp.path(), "drift-repo")
+        let data_dir = std.path.join(tmp.path(), "factory-data")
+        let res: Option<bool> = try {
+            std.sys.Fs.make_dir_all(repo_root)?
+            std.sys.Fs.make_dir_all(data_dir)?
+
+            let (boot, _scope) = bootstrap_verifier_skill_scoped(
+                "repo_drift",
+                repo_root,
+                data_dir,
+                .Some("DriftApp"),
+                .None,
+                .Some("echo ok"),
+                .None,
+                1798700004000i64,
+            )?
+            assert boot.exists
+
+            // 1. Clean (passing real command)
+            let clean_rep = classify_verifier_drift(
+                "repo_drift",
+                repo_root,
+                data_dir,
+                .None,
+                .Some("echo all-good"),
+                1798700005000i64,
+            )
+            assert clean_rep.drift_kind == .Clean
+            assert clean_rep.storage_scope == .FactoryPrivate
+
+            // 2. HarnessBroken (playwright / missing binary / ECONNREFUSED)
+            let harness_rep = classify_verifier_drift(
+                "repo_drift",
+                repo_root,
+                data_dir,
+                .Some("Error: browserType.launch: Executable doesn't exist at /tmp/chrome (ECONNREFUSED)"),
+                .Some("pnpm verify"),
+                1798700006000i64,
+            )
+            assert harness_rep.drift_kind == .HarnessBroken
+
+            // 3. ProductRegression (real assertion failure / non-zero command)
+            let reg_rep = classify_verifier_drift(
+                "repo_drift",
+                repo_root,
+                data_dir,
+                .Some("Assertion failed: expected total=120, received total=0"),
+                .Some("pnpm test"),
+                1798700007000i64,
+            )
+            assert reg_rep.drift_kind == .ProductRegression
+
+            // Also test live non-zero shell command returning ProductRegression
+            let live_reg = classify_verifier_drift(
+                "repo_drift",
+                repo_root,
+                data_dir,
+                .None,
+                .Some("echo 'test failed: bad balance' && exit 1"),
+                1798700007500i64,
+            )
+            assert live_reg.drift_kind == .ProductRegression
+
+            // 4. DocDrift (unknown CLI option OR stale path referenced in SKILL.md)
+            let cli_drift = classify_verifier_drift(
+                "repo_drift",
+                repo_root,
+                data_dir,
+                .Some("error: unknown option '--legacy-smoke'"),
+                .Some("pnpm verify --legacy-smoke"),
+                1798700008000i64,
+            )
+            assert cli_drift.drift_kind == .DocDrift
+
+            // Append stale file reference into SKILL.md -> static DocDrift detection
+            let md_path = std.path.join(boot.skill_dir, "SKILL.md")
+            let cur_md = std.sys.Fs.read_text(md_path)?
+            std.sys.write_text(md_path, "${cur_md}\n- Run `scripts/deleted_runner.sh` before drive.\n")?
+            let stale_drift = classify_verifier_drift(
+                "repo_drift",
+                repo_root,
+                data_dir,
+                .None,
+                .None,
+                1798700009000i64,
+            )
+            assert stale_drift.drift_kind == .DocDrift
+            assert stale_drift.summary.contains("scripts/deleted_runner.sh")
+            true
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert res == .Some(true)
+    }
+}

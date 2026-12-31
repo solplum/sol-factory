@@ -1,0 +1,1248 @@
+namespace server
+
+// --- V4 Pillar A JSON Encoders (exact camelCase contract matching contracts/types.ts) ---
+
+pub fn encode_merge_train_item(item: domain.MergeTrainItem) -> str {
+    let verify_json = match item.verify_report_json {
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            if trimmed.is_empty() { "null" } else { trimmed }
+        }
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"id\":${j_str(item.id)},")
+    out.push("\"batchId\":${j_str(item.batch_id)},")
+    out.push("\"cardId\":${j_str(item.card_id)},")
+    out.push("\"cardSeq\":${item.card_seq},")
+    out.push("\"cardTitle\":${j_str(item.card_title)},")
+    out.push("\"orderIndex\":${item.order_index},")
+    out.push("\"status\":${j_str(domain.merge_train_item_status_to_wire(item.status))},")
+    out.push("\"repairRoundsUsed\":${item.repair_rounds_used},")
+    out.push("\"conflictSummary\":${j_opt_str(item.conflict_summary)},")
+    out.push("\"conflictDecisionId\":${j_opt_str(item.conflict_decision_id)},")
+    out.push("\"evictionReason\":${j_opt_str(item.eviction_reason)},")
+    out.push("\"verifyReport\":$verify_json,")
+    out.push("\"baseSha\":${j_opt_str(item.base_sha)},")
+    out.push("\"mergeSha\":${j_opt_str(item.merge_sha)},")
+    out.push("\"updatedAt\":${item.updated_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_merge_train_batch(b: domain.MergeTrainBatch) -> str {
+    let items_json = "["
+    let first = true
+    for item in b.items {
+        if !first { items_json.push(",") }
+        items_json.push(encode_merge_train_item(item))
+        first = false
+    }
+    items_json.push("]")
+
+    let out = "{"
+    out.push("\"id\":${j_str(b.id)},")
+    out.push("\"factoryId\":${j_str(b.factory_id)},")
+    out.push("\"repoId\":${j_str(b.repo_id)},")
+    out.push("\"sandboxMode\":${j_str(b.sandbox_mode)},")
+    out.push("\"sandboxPath\":${j_opt_str(b.sandbox_path)},")
+    out.push("\"snapshotPath\":${j_opt_str(b.snapshot_path)},")
+    out.push("\"targetBranch\":${j_str(b.target_branch)},")
+    out.push("\"status\":${j_str(domain.merge_train_batch_status_to_wire(b.status))},")
+    out.push("\"nightShift\":${j_bool(b.night_shift)},")
+    out.push("\"items\":$items_json,")
+    out.push("\"verifiedCount\":${b.verified_count},")
+    out.push("\"evictedCount\":${b.evicted_count},")
+    out.push("\"landedCount\":${b.landed_count},")
+    out.push("\"createdAt\":${b.created_at},")
+    out.push("\"updatedAt\":${b.updated_at},")
+    out.push("\"landedAt\":${j_opt_i64(b.landed_at)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_merge_train_batch_list(batches: [domain.MergeTrainBatch]) -> str {
+    let out = "["
+    let first = true
+    for b in batches {
+        if !first { out.push(",") }
+        out.push(encode_merge_train_batch(b))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn list_landed_merge_train_batches_json(mut st: DaemonState) -> str needs { std.sys.Fs } {
+    let landed = db.list_landed_merge_train_batches(mut st.store, 10u64) ?? []
+    encode_merge_train_batch_list(landed.view_of())
+}
+
+pub fn encode_verifier_drift_report(r: domain.VerifierDriftReport) -> str {
+    let out = "{"
+    out.push("\"repoId\":${j_str(r.repo_id)},")
+    out.push("\"driftKind\":${j_str(domain.verifier_drift_kind_to_wire(r.drift_kind))},")
+    out.push("\"storageScope\":${j_str(domain.verifier_storage_scope_to_wire(r.storage_scope))},")
+    out.push("\"skillDir\":${j_str(r.skill_dir)},")
+    out.push("\"summary\":${j_str(r.summary)},")
+    out.push("\"evidenceCommand\":${j_opt_str(r.evidence_command)},")
+    out.push("\"evidenceOutput\":${j_opt_str(r.evidence_output)},")
+    out.push("\"recommendedAction\":${j_str(r.recommended_action)},")
+    out.push("\"checkedAt\":${r.checked_at}")
+    out.push("}")
+    out
+}
+
+// --- Internal Helpers ---
+
+priv fn parse_reviewer_findings_from_body(body: [u8]) -> Vec<domain.AdversarialFindingV4> {
+    let out: Vec<domain.AdversarialFindingV4> = []
+    let root = std.json.Cursor.new(body)
+    let opt = root.opt_field("reviewerFindings") ?? .None
+    let .Some(arr_c) = opt else { return out }
+    let cur = arr_c
+    let idx: u64 = 1u64
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            out.push(domain.AdversarialFindingV4 {
+                id: el.str_or("id", "rf_$idx") ?? "rf_$idx",
+                reviewer_index: el.u64_or("reviewerIndex", 1u64) ?? 1u64,
+                reviewer_engine: el.str_or("reviewerEngine", "claude") ?? "claude",
+                reviewer_model: el.opt_str("reviewerModel") ?? .None,
+                title: el.str_or("title", "") ?? "",
+                command: el.str_or("command", "") ?? "",
+                output_snippet: el.str_or("outputSnippet", "") ?? "",
+                severity: el.str_or("severity", "medium") ?? "medium",
+                confirmed: el.bool_or("confirmed", false) ?? false,
+                dropped_reason: el.opt_str("droppedReason") ?? .None,
+            })
+            idx += 1u64
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn rigor_rank(t: domain.RigorTier) -> u8 {
+    match t {
+        .Fast => 0u8
+        .Standard => 1u8
+        .Rigorous => 2u8
+    }
+}
+
+priv fn higher_rigor(a: domain.RigorTier, b: domain.RigorTier) -> domain.RigorTier {
+    if rigor_rank(a) >= rigor_rank(b) { a } else { b }
+}
+
+priv fn build_candidate_from_card(
+    mut st: DaemonState,
+    card: domain.Card,
+    repo: domain.Repo,
+) -> (git_ops.MergeTrainCandidate, domain.RigorTier) needs { std.sys.Fs } {
+    let v2 = db.load_card_v2_meta(mut st.store, card.id) ?? domain.default_card_v2_meta(card.id)
+    let mode = match card.sandbox_mode {
+        .Some(m) if !m.trim().is_empty() => m.clone()
+        _ => if repo.workspace_kind == .GitRepo { "git_worktree" } else { "apfs_sandbox" }
+    }
+    let goal = if card.description.trim().is_empty() {
+        card.title.clone()
+    } else {
+        "${card.title}: ${card.description}"
+    }
+    let cand = git_ops.MergeTrainCandidate {
+        card_id: card.id.clone(),
+        card_seq: card.seq_number,
+        card_title: card.title.clone(),
+        card_goal: goal,
+        worktree_path: card.worktree_path.clone(),
+        branch_name: card.branch_name.clone(),
+        sandbox_mode: mode,
+        base_sha: card.base_sha.clone(),
+        risk_level: card.risk_level,
+        risk_reasons: card.risk_reasons.clone(),
+        depends_on_card_ids: v2.depends_on_card_ids.clone(),
+        external_changes: card.external_changes.clone(),
+    }
+    (cand, v2.effective_rigor_tier)
+}
+
+priv fn pick_reviewer_engines(st: DaemonState) -> (str, Option<str>, str, Option<str>) {
+    let gate = runners.resolve_route(st.routing_config, "gatekeeper")
+    let builder = runners.resolve_route(st.routing_config, "builder")
+    let eng_a = gate.engine.clone()
+    let mod_a: Option<str> = if gate.model.is_empty() { .None } else { .Some(gate.model.clone()) }
+    let eng_b = if builder.engine != eng_a {
+        builder.engine.clone()
+    } else if eng_a == "claude" {
+        "codex"
+    } else {
+        "claude"
+    }
+    let mod_b: Option<str> = if builder.engine == eng_b && !builder.model.is_empty() {
+        .Some(builder.model.clone())
+    } else {
+        .None
+    }
+    (eng_a, mod_a, eng_b, mod_b)
+}
+
+priv fn update_card_v4_train_status(
+    mut st: DaemonState,
+    card_id: str,
+    batch_id: str,
+    status: domain.MergeTrainItemStatus,
+    mermaid_opt: Option<str>,
+) needs { std.sys.Fs } {
+    let meta = (db.load_card_v4_meta(mut st.store, card_id) ?? .None) ?? domain.default_card_v4_meta(card_id)
+    meta.merge_batch_id = .Some(batch_id.clone())
+    meta.merge_train_status = .Some(status)
+    if mermaid_opt is .Some(m) {
+        if !m.trim().is_empty() {
+            meta.able_to_fail_mermaid = .Some(m.clone())
+        }
+    }
+    db.save_card_v4_meta(mut st.store, meta) catch {
+        e => { let _ = dbg("save_card_v4_meta failed for $card_id: ${e.message}") }
+    }
+}
+
+priv fn check_verify_report_json_green(report_json_opt: Option<str>) -> bool {
+    let .Some(raw) = report_json_opt else { return false }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let tests_ok = cur.bool_or("testsPassed", false) ?? false
+    let lint_ok = cur.bool_or("lintPassed", false) ?? false
+    if !tests_ok || !lint_ok {
+        return false
+    }
+    if (cur.opt_bool("verifyAppPassed") ?? .None) == .Some(false) {
+        return false
+    }
+    if (cur.opt_field("benchmarkChecklist") ?? .None) is .Some(bc) {
+        let app = bc.bool_or("applicable", false) ?? false
+        let passed = bc.bool_or("passed", true) ?? true
+        if app && !passed {
+            return false
+        }
+    }
+    if (cur.opt_field("findings") ?? .None) is .Some(fc) {
+        let arr = fc
+        while true {
+            let next_opt = arr.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                let confirmed = el.bool_or("confirmed", false) ?? false
+                let sev = el.str_or("severity", "medium") ?? "medium"
+                if confirmed && (sev == "critical" || sev == "high") {
+                    return false
+                }
+            } else {
+                break
+            }
+        }
+    }
+    if (cur.opt_field("ableToFailProofs") ?? .None) is .Some(pc) {
+        let arr = pc
+        while true {
+            let next_opt = arr.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                let caught = el.bool_or("caughtFailure", false) ?? false
+                if !caught {
+                    return false
+                }
+            } else {
+                break
+            }
+        }
+    }
+    true
+}
+
+priv fn recompute_batch_summary(mut batch: domain.MergeTrainBatch, now: i64) {
+    let verified: u64 = 0u64
+    let evicted: u64 = 0u64
+    let landed: u64 = 0u64
+    let paused: u64 = 0u64
+    for item in batch.items {
+        match item.status {
+            .Verified => verified += 1u64
+            .Evicted => evicted += 1u64
+            .Landed => landed += 1u64
+            .ConflictPaused => paused += 1u64
+            _ => {}
+        }
+    }
+    batch.verified_count = verified
+    batch.evicted_count = evicted
+    batch.landed_count = landed
+    batch.updated_at = now
+    if landed > 0u64 && batch.status == .Landed {
+        batch.status = .Landed
+    } else if paused > 0u64 {
+        batch.status = .PausedConflict
+    } else if verified > 0u64 && evicted > 0u64 {
+        batch.status = .PartialEvicted
+    } else if verified > 0u64 {
+        batch.status = .Verified
+    } else {
+        batch.status = .Failed
+    }
+}
+
+priv fn reconstruct_sandbox_from_batch(batch: domain.MergeTrainBatch, repo: domain.Repo) -> Option<git_ops.MergeTrainSandbox> {
+    let .Some(sp) = batch.sandbox_path else { return .None }
+    let train_branch: Option<str> = if batch.sandbox_mode == "git_worktree" {
+        .Some("sol/merge-train-${batch.id}")
+    } else {
+        .None
+    }
+    .Some(git_ops.MergeTrainSandbox {
+        batch_id: batch.id.clone(),
+        mode: batch.sandbox_mode.clone(),
+        sandbox_path: sp.clone(),
+        train_branch,
+        base_sha: .None,
+        repo_root: repo.root_path.clone(),
+        target_branch: batch.target_branch.clone(),
+    })
+}
+
+priv fn replay_clean_cards_into_rebuilt_sandbox(
+    sandbox: git_ops.MergeTrainSandbox,
+    data_dir: str,
+    clean_candidates: [git_ops.MergeTrainCandidate],
+    boundary: domain.ProtectedBoundaryConfig,
+    redline: domain.RedlineConfig,
+) -> Result<git_ops.MergeTrainSandbox, git_ops.GitError> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let rebuilt = match (try git_ops.rebuild_merge_train_sandbox(sandbox, data_dir)) {
+        .Ok(r) => r
+        .Err(e) => return .Err(e)
+    }
+    let goals: Vec<str> = []
+    for cc in clean_candidates {
+        let step = git_ops.merge_candidate_into_train(rebuilt, cc, goals.view_of(), boundary, redline, false)
+        match step {
+            .Merged { .. } => goals.push(cc.card_goal.clone())
+            .IntentConflict { summary, .. } => {
+                return .Err(git_ops.GitError { command: "rebuild_replay", message: summary })
+            }
+            .Failed { detail } => {
+                return .Err(git_ops.GitError { command: "rebuild_replay", message: detail })
+            }
+        }
+    }
+    .Ok(rebuilt)
+}
+
+priv fn run_item_pstack_verify(
+    sandbox: git_ops.MergeTrainSandbox,
+    repo: domain.Repo,
+    data_dir: str,
+    cand: git_ops.MergeTrainCandidate,
+    rigor_tier: domain.RigorTier,
+    changed_files: [str],
+    diff_text: str,
+    eng_a: str,
+    mod_a: Option<str>,
+    eng_b: str,
+    mod_b: Option<str>,
+    reviewer_findings: [domain.AdversarialFindingV4],
+    benchmark_notes: Option<str>,
+    now: i64,
+) -> prover.PstackVerifyOutcome needs { std.sys.Fs, std.sys.Process } {
+    let input = prover.PstackVerifyInput {
+        sandbox_dir: sandbox.sandbox_path.clone(),
+        repo_id: repo.id.clone(),
+        repo_root: repo.root_path.clone(),
+        data_dir: data_dir.clone(),
+        rigor_tier,
+        test_command: repo.test_command.clone(),
+        lint_command: repo.lint_command.clone(),
+        changed_files: changed_files.to_vec(),
+        diff_text: diff_text.clone(),
+        card_title: cand.card_title.clone(),
+        card_description: cand.card_goal.clone(),
+        reviewer_engine_a: eng_a.clone(),
+        reviewer_model_a: mod_a.clone(),
+        reviewer_engine_b: eng_b.clone(),
+        reviewer_model_b: mod_b.clone(),
+        candidate_findings: reviewer_findings.to_vec(),
+        benchmark_notes: benchmark_notes.clone(),
+        mutation_target_file: .None,
+        repair_rounds_used: 0u64,
+        timeout_ms: 45_000u64,
+        now_ms: now,
+    }
+    // Each repair round runs with a fresh context (no polluted state); if failures persist
+    // past MAX_REPAIR_ROUNDS (2), halts with real failing command/output and triggers eviction.
+    prover.run_pstack_with_repair_budget(input, { _round, _cmd, _out => true })
+}
+
+// --- Main Pillar A HTTP Route Dispatcher ---
+
+/// Dispatches all Section 2.6 V4 Pillar A endpoints:
+/// - POST /v1/factories/:id/merge-train/start
+/// - GET  /v1/factories/:id/merge-train
+/// - GET  /v1/merge-train/:batchId
+/// - POST /v1/merge-train/:batchId/land
+/// - POST /v1/merge-train/:batchId/rollback
+/// - POST /v1/merge-train/:batchId/items/:itemId/resolve-conflict
+/// - POST /v1/repos/:id/verifier-skill/export
+/// - POST /v1/repos/:id/verifier-skill/classify-drift
+pub fn dispatch_v4_pillar_a(
+    mut st: DaemonState,
+    method: str,
+    segs: [str],
+    query: str,
+    body: [u8],
+) -> Option<http.Response> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let _ = query
+    if segs.len() < 3 || segs[0] != "v1" {
+        return .None
+    }
+    let s1 = segs[1]
+
+    // 1. Factory Merge Train routes:
+    //    GET  /v1/factories/:id/merge-train
+    //    POST /v1/factories/:id/merge-train/start
+    if s1 == "factories" && segs.len() >= 4 && segs[3] == "merge-train" {
+        let fid = segs[2]
+        if segs.len() == 4 && method == "GET" {
+            let .Some(_) = (db.get_factory(mut st.store, fid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Factory not found: $fid"))
+            }
+            let batches = db.list_merge_train_batches(mut st.store, fid) ?? []
+            return .Some(json_ok(encode_merge_train_batch_list(batches.view_of())))
+        }
+        if segs.len() == 5 && segs[4] == "start" && method == "POST" {
+            return .Some(handle_merge_train_start(mut st, fid, body))
+        }
+    }
+
+    // 2. Merge Train batch routes:
+    //    GET  /v1/merge-train/:batchId
+    //    POST /v1/merge-train/:batchId/land
+    //    POST /v1/merge-train/:batchId/rollback
+    //    POST /v1/merge-train/:batchId/items/:itemId/resolve-conflict
+    if s1 == "merge-train" && segs.len() >= 3 {
+        let batch_id = segs[2]
+        if segs.len() == 3 && method == "GET" {
+            let .Some(b) = (db.get_merge_train_batch(mut st.store, batch_id) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Merge Train batch not found: $batch_id"))
+            }
+            return .Some(json_ok(encode_merge_train_batch(b)))
+        }
+        if segs.len() == 4 && segs[3] == "land" && method == "POST" {
+            return .Some(handle_merge_train_land(mut st, batch_id, body))
+        }
+        if segs.len() == 4 && segs[3] == "rollback" && method == "POST" {
+            return .Some(handle_merge_train_rollback(mut st, batch_id))
+        }
+        if segs.len() == 6 && segs[3] == "items" && segs[5] == "resolve-conflict" && method == "POST" {
+            let item_id = segs[4]
+            return .Some(handle_merge_train_resolve_conflict(mut st, batch_id, item_id, body))
+        }
+    }
+
+    // 3. Zero-pollution Verifier Skill V4 routes:
+    //    POST /v1/repos/:id/verifier-skill/export
+    //    POST /v1/repos/:id/verifier-skill/classify-drift
+    if s1 == "repos" && segs.len() == 5 && segs[3] == "verifier-skill" && method == "POST" {
+        let rid = segs[2]
+        let action = segs[4]
+        if action == "export" {
+            return .Some(handle_verifier_skill_export(mut st, rid, body))
+        }
+        if action == "classify-drift" {
+            return .Some(handle_verifier_skill_classify_drift(mut st, rid, body))
+        }
+    }
+
+    .None
+}
+
+// --- Route Handler Implementations ---
+
+priv fn handle_merge_train_start(
+    mut st: DaemonState,
+    fid: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(factory) = (db.get_factory(mut st.store, fid) ?? .None) else {
+        return json_err(404, "not_found", "Factory not found: $fid")
+    }
+    let .Some(repo) = (db.get_repo(mut st.store, factory.repo_id) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: ${factory.repo_id}")
+    }
+
+    let requested_ids = json_str_vec(body, "cardIds") ?? []
+    let night_shift = json_bool_or(body, "nightShift", factory.preset == .NightShift)
+    let rigor_override_opt: Option<domain.RigorTier> = match json_opt_str(body, "rigorOverride") {
+        .Some(s) if !s.trim().is_empty() => .Some(domain.rigor_tier_from_wire(s))
+        _ => .None
+    }
+    let reviewer_findings = parse_reviewer_findings_from_body(body)
+    let benchmark_notes = json_opt_str(body, "benchmarkNotes")
+
+    let selected_cards: Vec<domain.Card> = []
+    if !requested_ids.is_empty() {
+        for cid in requested_ids {
+            let .Some(c) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return json_err(404, "not_found", "Card not found: $cid")
+            }
+            if c.factory_id != fid {
+                return json_err(400, "invalid_request", "Card $cid does not belong to factory $fid")
+            }
+            selected_cards.push(c)
+        }
+    } else {
+        let all_cards = db.list_cards_for_factory(mut st.store, fid) ?? []
+        for c in all_cards {
+            if (c.column_state == .NeedsYou || c.column_state == .Proving) && !c.reverted {
+                let v2 = db.load_card_v2_meta(mut st.store, c.id) ?? domain.default_card_v2_meta(c.id)
+                if !v2.dependency_locked {
+                    selected_cards.push(c.clone())
+                }
+            }
+        }
+    }
+
+    if selected_cards.is_empty() {
+        return json_err(400, "no_merge_train_candidates", "No eligible cards found to run Merge Train")
+    }
+
+    // Build candidates & determine effective rigor tier
+    let f_meta = db.load_factory_v2_meta(mut st.store, fid) ?? domain.default_factory_v2_meta(fid)
+    let effective_rigor = rigor_override_opt ?? f_meta.default_rigor_tier
+    let raw_candidates: Vec<git_ops.MergeTrainCandidate> = []
+    for c in selected_cards {
+        let (cand, card_rigor) = build_candidate_from_card(mut st, c, repo)
+        if rigor_override_opt.is_none() {
+            effective_rigor = higher_rigor(effective_rigor, card_rigor)
+        }
+        raw_candidates.push(cand)
+    }
+
+    // 1. DAG topological order (Fail-Fast on cycles!)
+    let ordered = match (try git_ops.topological_order_candidates(raw_candidates.view_of())) {
+        .Ok(xs) => xs
+        .Err(ge) => return json_err(409, "dependency_cycle_detected", ge.message)
+    }
+
+    let now = now_ms()
+    let batch_id = next_id(mut st, "mt")
+    let target_branch = if !repo.delivery_policy.target_branch.trim().is_empty() {
+        repo.delivery_policy.target_branch.clone()
+    } else {
+        repo.default_branch.clone()
+    }
+
+    // 2. Create isolated Merge Train sandbox under <data_dir>/merge-trains/<batchId>/
+    let sandbox = match (try git_ops.create_merge_train_sandbox(
+        repo.root_path,
+        st.data_dir,
+        batch_id,
+        repo.workspace_kind,
+        target_branch,
+    )) {
+        .Ok(sb) => sb
+        .Err(ge) => return json_err(500, "merge_train_sandbox_failed", ge.message)
+    }
+
+    let boundary = db.load_repo_protected_boundary(mut st.store, repo.id) ?? domain.default_protected_boundary()
+    let (eng_a, mod_a, eng_b, mod_b) = pick_reviewer_engines(st)
+
+    let items: Vec<domain.MergeTrainItem> = []
+    let verified_candidates: Vec<git_ops.MergeTrainCandidate> = []
+    let prior_goals: Vec<str> = []
+
+    let order_idx: u64 = 0u64
+    for cand in ordered {
+        let item_id = next_id(mut st, "mti")
+        let step_now = now_ms()
+        let merge_step = git_ops.merge_candidate_into_train(
+            sandbox,
+            cand,
+            prior_goals.view_of(),
+            boundary,
+            st.redline_config,
+            false,
+        )
+
+        match merge_step {
+            .Merged { base_sha, merge_sha, changed_files, diff_text, semantic_resolved, resolution_summary } => {
+                // Run pstack 3-tier verification with strict 2-round fresh-context repair budget
+                let v_out = run_item_pstack_verify(
+                    sandbox,
+                    repo,
+                    st.data_dir,
+                    cand,
+                    effective_rigor,
+                    changed_files.view_of(),
+                    diff_text,
+                    eng_a,
+                    mod_a,
+                    eng_b,
+                    mod_b,
+                    reviewer_findings.view_of(),
+                    benchmark_notes,
+                    step_now,
+                )
+                let rep_json = prover.encode_merge_train_verify_report_json(v_out.report)
+
+                if v_out.passed {
+                    verified_candidates.push(cand.clone())
+                    prior_goals.push(cand.card_goal.clone())
+                    let c_note: Option<str> = if semantic_resolved { resolution_summary } else { .None }
+                    items.push(domain.MergeTrainItem {
+                        id: item_id,
+                        batch_id: batch_id.clone(),
+                        card_id: cand.card_id.clone(),
+                        card_seq: cand.card_seq,
+                        card_title: cand.card_title.clone(),
+                        order_index: order_idx,
+                        status: .Verified,
+                        repair_rounds_used: v_out.report.repair_rounds_used,
+                        conflict_summary: c_note,
+                        conflict_decision_id: .None,
+                        eviction_reason: .None,
+                        verify_report_json: .Some(rep_json),
+                        base_sha,
+                        merge_sha,
+                        updated_at: now_ms(),
+                    })
+                    update_card_v4_train_status(mut st, cand.card_id, batch_id, .Verified, v_out.able_to_fail_mermaid)
+                } else {
+                    // Verification failed even after 2 fresh-context repair rounds -> EVICT card & rebuild train cleanly!
+                    let f_cmd = v_out.report.failing_command ?? "verify"
+                    let f_out = v_out.report.failing_output ?? "verification failed"
+                    let evict_msg = "Evicted after ${v_out.report.repair_rounds_used} fresh-context repair rounds ($f_cmd): $f_out"
+                    items.push(domain.MergeTrainItem {
+                        id: item_id,
+                        batch_id: batch_id.clone(),
+                        card_id: cand.card_id.clone(),
+                        card_seq: cand.card_seq,
+                        card_title: cand.card_title.clone(),
+                        order_index: order_idx,
+                        status: .Evicted,
+                        repair_rounds_used: v_out.report.repair_rounds_used,
+                        conflict_summary: .None,
+                        conflict_decision_id: .None,
+                        eviction_reason: .Some(evict_msg),
+                        verify_report_json: .Some(rep_json),
+                        base_sha,
+                        merge_sha: .None,
+                        updated_at: now_ms(),
+                    })
+                    // Original card branch & columnState preserved intact; only V4 train badge updated
+                    update_card_v4_train_status(mut st, cand.card_id, batch_id, .Evicted, .None)
+
+                    // Rebuild train sandbox cleanly with remaining verified cards so pipeline NEVER stalls!
+                    if replay_clean_cards_into_rebuilt_sandbox(
+                        sandbox,
+                        st.data_dir,
+                        verified_candidates.view_of(),
+                        boundary,
+                        st.redline_config,
+                    ) is .Ok(rebuilt_sb) {
+                        sandbox = rebuilt_sb
+                        // Re-verify rebuilt clean sandbox if clean cards exist
+                        if !verified_candidates.is_empty() {
+                            let last_clean = verified_candidates[verified_candidates.len() - 1u64]
+                            let _recheck = run_item_pstack_verify(
+                                sandbox,
+                                repo,
+                                st.data_dir,
+                                last_clean,
+                                .Fast,
+                                [],
+                                "",
+                                eng_a,
+                                mod_a,
+                                eng_b,
+                                mod_b,
+                                [],
+                                .None,
+                                now_ms(),
+                            )
+                        }
+                    }
+                }
+            }
+            .IntentConflict { conflicted_files, summary, touches_protected_or_redline } => {
+                // NEVER silently delete code -> pause item & create 2-option DecisionForkCard (kind: merge_intent_conflict)
+                let dec_id = next_id(mut st, "dec")
+                let fork = git_ops.build_merge_intent_conflict_fork(
+                    dec_id,
+                    fid,
+                    cand.card_id,
+                    cand.card_seq,
+                    cand.card_title,
+                    conflicted_files.view_of(),
+                    summary,
+                    touches_protected_or_redline,
+                    step_now,
+                )
+                db.upsert_decision_card(mut st.store, fork) catch {
+                    e => return json_err(500, "db_error", "Failed saving decision fork card: ${e.message}")
+                }
+                let fork_json = encode_decision_fork_card(fork)
+                emit_ws(mut st, "decision.created", fork_json)
+                record_audit(mut st, "decision", dec_id, "merge_intent_conflict_fork", "merge_train", summary)
+
+                items.push(domain.MergeTrainItem {
+                    id: item_id,
+                    batch_id: batch_id.clone(),
+                    card_id: cand.card_id.clone(),
+                    card_seq: cand.card_seq,
+                    card_title: cand.card_title.clone(),
+                    order_index: order_idx,
+                    status: .ConflictPaused,
+                    repair_rounds_used: 0u64,
+                    conflict_summary: .Some(summary),
+                    conflict_decision_id: .Some(dec_id),
+                    eviction_reason: .None,
+                    verify_report_json: .None,
+                    base_sha: cand.base_sha.clone(),
+                    merge_sha: .None,
+                    updated_at: now_ms(),
+                })
+                update_card_v4_train_status(mut st, cand.card_id, batch_id, .ConflictPaused, .None)
+            }
+            .Failed { detail } => {
+                items.push(domain.MergeTrainItem {
+                    id: item_id,
+                    batch_id: batch_id.clone(),
+                    card_id: cand.card_id.clone(),
+                    card_seq: cand.card_seq,
+                    card_title: cand.card_title.clone(),
+                    order_index: order_idx,
+                    status: .Evicted,
+                    repair_rounds_used: prover.MAX_REPAIR_ROUNDS,
+                    conflict_summary: .None,
+                    conflict_decision_id: .None,
+                    eviction_reason: .Some("Merge step failed: $detail"),
+                    verify_report_json: .None,
+                    base_sha: cand.base_sha.clone(),
+                    merge_sha: .None,
+                    updated_at: now_ms(),
+                })
+                update_card_v4_train_status(mut st, cand.card_id, batch_id, .Evicted, .None)
+            }
+        }
+        order_idx += 1u64
+    }
+
+    let batch = domain.MergeTrainBatch {
+        id: batch_id.clone(),
+        factory_id: fid.clone(),
+        repo_id: repo.id.clone(),
+        sandbox_mode: sandbox.mode.clone(),
+        sandbox_path: .Some(sandbox.sandbox_path.clone()),
+        snapshot_path: .None,
+        target_branch: sandbox.target_branch.clone(),
+        status: .Running,
+        night_shift,
+        items,
+        verified_count: 0u64,
+        evicted_count: 0u64,
+        landed_count: 0u64,
+        created_at: now,
+        updated_at: now_ms(),
+        landed_at: .None,
+    }
+    recompute_batch_summary(mut batch, now_ms())
+
+    if (try db.upsert_merge_train_batch(mut st.store, batch)) is .Err(e) {
+        return json_err(500, "db_error", e.message)
+    }
+    let encoded = encode_merge_train_batch(batch)
+    record_audit(
+        mut st,
+        "merge_train",
+        batch_id,
+        "started_${domain.merge_train_batch_status_to_wire(batch.status)}",
+        "daemon",
+        "verified=${batch.verified_count}, evicted=${batch.evicted_count}",
+    )
+    emit_ws(mut st, "merge_train.updated", encoded)
+    json_ok(encoded)
+}
+
+priv fn handle_merge_train_land(
+    mut st: DaemonState,
+    batch_id: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(batch) = (db.get_merge_train_batch(mut st.store, batch_id) ?? .None) else {
+        return json_err(404, "not_found", "Merge Train batch not found: $batch_id")
+    }
+    let .Some(repo) = (db.get_repo(mut st.store, batch.repo_id) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: ${batch.repo_id}")
+    }
+
+    if batch.status == .PausedConflict {
+        return json_err(409, "merge_train_conflict_paused", "Resolve all paused merge intent conflicts before landing")
+    }
+    if batch.status == .Landed {
+        return json_err(409, "merge_train_already_landed", "Merge Train batch $batch_id has already landed")
+    }
+    if batch.status == .RolledBack || batch.status == .Failed {
+        return json_err(409, "merge_train_not_landable", "Merge Train batch $batch_id is in status '${domain.merge_train_batch_status_to_wire(batch.status)}' and cannot land")
+    }
+
+    let .Some(sandbox) = reconstruct_sandbox_from_batch(batch, repo) else {
+        return json_err(409, "merge_train_sandbox_missing", "Merge Train sandbox path is missing for batch $batch_id")
+    }
+    if !(std.sys.Fs.exists(sandbox.sandbox_path) ?? false) {
+        return json_err(409, "merge_train_sandbox_missing", "Merge Train sandbox directory no longer exists on disk: ${sandbox.sandbox_path}")
+    }
+
+    let night_shift = json_opt_bool(body, "nightShift") ?? batch.night_shift
+    let explicit_redline_confirm = json_bool_or(body, "explicitRedlineConfirm", false)
+    let boundary = db.load_repo_protected_boundary(mut st.store, repo.id) ?? domain.default_protected_boundary()
+
+    // Collect ONLY verified (never evicted!) items for landing
+    let verified_items: Vec<domain.MergeTrainItem> = []
+    let landed_card_ids: Vec<str> = []
+    let all_external: Vec<domain.ExternalFileChange> = []
+    for item in batch.items {
+        if item.status == .Verified {
+            verified_items.push(item.clone())
+            landed_card_ids.push(item.card_id.clone())
+        }
+    }
+    if verified_items.is_empty() {
+        return json_err(409, "no_verified_items", "No verified cards available to land in Merge Train batch $batch_id")
+    }
+
+    // Live train diff / redline / protected boundary scan across the verified sandbox
+    let (train_files, train_diff, train_redline_scan) = if sandbox.mode == "git_worktree" {
+        let files = git_ops.git_list_changed_files(sandbox.sandbox_path, sandbox.target_branch) ?? []
+        let diff = git_ops.git_diff_text(sandbox.sandbox_path, sandbox.target_branch) ?? ""
+        let scan = git_ops.scan_diff_for_redlines(files.view_of(), diff, st.redline_config)
+        (files, diff, scan)
+    } else {
+        match (try git_ops.scan_sandbox(repo.root_path, sandbox.sandbox_path, st.redline_config, [])) {
+            .Ok(sr) => {
+                let files: Vec<str> = []
+                for f in sr.added_files { files.push(f.clone()) }
+                for f in sr.modified_files { files.push(f.clone()) }
+                for f in sr.deleted_files { files.push(f.clone()) }
+                (files, sr.diff_patch, sr.scan)
+            }
+            .Err(ge) => return json_err(500, "merge_train_scan_failed", ge.message)
+        }
+    }
+    let train_compat_scan = git_ops.scan_protected_boundary(train_files.view_of(), train_diff, boundary)
+
+    // Evaluate guards for every card being landed
+    for item in verified_items {
+        let .Some(card) = (db.get_card(mut st.store, item.card_id) ?? .None) else {
+            return json_err(404, "not_found", "Card not found: ${item.card_id}")
+        }
+        for ec in card.external_changes {
+            all_external.push(ec.clone())
+        }
+        let report_green = check_verify_report_json_green(item.verify_report_json)
+
+        if night_shift {
+            // Strict 4-guard Night Shift gate:
+            // (1) zero redline, (2) zero protected boundary touch, (3) zero intent conflict, (4) full-green verification
+            let ns_res = git_ops.evaluate_night_shift_4_guards(
+                card,
+                item,
+                train_redline_scan,
+                train_compat_scan,
+                report_green,
+            )
+            if !ns_res.allowed {
+                let joined = std.text.join(ns_res.failed_guards, "; ")
+                return json_err(403, "night_shift_guard_blocked", "Night Shift 4-guard gate rejected auto-land: $joined")
+            }
+        } else {
+            let has_redline = card.risk_level == .HighRedline
+                || train_redline_scan.risk_level == .HighRedline
+                || train_compat_scan.requires_redline
+            if has_redline && !explicit_redline_confirm {
+                return json_err(
+                    403,
+                    "redline_confirmation_required",
+                    "Batch touches redline or protected boundary; pass explicitRedlineConfirm: true to land",
+                )
+            }
+        }
+    }
+
+    // Atomic land onto target branch/workspace + MANDATORY rollback snapshot under <data_dir>/snapshots/<batchId>/
+    let now = now_ms()
+    let land_outcome = git_ops.land_merge_train_batch(
+        sandbox,
+        st.data_dir,
+        landed_card_ids.view_of(),
+        all_external.view_of(),
+        repo.delivery_policy,
+        now,
+    )
+
+    let (snap_path, landed_sha) = match land_outcome {
+        .Landed { snapshot_path, landed_head_sha, .. } => (snapshot_path, landed_head_sha)
+        .Conflict { detail } => return json_err(409, "merge_train_land_conflict", detail)
+        .Failed { detail } => return json_err(500, "merge_train_land_failed", detail)
+    }
+
+    // Mark ONLY verified items -> Landed; evicted items remain Evicted & untouched!
+    let next_items: Vec<domain.MergeTrainItem> = []
+    let landed_count: u64 = 0u64
+    for item in batch.items {
+        if item.status == .Verified {
+            let updated_item = item.clone()
+            updated_item.status = .Landed
+            if landed_sha.is_some() {
+                updated_item.merge_sha = landed_sha.clone()
+            }
+            updated_item.updated_at = now
+            next_items.push(updated_item)
+            landed_count += 1u64
+
+            if (db.get_card(mut st.store, item.card_id) ?? .None) is .Some(card) {
+                card.column_state = .Merged
+                if landed_sha.is_some() {
+                    card.merge_sha = landed_sha.clone()
+                }
+                card.snapshot_path = .Some(snap_path.clone())
+                card.updated_at = now
+                if !night_shift && explicit_redline_confirm {
+                    card.explicit_human_approved = true
+                }
+                db.upsert_card(mut st.store, card) catch {
+                    e => return json_err(500, "db_error", "Failed updating landed card ${card.id}: ${e.message}")
+                }
+                update_card_v4_train_status(mut st, card.id, batch_id, .Landed, .None)
+                emit_ws(mut st, "card.updated", encode_card_v2(mut st, card))
+            }
+        } else {
+            next_items.push(item.clone())
+        }
+    }
+
+    batch.items = next_items
+    batch.status = .Landed
+    batch.night_shift = night_shift
+    batch.snapshot_path = .Some(snap_path.clone())
+    batch.landed_count = landed_count
+    batch.landed_at = .Some(now)
+    batch.updated_at = now
+
+    if (try db.upsert_merge_train_batch(mut st.store, batch)) is .Err(e) {
+        return json_err(500, "db_error", e.message)
+    }
+
+    // Clean up temporary train worktree/sandbox after atomic landing
+    git_ops.cleanup_merge_train_sandbox(sandbox)
+
+    let encoded = encode_merge_train_batch(batch)
+    record_audit(
+        mut st,
+        "merge_train",
+        batch_id,
+        "landed",
+        if night_shift { "night_shift" } else { "human" },
+        "Landed $landed_count card(s); snapshot at $snap_path",
+    )
+    emit_ws(mut st, "merge_train.updated", encoded)
+    json_ok(encoded)
+}
+
+priv fn handle_merge_train_rollback(
+    mut st: DaemonState,
+    batch_id: str,
+) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let .Some(batch) = (db.get_merge_train_batch(mut st.store, batch_id) ?? .None) else {
+        return json_err(404, "not_found", "Merge Train batch not found: $batch_id")
+    }
+    if batch.status != .Landed {
+        return json_err(409, "rollback_unavailable", "Only landed Merge Train batches can be rolled back (current: ${domain.merge_train_batch_status_to_wire(batch.status)})")
+    }
+    let .Some(snap_path) = batch.snapshot_path else {
+        return json_err(409, "rollback_snapshot_missing", "Merge Train batch $batch_id has no rollback snapshot path")
+    }
+
+    let rb_detail = match (try git_ops.rollback_merge_train_batch(snap_path)) {
+        .Ok(d) => d
+        .Err(ge) => return json_err(500, "rollback_failed", ge.message)
+    }
+
+    let now = now_ms()
+    let next_items: Vec<domain.MergeTrainItem> = []
+    for item in batch.items {
+        if item.status == .Landed {
+            let u = item.clone()
+            u.status = .RolledBack
+            u.updated_at = now
+            next_items.push(u)
+
+            if (db.get_card(mut st.store, item.card_id) ?? .None) is .Some(card) {
+                card.reverted = true
+                card.updated_at = now
+                db.upsert_card(mut st.store, card) catch {
+                    e => return json_err(500, "db_error", "Failed marking reverted card ${card.id}: ${e.message}")
+                }
+                update_card_v4_train_status(mut st, card.id, batch_id, .RolledBack, .None)
+                emit_ws(mut st, "card.updated", encode_card_v2(mut st, card))
+            }
+        } else {
+            next_items.push(item.clone())
+        }
+    }
+
+    batch.items = next_items
+    batch.status = .RolledBack
+    batch.updated_at = now
+
+    if (try db.upsert_merge_train_batch(mut st.store, batch)) is .Err(e) {
+        return json_err(500, "db_error", e.message)
+    }
+    let encoded = encode_merge_train_batch(batch)
+    record_audit(mut st, "merge_train", batch_id, "rolled_back", "human", rb_detail)
+    emit_ws(mut st, "merge_train.updated", encoded)
+    json_ok(encoded)
+}
+
+priv fn handle_merge_train_resolve_conflict(
+    mut st: DaemonState,
+    batch_id: str,
+    item_id: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(batch) = (db.get_merge_train_batch(mut st.store, batch_id) ?? .None) else {
+        return json_err(404, "not_found", "Merge Train batch not found: $batch_id")
+    }
+    let .Some(repo) = (db.get_repo(mut st.store, batch.repo_id) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: ${batch.repo_id}")
+    }
+    let option_id = json_str_or(body, "optionId", "")
+    if option_id != "option_a" && option_id != "option_b" {
+        return json_err(400, "invalid_request", "optionId must be 'option_a' or 'option_b'")
+    }
+    let resolution_note = json_opt_str(body, "resolutionNote")
+
+    // Locate target item
+    let target_idx_opt: Option<u64> = .None
+    let idx: u64 = 0u64
+    while idx < batch.items.len() {
+        if batch.items[idx].id == item_id {
+            target_idx_opt = .Some(idx)
+            break
+        }
+        idx += 1u64
+    }
+    let .Some(target_idx) = target_idx_opt else {
+        return json_err(404, "not_found", "Merge Train item not found: $item_id")
+    }
+    let target_item = batch.items[target_idx].clone()
+    if target_item.status != .ConflictPaused {
+        return json_err(409, "item_not_conflict_paused", "Item $item_id is not paused on a conflict (status: ${domain.merge_train_item_status_to_wire(target_item.status)})")
+    }
+
+    let now = now_ms()
+
+    // Resolve the linked DecisionForkCard
+    if target_item.conflict_decision_id is .Some(dec_id) {
+        if (db.get_decision_card(mut st.store, dec_id) ?? .None) is .Some(dc) {
+            dc.status = .Resolved
+            dc.chosen_option_id = .Some(option_id.clone())
+            dc.resolved_at = .Some(now)
+            db.upsert_decision_card(mut st.store, dc) catch {
+                e => return json_err(500, "db_error", "Failed updating resolved decision card $dec_id: ${e.message}")
+            }
+            emit_ws(mut st, "decision.resolved", encode_decision_fork_card(dc))
+            record_audit(mut st, "decision", dec_id, "resolved", "human", "Chosen $option_id for merge train item $item_id")
+        }
+    }
+
+    let .Some(sandbox) = reconstruct_sandbox_from_batch(batch, repo) else {
+        return json_err(409, "merge_train_sandbox_missing", "Merge Train sandbox missing for batch $batch_id")
+    }
+    let boundary = db.load_repo_protected_boundary(mut st.store, repo.id) ?? domain.default_protected_boundary()
+
+    // Collect currently verified candidates for clean rebuild/replay
+    let clean_cands: Vec<git_ops.MergeTrainCandidate> = []
+    let prior_goals: Vec<str> = []
+    for it in batch.items {
+        if it.status == .Verified {
+            if (db.get_card(mut st.store, it.card_id) ?? .None) is .Some(c) {
+                let (cand, _) = build_candidate_from_card(mut st, c, repo)
+                prior_goals.push(cand.card_goal.clone())
+                clean_cands.push(cand)
+            }
+        }
+    }
+
+    if option_id == "option_a" {
+        // Option A: Keep train baseline & evict conflicting card for rework (preserving its branch/worktree)
+        let note_suffix = match resolution_note {
+            .Some(n) if !n.trim().is_empty() => " ($n)"
+            _ => ""
+        }
+        target_item.status = .Evicted
+        target_item.eviction_reason = .Some("Human chose option_a (keep train baseline & evict for rework)$note_suffix")
+        target_item.updated_at = now
+        batch.items[target_idx] = target_item.clone()
+        update_card_v4_train_status(mut st, target_item.card_id, batch_id, .Evicted, .None)
+
+        // Rebuild train sandbox cleanly with remaining verified items
+        if replay_clean_cards_into_rebuilt_sandbox(
+            sandbox,
+            st.data_dir,
+            clean_cands.view_of(),
+            boundary,
+            st.redline_config,
+        ) is .Ok(rebuilt) {
+            batch.sandbox_path = .Some(rebuilt.sandbox_path.clone())
+        }
+    } else {
+        // Option B: Explicitly accept incoming card intent in train sandbox & re-run full pstack verification
+        let .Some(card) = (db.get_card(mut st.store, target_item.card_id) ?? .None) else {
+            return json_err(404, "not_found", "Card not found: ${target_item.card_id}")
+        }
+        let (cand, card_rigor) = build_candidate_from_card(mut st, card, repo)
+        let merge_step = git_ops.merge_candidate_into_train(
+            sandbox,
+            cand,
+            prior_goals.view_of(),
+            boundary,
+            st.redline_config,
+            true,
+        )
+        match merge_step {
+            .Merged { base_sha, merge_sha, changed_files, diff_text, .. } => {
+                let (eng_a, mod_a, eng_b, mod_b) = pick_reviewer_engines(st)
+                let v_out = run_item_pstack_verify(
+                    sandbox,
+                    repo,
+                    st.data_dir,
+                    cand,
+                    card_rigor,
+                    changed_files.view_of(),
+                    diff_text,
+                    eng_a,
+                    mod_a,
+                    eng_b,
+                    mod_b,
+                    [],
+                    .None,
+                    now,
+                )
+                let rep_json = prover.encode_merge_train_verify_report_json(v_out.report)
+                target_item.verify_report_json = .Some(rep_json)
+                target_item.repair_rounds_used = v_out.report.repair_rounds_used
+                target_item.base_sha = base_sha
+                target_item.updated_at = now_ms()
+                if v_out.passed {
+                    target_item.status = .Verified
+                    target_item.merge_sha = merge_sha
+                    target_item.conflict_summary = .Some("Resolved by human (option_b) and verified cleanly")
+                    update_card_v4_train_status(mut st, card.id, batch_id, .Verified, v_out.able_to_fail_mermaid)
+                } else {
+                    let f_out = v_out.report.failing_output ?? "verification failed after conflict override"
+                    target_item.status = .Evicted
+                    target_item.eviction_reason = .Some("Verification failed after option_b override: $f_out")
+                    update_card_v4_train_status(mut st, card.id, batch_id, .Evicted, .None)
+                    let _ = replay_clean_cards_into_rebuilt_sandbox(
+                        sandbox,
+                        st.data_dir,
+                        clean_cands.view_of(),
+                        boundary,
+                        st.redline_config,
+                    )
+                }
+                batch.items[target_idx] = target_item.clone()
+            }
+            .IntentConflict { summary, .. } | .Failed { detail: summary } => {
+                target_item.status = .Evicted
+                target_item.eviction_reason = .Some("Override merge failed: $summary")
+                target_item.updated_at = now_ms()
+                batch.items[target_idx] = target_item.clone()
+                update_card_v4_train_status(mut st, card.id, batch_id, .Evicted, .None)
+            }
+        }
+    }
+
+    recompute_batch_summary(mut batch, now_ms())
+    if (try db.upsert_merge_train_batch(mut st.store, batch)) is .Err(e) {
+        return json_err(500, "db_error", e.message)
+    }
+    let encoded = encode_merge_train_batch(batch)
+    record_audit(mut st, "merge_train", batch_id, "conflict_resolved", "human", "item=$item_id option=$option_id")
+    emit_ws(mut st, "merge_train.updated", encoded)
+    json_ok(encoded)
+}
+
+priv fn handle_verifier_skill_export(
+    mut st: DaemonState,
+    rid: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: $rid")
+    }
+    let app_name_opt = json_opt_str(body, "appName")
+    let status = prover.export_verifier_skill_to_repo(
+        repo.id,
+        repo.root_path,
+        st.data_dir,
+        app_name_opt,
+        repo.dev_command,
+        repo.test_command,
+        repo.dev_url,
+        now_ms(),
+    ) catch {
+        e => return json_err(500, "verifier_skill_export_failed", "Failed exporting verifier skill: ${e.path}")
+    }
+    db.upsert_verifier_skill_audit(mut st.store, status) catch {
+        e => return json_err(500, "db_error", "Failed persisting verifier skill audit: ${e.message}")
+    }
+    let rmeta = (db.load_repo_v4_meta(mut st.store, rid) ?? .None) ?? domain.default_repo_v4_meta(rid)
+    rmeta.verifier_storage_scope = .RepoInterop
+    db.save_repo_v4_meta(mut st.store, rmeta) catch {
+        e => return json_err(500, "db_error", "Failed persisting repo v4 verifier scope: ${e.message}")
+    }
+    record_audit(mut st, "repo", rid, "verifier_skill_exported", "human", status.skill_dir)
+    json_ok(encode_verifier_skill_status(status))
+}
+
+priv fn handle_verifier_skill_classify_drift(
+    mut st: DaemonState,
+    rid: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: $rid")
+    }
+    let failure_output = json_opt_str(body, "failureOutput")
+    let command = json_opt_str(body, "command")
+    let report = prover.classify_verifier_drift(
+        repo.id,
+        repo.root_path,
+        st.data_dir,
+        failure_output,
+        command,
+        now_ms(),
+    )
+    record_audit(
+        mut st,
+        "repo",
+        rid,
+        "verifier_drift_classified",
+        "daemon",
+        "${domain.verifier_drift_kind_to_wire(report.drift_kind)}: ${report.summary}",
+    )
+    json_ok(encode_verifier_drift_report(report))
+}

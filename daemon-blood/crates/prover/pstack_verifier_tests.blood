@@ -1,0 +1,304 @@
+namespace prover
+
+test "pstack_verifier fast tier runs merge rerun of lint and tests" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-pstack-fast-")?
+        let sb = tmp.path()
+        let res = try {
+            std.sys.write_text(std.path.join(sb, "app.sh"), "echo ok\nexit 0\n")?
+
+            let out = run_pstack_verification(PstackVerifyInput {
+                sandbox_dir: sb.clone(),
+                repo_id: "r1",
+                repo_root: sb.clone(),
+                data_dir: sb.clone(),
+                rigor_tier: .Fast,
+                test_command: .Some("sh app.sh"),
+                lint_command: .Some("echo lint-ok"),
+                changed_files: ["app.sh"],
+                diff_text: "+echo ok\n",
+                card_title: "Add app script",
+                card_description: "Simple script",
+                reviewer_engine_a: "claude",
+                reviewer_model_a: .Some("claude-sonnet-4"),
+                reviewer_engine_b: "codex",
+                reviewer_model_b: .Some("gpt-5.4"),
+                candidate_findings: [],
+                benchmark_notes: .None,
+                mutation_target_file: .None,
+                repair_rounds_used: 0u64,
+                timeout_ms: 15_000u64,
+                now_ms: 1798710000000i64,
+            })
+            assert out.passed
+            assert !out.should_evict
+            assert out.report.rigor_tier == .Fast
+            assert out.report.tests_passed
+            assert out.report.lint_passed
+            assert out.report.reviewer_count == 0u64
+            true
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert res.is_ok()
+    }
+}
+
+test "pstack_verifier standard tier drops unproven adversarial findings and enforces 7-question benchmark checklist" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-pstack-std-")?
+        let repo_root = std.path.join(tmp.path(), "repo")
+        let data_dir = std.path.join(tmp.path(), "data")
+        let res = try {
+            std.sys.Fs.make_dir_all(repo_root)?
+            std.sys.Fs.make_dir_all(data_dir)?
+            std.sys.write_text(std.path.join(repo_root, "check.sh"), "echo pass\nexit 0\n")?
+
+            let (_boot, _scope) = bootstrap_verifier_skill_scoped(
+                "r_std",
+                repo_root,
+                data_dir,
+                .Some("BenchApp"),
+                .None,
+                .Some("sh check.sh"),
+                .None,
+                1798710001000i64,
+            )?
+
+            let unproven = domain.AdversarialFindingV4 {
+                id: "f_unproven_1",
+                reviewer_index: 1u64,
+                reviewer_engine: "claude",
+                reviewer_model: .None,
+                title: "Stylistic nitpick without command",
+                command: "",
+                output_snippet: "",
+                severity: "high",
+                confirmed: false,
+                dropped_reason: .None,
+            }
+            let unproven2 = domain.AdversarialFindingV4 {
+                id: "f_unproven_2",
+                reviewer_index: 1u64,
+                reviewer_engine: "claude",
+                reviewer_model: .None,
+                title: "Missing output snippet",
+                command: "echo hi",
+                output_snippet: "   ",
+                severity: "critical",
+                confirmed: false,
+                dropped_reason: .None,
+            }
+            let proven_med = domain.AdversarialFindingV4 {
+                id: "f_proven_med",
+                reviewer_index: 1u64,
+                reviewer_engine: "claude",
+                reviewer_model: .Some("claude-sonnet-4"),
+                title: "Verified non-blocking notice",
+                command: "sh check.sh",
+                output_snippet: "pass",
+                severity: "medium",
+                confirmed: false,
+                dropped_reason: .None,
+            }
+
+            // Unverified performance claim ("5x faster latency 12ms") -> MUST FAIL 7-question gate!
+            let fail_bench = run_pstack_verification(PstackVerifyInput {
+                sandbox_dir: repo_root.clone(),
+                repo_id: "r_std",
+                repo_root: repo_root.clone(),
+                data_dir: data_dir.clone(),
+                rigor_tier: .Standard,
+                test_command: .Some("sh check.sh"),
+                lint_command: .Some("echo lint-ok"),
+                changed_files: ["src/core/engine.ts"],
+                diff_text: "+// 5x faster latency 12ms\n",
+                card_title: "Optimize engine 5x faster (12ms latency)",
+                card_description: "Made it 5x faster!",
+                reviewer_engine_a: "claude",
+                reviewer_model_a: .Some("claude-sonnet-4"),
+                reviewer_engine_b: "codex",
+                reviewer_model_b: .Some("gpt-5.4"),
+                candidate_findings: [unproven, unproven2, proven_med],
+                benchmark_notes: .None,
+                mutation_target_file: .None,
+                repair_rounds_used: 0u64,
+                timeout_ms: 15_000u64,
+                now_ms: 1798710002000i64,
+            })
+            assert !fail_bench.passed
+            assert fail_bench.report.dropped_unproven_count == 2u64
+            assert fail_bench.report.findings.len() == 1u64
+            assert fail_bench.report.findings[0].confirmed
+            assert fail_bench.report.reviewer_count == 1u64
+            assert fail_bench.report.evidence_level == .L5
+            assert fail_bench.report.benchmark_checklist.applicable
+            assert !fail_bench.report.benchmark_checklist.passed
+            assert fail_bench.report.benchmark_checklist.questions.len() == 7u64
+            assert !fail_bench.report.benchmark_checklist.unverified_claims.is_empty()
+
+            // Now provide complete answers to all 7 benchmark questions -> MUST PASS!
+            let full_bench_notes = "Profiler flamegraph identified CPU-bound bottleneck. Measured against tuned --release baseline on same hardware and same dataset after warmup (steady-state). End-to-end wall-clock p50/p95/p99 latency over 30 trials improved 5x (12ms). All tests pass with no regression in peak RSS."
+            let pass_bench = run_pstack_verification(PstackVerifyInput {
+                sandbox_dir: repo_root.clone(),
+                repo_id: "r_std",
+                repo_root: repo_root.clone(),
+                data_dir: data_dir.clone(),
+                rigor_tier: .Standard,
+                test_command: .Some("sh check.sh"),
+                lint_command: .Some("echo lint-ok"),
+                changed_files: ["src/core/engine.ts"],
+                diff_text: "+// optimized\n",
+                card_title: "Optimize engine 5x faster (12ms latency)",
+                card_description: "Verified perf win",
+                reviewer_engine_a: "claude",
+                reviewer_model_a: .Some("claude-sonnet-4"),
+                reviewer_engine_b: "codex",
+                reviewer_model_b: .Some("gpt-5.4"),
+                candidate_findings: [],
+                benchmark_notes: .Some(full_bench_notes),
+                mutation_target_file: .None,
+                repair_rounds_used: 0u64,
+                timeout_ms: 15_000u64,
+                now_ms: 1798710003000i64,
+            })
+            assert pass_bench.passed
+            assert pass_bench.report.benchmark_checklist.applicable
+            assert pass_bench.report.benchmark_checklist.passed
+            assert pass_bench.report.benchmark_checklist.unverified_claims.is_empty()
+            assert pass_bench.report.verify_app_passed == .Some(true)
+            true
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert res.is_ok()
+    }
+}
+
+test "pstack_verifier rigorous tier runs 2 parallel reviewers, able-to-fail mutation proof with mermaid, and feature map regression" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-pstack-rig-")?
+        let repo_root = std.path.join(tmp.path(), "repo")
+        let data_dir = std.path.join(tmp.path(), "data")
+        let res: Option<bool> = try {
+            std.sys.Fs.make_dir_all(repo_root)?
+            std.sys.Fs.make_dir_all(data_dir)?
+
+            // Real script under test
+            let script_path = std.path.join(repo_root, "worker.sh")
+            let original_script = "#!/bin/sh\necho healthy\nexit 0\n"
+            std.sys.write_text(script_path, original_script)?
+
+            // Bootstrap private verifier skill with a real Feature Map regression check
+            let (boot, _scope) = bootstrap_verifier_skill_scoped(
+                "r_rig",
+                repo_root,
+                data_dir,
+                .Some("RigApp"),
+                .None,
+                .Some("sh worker.sh"),
+                .None,
+                1798710004000i64,
+            )?
+            std.sys.write_text(
+                std.path.join(boot.skill_dir, "features/checkout.md"),
+                "# Checkout Flow\n```sh\nsh worker.sh | grep -q healthy\n```\n",
+            )?
+
+            let out = run_pstack_verification(PstackVerifyInput {
+                sandbox_dir: repo_root.clone(),
+                repo_id: "r_rig",
+                repo_root: repo_root.clone(),
+                data_dir: data_dir.clone(),
+                rigor_tier: .Rigorous,
+                test_command: .Some("sh worker.sh"),
+                lint_command: .Some("echo lint-ok"),
+                changed_files: ["worker.sh"],
+                diff_text: "+echo healthy\n",
+                card_title: "Harden checkout worker",
+                card_description: "Full rigorous check",
+                reviewer_engine_a: "claude",
+                reviewer_model_a: .Some("claude-sonnet-4"),
+                reviewer_engine_b: "codex",
+                reviewer_model_b: .Some("gpt-5.4"),
+                candidate_findings: [],
+                benchmark_notes: .None,
+                mutation_target_file: .Some("worker.sh"),
+                repair_rounds_used: 0u64,
+                timeout_ms: 15_000u64,
+                now_ms: 1798710005000i64,
+            })
+            assert out.passed
+            assert out.report.reviewer_count == 2u64
+            assert out.report.verify_app_passed == .Some(true)
+            assert out.report.able_to_fail_proofs.len() == 1u64
+            let proof = out.report.able_to_fail_proofs[0]
+            assert proof.caught_failure
+            assert proof.exit_code != 0i64
+            assert proof.mermaid_diagram.starts_with("flowchart LR")
+            assert proof.mermaid_diagram.contains("Caught Failure")
+            assert out.able_to_fail_mermaid == .Some(proof.mermaid_diagram.clone())
+
+            // Verify original file was 100% cleanly restored after mutation probe!
+            let after_script = std.sys.Fs.read_text(script_path)?
+            assert after_script == original_script
+
+            // Encode report JSON and verify camelCase contract fields
+            let encoded = encode_merge_train_verify_report_json(out.report)
+            assert encoded.contains("\"rigorTier\":\"rigorous\"")
+            assert encoded.contains("\"reviewerCount\":2")
+            assert encoded.contains("\"ableToFailProofs\"")
+            assert encoded.contains("\"maxRepairRounds\":2")
+            true
+        }
+        std.r#test.TempDir.close(move tmp)?
+        assert res == .Some(true)
+    }
+}
+
+test "pstack_verifier enforces hard cap of 2 fresh-context repair rounds and triggers eviction" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-pstack-cap-")?
+        let sb = tmp.path()
+        let rounds_seen: Vec<u64> = []
+
+        let outcome = run_pstack_with_repair_budget(
+            PstackVerifyInput {
+                sandbox_dir: sb.clone(),
+                repo_id: "r_cap",
+                repo_root: sb.clone(),
+                data_dir: sb.clone(),
+                rigor_tier: .Fast,
+                test_command: .Some("echo 'broken invariant' && exit 1"),
+                lint_command: .None,
+                changed_files: ["bad.sh"],
+                diff_text: "+exit 1\n",
+                card_title: "Broken card",
+                card_description: "Always fails",
+                reviewer_engine_a: "claude",
+                reviewer_model_a: .None,
+                reviewer_engine_b: "codex",
+                reviewer_model_b: .None,
+                candidate_findings: [],
+                benchmark_notes: .None,
+                mutation_target_file: .None,
+                repair_rounds_used: 0u64,
+                timeout_ms: 10_000u64,
+                now_ms: 1798710006000i64,
+            },
+            { round_idx, _cmd, _out =>
+                rounds_seen.push(round_idx)
+                true
+            },
+        )
+        assert !outcome.passed
+        assert outcome.should_evict
+        assert rounds_seen.len() == 2u64
+        assert rounds_seen[0] == 1u64
+        assert rounds_seen[1] == 2u64
+        assert outcome.report.repair_rounds_used == 2u64
+        assert outcome.report.max_repair_rounds == 2u64
+        assert outcome.report.failing_command is .Some(_)
+        assert outcome.report.failing_output is .Some(_)
+
+        std.r#test.TempDir.close(move tmp)?
+    }
+}
