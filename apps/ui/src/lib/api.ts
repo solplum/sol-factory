@@ -5,6 +5,7 @@ import type {
   AppendNightShiftTsvRequest,
   ApproveAllPlan,
   ApproveAllResponse,
+  CapabilityTier,
   Card,
   CardDetailResponse,
   CardExplainResponse,
@@ -13,6 +14,7 @@ import type {
   CardMessageSendResponse,
   CardReworkFromThreadRequest,
   CardReworkFromThreadResponse,
+  ClaudeChannelInfo,
   CompiledFactorySpec,
   ConfirmedDefect,
   CreateCardRequest,
@@ -22,6 +24,7 @@ import type {
   DaemonConnection,
   DashboardResponse,
   DecisionForkCard,
+  EngineStatus,
   EvaluateRuleRequest,
   EvidenceLevel,
   ExternalChangeOp,
@@ -35,20 +38,34 @@ import type {
   LeadChatSendResponse,
   LeadMessage,
   LogsResponse,
+  MemoryEntryV4,
   MemoryRule,
+  MemoryScope,
+  MemoryWeaveBriefingSummary,
+  MergeTrainBatch,
   MorningBriefingResponse,
   NightShiftPredicate,
   NightShiftTsvRow,
   ProjectInspectResponse,
   ProseFatAuditResponse,
   ProtectedBoundaryConfig,
+  ProxyConfig,
+  ProxyMode,
   RedlineConfig,
   Repo,
+  ResolveRouteRequest,
+  ResolveRouteResponse,
+  RigorTier,
   RoleRoutingConfig,
   RuntimeSecretsResponse,
+  SpecialtyPreference,
   StagingEvidence,
   StagingMode,
+  TierPoolConfig,
+  VerifierDriftReport,
   VerifierSkillStatus,
+  VerifierStorageScope,
+  WeaveRunReport,
   SharpenRequest,
   SharpenResult,
   SupportedLocale,
@@ -818,6 +835,254 @@ export class SolFactoryApi {
         body: JSON.stringify(body),
       },
     );
+  }
+
+  // V4 Pillar A: Merge Train & Zero-Pollution Verifier Skills
+  startMergeTrain(
+    factoryId: string,
+    body: { cardIds?: string[]; nightShift?: boolean; rigorOverride?: RigorTier } = {},
+  ): Promise<MergeTrainBatch> {
+    return this.request<MergeTrainBatch>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/merge-train/start`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  listMergeTrainBatches(factoryId: string): Promise<MergeTrainBatch[]> {
+    return this.request<MergeTrainBatch[]>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/merge-train`,
+    );
+  }
+
+  getMergeTrainBatch(batchId: string): Promise<MergeTrainBatch> {
+    return this.request<MergeTrainBatch>(
+      `/v1/merge-train/${encodeURIComponent(batchId)}`,
+    );
+  }
+
+  landMergeTrainBatch(
+    batchId: string,
+    body: { nightShift?: boolean; explicitRedlineConfirm?: boolean } = {},
+  ): Promise<MergeTrainBatch> {
+    return this.request<MergeTrainBatch>(
+      `/v1/merge-train/${encodeURIComponent(batchId)}/land`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  rollbackMergeTrainBatch(batchId: string): Promise<MergeTrainBatch> {
+    return this.request<MergeTrainBatch>(
+      `/v1/merge-train/${encodeURIComponent(batchId)}/rollback`,
+      {
+        method: 'POST',
+      },
+    );
+  }
+
+  resolveMergeTrainConflict(
+    batchId: string,
+    itemId: string,
+    body: { optionId: 'option_a' | 'option_b'; resolutionNote?: string },
+  ): Promise<MergeTrainBatch> {
+    return this.request<MergeTrainBatch>(
+      `/v1/merge-train/${encodeURIComponent(batchId)}/items/${encodeURIComponent(itemId)}/resolve-conflict`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  exportVerifierSkill(repoId: string): Promise<VerifierSkillStatus> {
+    return this.request<VerifierSkillStatus>(
+      `/v1/repos/${encodeURIComponent(repoId)}/verifier-skill/export`,
+      {
+        method: 'POST',
+      },
+    );
+  }
+
+  classifyVerifierDrift(
+    repoId: string,
+    body: { failureOutput?: string; command?: string } = {},
+  ): Promise<VerifierDriftReport> {
+    return this.request<VerifierDriftReport>(
+      `/v1/repos/${encodeURIComponent(repoId)}/verifier-skill/classify-drift`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  // V4 Pillar B: Cross-Project Memory Weaving Engine
+  listMemoryEntries(params?: {
+    scope?: MemoryScope;
+    stackTag?: string;
+    repoId?: string;
+  }): Promise<MemoryEntryV4[]> {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set('scope', params.scope);
+    if (params?.stackTag) qs.set('stackTag', params.stackTag);
+    if (params?.repoId) qs.set('repoId', params.repoId);
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<MemoryEntryV4[]>(`/v1/memory/entries${q}`);
+  }
+
+  createMemoryEntry(body: {
+    scope: MemoryScope;
+    stackTag?: string;
+    repoId?: string;
+    canonicalEn: string;
+    displayZh: string;
+  }): Promise<MemoryEntryV4> {
+    return this.request<MemoryEntryV4>('/v1/memory/entries', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  listWeaveRuns(): Promise<WeaveRunReport[]> {
+    return this.request<WeaveRunReport[]>('/v1/memory/weave-runs');
+  }
+
+  runMemoryWeave(
+    body: { trigger?: 'manual' | 'weekly_auto'; repoIds?: string[] } = {},
+  ): Promise<WeaveRunReport> {
+    return this.request<WeaveRunReport>('/v1/memory/weave', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  undoWeaveRun(runId: string): Promise<WeaveRunReport> {
+    return this.request<WeaveRunReport>(
+      `/v1/memory/weave-runs/${encodeURIComponent(runId)}/undo`,
+      {
+        method: 'POST',
+      },
+    );
+  }
+
+  decideWeaveItem(
+    runId: string,
+    itemId: string,
+    body: { approve: boolean; replaceEntryId?: string },
+  ): Promise<WeaveRunReport> {
+    return this.request<WeaveRunReport>(
+      `/v1/memory/weave-runs/${encodeURIComponent(runId)}/items/${encodeURIComponent(itemId)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  getMemoryBriefingSummary(): Promise<MemoryWeaveBriefingSummary | null> {
+    return this.request<MemoryWeaveBriefingSummary | null>('/v1/memory/briefing-summary');
+  }
+
+  getRepoStackFingerprint(repoId: string): Promise<{
+    repoId: string;
+    stackFingerprint: string[];
+    verifierStorageScope: VerifierStorageScope;
+  }> {
+    return this.request<{
+      repoId: string;
+      stackFingerprint: string[];
+      verifierStorageScope: VerifierStorageScope;
+    }>(`/v1/repos/${encodeURIComponent(repoId)}/stack-fingerprint`);
+  }
+
+  // V4 Pillar C: Dynamic Engine Discovery, Tier Pools, Specialty Routing, cc-switch, Auth & Proxy
+  getEnginesDiscovery(): Promise<{
+    engines: EngineStatus[];
+    tierPools: TierPoolConfig;
+    proxy: ProxyConfig;
+    modelsCacheUpdatedAt: number | null;
+    modelsRefreshing: boolean;
+  }> {
+    return this.request<{
+      engines: EngineStatus[];
+      tierPools: TierPoolConfig;
+      proxy: ProxyConfig;
+      modelsCacheUpdatedAt: number | null;
+      modelsRefreshing: boolean;
+    }>('/v1/engines/discovery');
+  }
+
+  refreshEngineModels(): Promise<{
+    started: boolean;
+    modelsCacheUpdatedAt: number | null;
+    modelsRefreshing: boolean;
+  }> {
+    return this.request<{
+      started: boolean;
+      modelsCacheUpdatedAt: number | null;
+      modelsRefreshing: boolean;
+    }>('/v1/engines/refresh-models', {
+      method: 'POST',
+    });
+  }
+
+  probeEngineAuth(): Promise<{ engines: EngineStatus[] }> {
+    return this.request<{ engines: EngineStatus[] }>('/v1/engines/probe-auth', {
+      method: 'POST',
+    });
+  }
+
+  getTierPools(): Promise<TierPoolConfig> {
+    return this.request<TierPoolConfig>('/v1/settings/tier-pools');
+  }
+
+  getSpecialtyRouting(): Promise<{ preferences: SpecialtyPreference[] }> {
+    return this.request<{ preferences: SpecialtyPreference[] }>('/v1/settings/specialty-routing');
+  }
+
+  putSpecialtyRouting(body: {
+    preferences: SpecialtyPreference[];
+  }): Promise<{ preferences: SpecialtyPreference[] }> {
+    return this.request<{ preferences: SpecialtyPreference[] }>('/v1/settings/specialty-routing', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  }
+
+  putClaudeChannelTier(body: { overrideTier: CapabilityTier | null }): Promise<ClaudeChannelInfo> {
+    return this.request<ClaudeChannelInfo>('/v1/settings/claude-channel-tier', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  }
+
+  getProxyConfig(): Promise<ProxyConfig> {
+    return this.request<ProxyConfig>('/v1/settings/proxy');
+  }
+
+  putProxyConfig(body: {
+    mode: ProxyMode;
+    manualHttpProxy?: string | null;
+    manualHttpsProxy?: string | null;
+    manualAllProxy?: string | null;
+    noProxy?: string;
+  }): Promise<ProxyConfig> {
+    return this.request<ProxyConfig>('/v1/settings/proxy', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  }
+
+  resolveEngineRoute(body: ResolveRouteRequest): Promise<ResolveRouteResponse> {
+    return this.request<ResolveRouteResponse>('/v1/engines/resolve-route', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   }
 
   artifactStreamUrl(streamUrlOrArtifactId: string): string {

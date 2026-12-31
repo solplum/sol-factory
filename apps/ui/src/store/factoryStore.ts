@@ -17,6 +17,7 @@ import {
   getActiveTheme,
   getDaemonConnection,
   getNativeLocale,
+  launchCliLogin,
   listenLocaleUpdated,
   listenThemesUpdated,
   listThemes,
@@ -26,12 +27,14 @@ import {
   setNightShiftPowerGuard,
   setTrayBadge,
 } from '@/lib/tauri';
+import { localizeVerifierDriftKind } from '@/i18n/semantic';
 import { DEFAULT_OBSIDIAN_THEME, applyThemeToDocument } from '@/lib/theme';
 import type {
   ActiveView,
   ApprovalRequestedPayload,
   ApprovalResolvedPayload,
   BrowserFrameEvent,
+  CapabilityTier,
   Card,
   CardDetailResponse,
   CardTranslationReadyPayload,
@@ -42,6 +45,7 @@ import type {
   CardMessageSendResponse,
   CardReworkFromThreadRequest,
   CardReworkFromThreadResponse,
+  ClaudeChannelInfo,
   ColumnState,
   CreateCardRequest,
   CreateFactoryRequest,
@@ -50,6 +54,7 @@ import type {
   DashboardResponse,
   DecisionForkCard,
   DependenciesUnlockedPayload,
+  EngineStatus,
   EvaluateRuleRequest,
   Factory,
   FactoryDetailResponse,
@@ -62,25 +67,36 @@ import type {
   LeadChatTurnPayload,
   LeadMessage,
   LoadedTheme,
+  MemoryEntryV4,
   MemoryRule,
   MemoryRuleVerdictPayload,
+  MemoryScope,
+  MemoryWeaveBriefingSummary,
+  MergeTrainBatch,
   MorningBriefingResponse,
   NightShiftPredicate,
   NightShiftTsvRow,
   ProofReadyPayload,
   ProseFatAuditResponse,
   ProtectedBoundaryConfig,
+  ProxyConfig,
+  ProxyMode,
   RedlineConfig,
   Repo,
+  RigorTier,
   RoleRoutingConfig,
+  SpecialtyPreference,
   StagingEvidence,
   StagingMode,
   SharpenRequest,
   SharpenResult,
   TerminalChunkPayload,
   ThemeSummary,
+  TierPoolConfig,
   ToastItem,
+  VerifierDriftReport,
   VerifierSkillStatus,
+  WeaveRunReport,
   WsEnvelope,
 } from '@/types';
 
@@ -130,6 +146,28 @@ export function upsertCardMessage(messages: CardMessage[], incoming: CardMessage
   const idx = messages.findIndex((m) => m.id === incoming.id);
   if (idx === -1) return [...messages, incoming];
   const next = messages.slice();
+  next[idx] = incoming;
+  return next;
+}
+
+export function upsertMergeTrainBatch(
+  batches: MergeTrainBatch[],
+  incoming: MergeTrainBatch,
+): MergeTrainBatch[] {
+  const idx = batches.findIndex((b) => b.id === incoming.id);
+  if (idx === -1) return [incoming, ...batches];
+  const next = batches.slice();
+  next[idx] = incoming;
+  return next;
+}
+
+export function upsertWeaveRunReport(
+  runs: WeaveRunReport[],
+  incoming: WeaveRunReport,
+): WeaveRunReport[] {
+  const idx = runs.findIndex((r) => r.id === incoming.id);
+  if (idx === -1) return [incoming, ...runs];
+  const next = runs.slice();
   next[idx] = incoming;
   return next;
 }
@@ -426,8 +464,22 @@ interface FactoryStoreState {
   redlines: RedlineConfig | null;
   routing: RoleRoutingConfig | null;
   verifierSkillByRepo: Record<string, VerifierSkillStatus>;
+  verifierDriftByRepo: Record<string, VerifierDriftReport>;
   proseFatAudit: ProseFatAuditResponse | null;
   dataError: string | null;
+
+  // V4 Three-Pillar State
+  mergeTrainBatchesByFactory: Record<string, MergeTrainBatch[]>;
+  memoryEntries: MemoryEntryV4[];
+  weaveRuns: WeaveRunReport[];
+  memoryBriefingSummary: MemoryWeaveBriefingSummary | null;
+  tierPools: TierPoolConfig | null;
+  specialtyPreferences: SpecialtyPreference[];
+  proxyConfig: ProxyConfig | null;
+  modelsCacheUpdatedAt: number | null;
+  modelsRefreshing: boolean;
+  weavingMemory: boolean;
+  probingAuth: boolean;
 
   leadChatTurnsByFactory: Record<string, LeadChatTurn[]>;
   protectedBoundariesByFactory: Record<string, string[]>;
@@ -542,6 +594,58 @@ interface FactoryStoreState {
     },
   ) => Promise<{ allowed: boolean; code?: string; message?: string }>;
 
+  // V4 Three-Pillar Actions
+  refreshMergeTrains: (factoryId: string) => Promise<MergeTrainBatch[]>;
+  startMergeTrain: (
+    factoryId: string,
+    body?: { cardIds?: string[]; nightShift?: boolean; rigorOverride?: RigorTier },
+  ) => Promise<MergeTrainBatch | null>;
+  landMergeTrainBatch: (
+    batchId: string,
+    body?: { nightShift?: boolean; explicitRedlineConfirm?: boolean },
+  ) => Promise<MergeTrainBatch | null>;
+  rollbackMergeTrainBatch: (batchId: string) => Promise<MergeTrainBatch | null>;
+  resolveMergeTrainConflict: (
+    batchId: string,
+    itemId: string,
+    optionId: 'option_a' | 'option_b',
+    resolutionNote?: string,
+  ) => Promise<MergeTrainBatch | null>;
+  exportVerifierSkill: (repoId: string) => Promise<VerifierSkillStatus | null>;
+  classifyVerifierDrift: (
+    repoId: string,
+    body?: { failureOutput?: string; command?: string },
+  ) => Promise<VerifierDriftReport | null>;
+  refreshMemoryEntries: (params?: {
+    scope?: MemoryScope;
+    stackTag?: string;
+    repoId?: string;
+  }) => Promise<MemoryEntryV4[]>;
+  refreshWeaveRuns: () => Promise<WeaveRunReport[]>;
+  runMemoryWeave: (body?: {
+    trigger?: 'manual' | 'weekly_auto';
+    repoIds?: string[];
+  }) => Promise<WeaveRunReport | null>;
+  undoWeaveRun: (runId: string) => Promise<WeaveRunReport | null>;
+  decideWeaveItem: (
+    runId: string,
+    itemId: string,
+    body: { approve: boolean; replaceEntryId?: string },
+  ) => Promise<WeaveRunReport | null>;
+  refreshEnginesDiscovery: () => Promise<void>;
+  refreshEngineModels: () => Promise<void>;
+  probeEngineAuth: () => Promise<void>;
+  saveSpecialtyRouting: (preferences: SpecialtyPreference[]) => Promise<void>;
+  saveClaudeChannelTier: (overrideTier: CapabilityTier | null) => Promise<ClaudeChannelInfo | null>;
+  saveProxyConfig: (body: {
+    mode: ProxyMode;
+    manualHttpProxy?: string | null;
+    manualHttpsProxy?: string | null;
+    manualAllProxy?: string | null;
+    noProxy?: string;
+  }) => Promise<ProxyConfig | null>;
+  launchEngineCliLogin: (engine: 'agy' | 'codex' | 'claude') => Promise<void>;
+
   // Toasts
   pushToast: (toast: Omit<ToastItem, 'id' | 'ts'>) => void;
   dismissToast: (id: string) => void;
@@ -637,8 +741,21 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   redlines: null,
   routing: null,
   verifierSkillByRepo: {},
+  verifierDriftByRepo: {},
   proseFatAudit: null,
   dataError: null,
+
+  mergeTrainBatchesByFactory: {},
+  memoryEntries: [],
+  weaveRuns: [],
+  memoryBriefingSummary: null,
+  tierPools: null,
+  specialtyPreferences: [],
+  proxyConfig: null,
+  modelsCacheUpdatedAt: null,
+  modelsRefreshing: false,
+  weavingMemory: false,
+  probingAuth: false,
 
   leadChatTurnsByFactory: {},
   protectedBoundariesByFactory: {},
@@ -739,6 +856,102 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         onStatus: (wsStatus) => set({ wsStatus }),
         onEvent: (envelope) => {
           const state = get();
+          if (envelope.type === 'merge_train.updated') {
+            const batch = envelope.payload as MergeTrainBatch;
+            if (batch?.id && batch?.factoryId) {
+              set((s) => {
+                const prev = s.mergeTrainBatchesByFactory[batch.factoryId] ?? [];
+                const nextBatches = upsertMergeTrainBatch(prev, batch);
+                let nextFactory = s.factoryDetail;
+                if (nextFactory && nextFactory.factory.id === batch.factoryId) {
+                  const itemByCardId = new Map(batch.items.map((it) => [it.cardId, it]));
+                  const nextCards = nextFactory.cards.map((c) => {
+                    const matched = itemByCardId.get(c.id);
+                    if (!matched) return c;
+                    return {
+                      ...c,
+                      mergeBatchId: batch.id,
+                      mergeTrainStatus: matched.status,
+                      columnState: matched.status === 'landed' ? 'merged' : c.columnState,
+                    };
+                  });
+                  nextFactory = { ...nextFactory, cards: nextCards };
+                }
+                return {
+                  mergeTrainBatchesByFactory: {
+                    ...s.mergeTrainBatchesByFactory,
+                    [batch.factoryId]: nextBatches,
+                  },
+                  factoryDetail: nextFactory,
+                };
+              });
+              if (batch.status === 'landed' || batch.status === 'rolled_back') {
+                void state.refreshDashboard();
+                if (state.activeView === 'briefing') void state.refreshBriefing();
+              }
+            }
+            return;
+          }
+          if (envelope.type === 'memory.weave_completed') {
+            const report = envelope.payload as WeaveRunReport;
+            if (report?.id) {
+              set((s) => ({
+                weaveRuns: upsertWeaveRunReport(s.weaveRuns, report),
+                weavingMemory: false,
+                briefing: s.briefing
+                  ? {
+                      ...s.briefing,
+                      memoryWeaveAutoSummary: {
+                        runId: report.id,
+                        autoApplyCount: report.autoApplyCount,
+                        retiredCount: report.items.filter(
+                          (i) => i.bucket === 'auto_apply' && i.actionKind === 'retire_codified',
+                        ).length,
+                        promotedL1Count: report.items.filter(
+                          (i) => i.bucket === 'auto_apply' && i.actionKind === 'promote_l1_stack',
+                        ).length,
+                        dedupedCount: report.items.filter(
+                          (i) => i.bucket === 'auto_apply' && i.actionKind === 'dedupe_merge',
+                        ).length,
+                        canUndo: !report.reverted && Boolean(report.snapshotPath),
+                        reverted: report.reverted,
+                        lineZh: report.briefingLineZh,
+                        lineEn: report.briefingLineEn,
+                        completedAt: report.completedAt,
+                      },
+                    }
+                  : s.briefing,
+              }));
+              void state.refreshMemoryEntries();
+              void state.refreshRules();
+            }
+            return;
+          }
+          if (envelope.type === 'engines.models_updated') {
+            const payload = envelope.payload as {
+              modelsCacheUpdatedAt: number;
+              tierPools: TierPoolConfig;
+              engines: EngineStatus[];
+            };
+            if (payload) {
+              set((s) => ({
+                tierPools: payload.tierPools ?? s.tierPools,
+                modelsCacheUpdatedAt: payload.modelsCacheUpdatedAt ?? s.modelsCacheUpdatedAt,
+                modelsRefreshing: false,
+                health: s.health
+                  ? {
+                      ...s.health,
+                      engines: payload.engines ?? s.health.engines,
+                      tierPools: payload.tierPools ?? s.health.tierPools,
+                      modelsCacheUpdatedAt:
+                        payload.modelsCacheUpdatedAt ?? s.health.modelsCacheUpdatedAt,
+                      modelsRefreshing: false,
+                    }
+                  : s.health,
+              }));
+            }
+            return;
+          }
           if (envelope.type === 'card.message_created') {
             const payload = envelope.payload as CardMessageCreatedPayload;
             if (payload?.cardId && payload?.message) {
@@ -940,6 +1153,10 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         ws,
         health,
         dashboard,
+        tierPools: health.tierPools ?? null,
+        proxyConfig: health.proxy ?? null,
+        modelsCacheUpdatedAt: health.modelsCacheUpdatedAt ?? null,
+        modelsRefreshing: health.modelsRefreshing ?? false,
         connecting: false,
         connectionError: null,
       });
@@ -989,10 +1206,15 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       }
     }
     if (view === 'briefing') void get().refreshBriefing();
-    if (view === 'rules') void get().refreshRules();
+    if (view === 'rules') {
+      void get().refreshRules();
+      void get().refreshMemoryEntries();
+      void get().refreshWeaveRuns();
+    }
     if (view === 'settings') {
       void get().refreshHealth();
       void get().refreshSettings();
+      void get().refreshEnginesDiscovery();
       void get().refreshDashboard();
     }
   },
@@ -1105,6 +1327,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     try {
       const detail = await api.getFactory(factoryId, get().locale);
       set({ factoryDetail: detail, dataError: null });
+      void get().refreshMergeTrains(factoryId);
     } catch (err) {
       const msg = localizeError(get().locale, err);
       set({ dataError: msg });
@@ -2137,5 +2360,463 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) throw new Error(tCurrent('error.notConnected'));
     return api.validateStaging(factoryId, body);
+  },
+
+  // --- V4 Three-Pillar Actions ---
+  refreshMergeTrains: async (factoryId) => {
+    const api = get().api;
+    if (!api) return [];
+    try {
+      const batches = await api.listMergeTrainBatches(factoryId);
+      set((s) => ({
+        mergeTrainBatchesByFactory: {
+          ...s.mergeTrainBatchesByFactory,
+          [factoryId]: batches,
+        },
+      }));
+      return batches;
+    } catch {
+      return [];
+    }
+  },
+
+  startMergeTrain: async (factoryId, body = {}) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const batch = await api.startMergeTrain(factoryId, body);
+      set((s) => ({
+        mergeTrainBatchesByFactory: {
+          ...s.mergeTrainBatchesByFactory,
+          [factoryId]: upsertMergeTrainBatch(
+            s.mergeTrainBatchesByFactory[factoryId] ?? [],
+            batch,
+          ),
+        },
+      }));
+      get().pushToast({
+        tone: batch.evictedCount > 0 ? 'warning' : 'success',
+        title: tCurrent('toast.mergeTrainStarted', {
+          verified: batch.verifiedCount,
+          evicted: batch.evictedCount,
+        }),
+      });
+      await Promise.all([get().refreshFactory(factoryId), get().refreshDashboard()]);
+      return batch;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.mergeTrainFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  landMergeTrainBatch: async (batchId, body = {}) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const batch = await api.landMergeTrainBatch(batchId, body);
+      set((s) => ({
+        mergeTrainBatchesByFactory: {
+          ...s.mergeTrainBatchesByFactory,
+          [batch.factoryId]: upsertMergeTrainBatch(
+            s.mergeTrainBatchesByFactory[batch.factoryId] ?? [],
+            batch,
+          ),
+        },
+      }));
+      get().pushToast({
+        tone: 'success',
+        title: tCurrent('toast.mergeTrainLanded', { count: batch.landedCount }),
+      });
+      await Promise.all([
+        get().refreshFactory(batch.factoryId),
+        get().refreshDashboard(),
+        get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+      ]);
+      return batch;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.mergeTrainLandFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  rollbackMergeTrainBatch: async (batchId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const batch = await api.rollbackMergeTrainBatch(batchId);
+      set((s) => ({
+        mergeTrainBatchesByFactory: {
+          ...s.mergeTrainBatchesByFactory,
+          [batch.factoryId]: upsertMergeTrainBatch(
+            s.mergeTrainBatchesByFactory[batch.factoryId] ?? [],
+            batch,
+          ),
+        },
+      }));
+      get().pushToast({
+        tone: 'warning',
+        title: tCurrent('toast.mergeTrainRolledBack'),
+      });
+      await Promise.all([
+        get().refreshDashboard(),
+        get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+        get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+      ]);
+      return batch;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.mergeTrainRollbackFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  resolveMergeTrainConflict: async (batchId, itemId, optionId, resolutionNote) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const batch = await api.resolveMergeTrainConflict(batchId, itemId, {
+        optionId,
+        resolutionNote,
+      });
+      set((s) => ({
+        mergeTrainBatchesByFactory: {
+          ...s.mergeTrainBatchesByFactory,
+          [batch.factoryId]: upsertMergeTrainBatch(
+            s.mergeTrainBatchesByFactory[batch.factoryId] ?? [],
+            batch,
+          ),
+        },
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.decisionResolved') });
+      await get().refreshFactory(batch.factoryId);
+      return batch;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.decisionResolveFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  exportVerifierSkill: async (repoId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const status = await api.exportVerifierSkill(repoId);
+      set((s) => ({
+        verifierSkillByRepo: { ...s.verifierSkillByRepo, [repoId]: status },
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.verifierExported') });
+      await get().refreshDashboard();
+      return status;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.verifierExportFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  classifyVerifierDrift: async (repoId, body = {}) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const report = await api.classifyVerifierDrift(repoId, body);
+      set((s) => ({
+        verifierDriftByRepo: { ...s.verifierDriftByRepo, [repoId]: report },
+      }));
+      get().pushToast({
+        tone: report.driftKind === 'clean' ? 'success' : 'warning',
+        title: tCurrent('toast.verifierDriftChecked', {
+          kind: localizeVerifierDriftKind(get().locale, report.driftKind),
+        }),
+      });
+      return report;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.verifierDriftFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  refreshMemoryEntries: async (params) => {
+    const api = get().api;
+    if (!api) return [];
+    try {
+      const entries = await api.listMemoryEntries(params);
+      set({ memoryEntries: entries });
+      return entries;
+    } catch {
+      return [];
+    }
+  },
+
+  refreshWeaveRuns: async () => {
+    const api = get().api;
+    if (!api) return [];
+    try {
+      const runs = await api.listWeaveRuns();
+      set({ weaveRuns: runs });
+      return runs;
+    } catch {
+      return [];
+    }
+  },
+
+  runMemoryWeave: async (body = { trigger: 'manual' }) => {
+    const api = get().api;
+    if (!api) return null;
+    set({ weavingMemory: true });
+    try {
+      const report = await api.runMemoryWeave(body);
+      set((s) => ({
+        weavingMemory: false,
+        weaveRuns: upsertWeaveRunReport(s.weaveRuns, report),
+      }));
+      get().pushToast({
+        tone: 'success',
+        title: tCurrent('toast.memoryWeaveDone', {
+          auto: report.autoApplyCount,
+          approval: report.requireApprovalCount,
+        }),
+      });
+      await Promise.all([get().refreshMemoryEntries(), get().refreshRules()]);
+      return report;
+    } catch (err) {
+      set({ weavingMemory: false });
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.memoryWeaveFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  undoWeaveRun: async (runId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const report = await api.undoWeaveRun(runId);
+      set((s) => ({
+        weaveRuns: upsertWeaveRunReport(s.weaveRuns, report),
+        briefing:
+          s.briefing?.memoryWeaveAutoSummary?.runId === runId
+            ? {
+                ...s.briefing,
+                memoryWeaveAutoSummary: {
+                  ...s.briefing.memoryWeaveAutoSummary,
+                  reverted: true,
+                  canUndo: false,
+                },
+              }
+            : s.briefing,
+      }));
+      get().pushToast({ tone: 'warning', title: tCurrent('toast.memoryWeaveUndone') });
+      await Promise.all([get().refreshMemoryEntries(), get().refreshRules()]);
+      return report;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.memoryWeaveUndoFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  decideWeaveItem: async (runId, itemId, body) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const report = await api.decideWeaveItem(runId, itemId, body);
+      set((s) => ({
+        weaveRuns: upsertWeaveRunReport(s.weaveRuns, report),
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.weaveItemDecided') });
+      await Promise.all([get().refreshMemoryEntries(), get().refreshRules()]);
+      return report;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.weaveItemFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  refreshEnginesDiscovery: async () => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const [discovery, specialty] = await Promise.all([
+        api.getEnginesDiscovery(),
+        api.getSpecialtyRouting().catch(() => ({ preferences: get().specialtyPreferences })),
+      ]);
+      set((s) => ({
+        tierPools: discovery.tierPools,
+        proxyConfig: discovery.proxy,
+        modelsCacheUpdatedAt: discovery.modelsCacheUpdatedAt,
+        modelsRefreshing: discovery.modelsRefreshing,
+        specialtyPreferences: specialty.preferences,
+        health: s.health
+          ? {
+              ...s.health,
+              engines: discovery.engines,
+              tierPools: discovery.tierPools,
+              proxy: discovery.proxy,
+              modelsCacheUpdatedAt: discovery.modelsCacheUpdatedAt,
+              modelsRefreshing: discovery.modelsRefreshing,
+            }
+          : s.health,
+      }));
+    } catch {
+      return;
+    }
+  },
+
+  refreshEngineModels: async () => {
+    const api = get().api;
+    if (!api) return;
+    set({ modelsRefreshing: true });
+    try {
+      const res = await api.refreshEngineModels();
+      set({
+        modelsRefreshing: res.modelsRefreshing,
+        modelsCacheUpdatedAt: res.modelsCacheUpdatedAt,
+      });
+      get().pushToast({ tone: 'info', title: tCurrent('toast.modelsRefreshStarted') });
+      if (!res.modelsRefreshing) {
+        await get().refreshEnginesDiscovery();
+      }
+    } catch (err) {
+      set({ modelsRefreshing: false });
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.modelsRefreshFailed'),
+        detail: localizeError(get().locale, err),
+      });
+    }
+  },
+
+  probeEngineAuth: async () => {
+    const api = get().api;
+    if (!api) return;
+    set({ probingAuth: true });
+    try {
+      const res = await api.probeEngineAuth();
+      set((s) => ({
+        probingAuth: false,
+        health: s.health ? { ...s.health, engines: res.engines } : s.health,
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.authProbeDone') });
+    } catch (err) {
+      set({ probingAuth: false });
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.authProbeFailed'),
+        detail: localizeError(get().locale, err),
+      });
+    }
+  },
+
+  saveSpecialtyRouting: async (preferences) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const res = await api.putSpecialtyRouting({ preferences });
+      set({ specialtyPreferences: res.preferences });
+      get().pushToast({ tone: 'success', title: tCurrent('toast.specialtySaved') });
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.specialtySaveFailed'),
+        detail: localizeError(get().locale, err),
+      });
+    }
+  },
+
+  saveClaudeChannelTier: async (overrideTier) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const info = await api.putClaudeChannelTier({ overrideTier });
+      set((s) => ({
+        health: s.health
+          ? {
+              ...s.health,
+              engines: s.health.engines.map((e) =>
+                e.id === 'claude' ? { ...e, channelInfo: info } : e,
+              ),
+            }
+          : s.health,
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.claudeTierSaved') });
+      await get().refreshEnginesDiscovery();
+      return info;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.claudeTierFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  saveProxyConfig: async (body) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const saved = await api.putProxyConfig(body);
+      set((s) => ({
+        proxyConfig: saved,
+        health: s.health ? { ...s.health, proxy: saved } : s.health,
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.proxySaved') });
+      return saved;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.proxySaveFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  launchEngineCliLogin: async (engine) => {
+    try {
+      await launchCliLogin(engine);
+      get().pushToast({
+        tone: 'info',
+        title: tCurrent('toast.cliLoginLaunched', { engine }),
+      });
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.cliLoginFailed'),
+        detail: localizeError(get().locale, err),
+      });
+    }
   },
 }));

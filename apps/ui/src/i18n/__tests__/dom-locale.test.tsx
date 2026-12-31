@@ -180,6 +180,17 @@ const ZH_ALLOWED_LATIN = new Set([
   'diff',
   'sub',
   'web',
+  'cc',
+  'switch',
+  'HTTPS',
+  'GPT',
+  'GLM',
+  'Pro',
+  'Flash',
+  'TypeScript',
+  'typescript',
+  'React',
+  'react',
 ]);
 
 const SAMPLE_REPO: Repo = {
@@ -827,6 +838,94 @@ function seedStore(locale: Locale) {
     rigorTier: 'standard' as const,
   };
 
+  const localizedHealth: HealthResponse = {
+    ...SAMPLE_HEALTH,
+    engines: [
+      {
+        ...SAMPLE_HEALTH.engines[0],
+        authProbeStatus: 'authenticated',
+      },
+      {
+        id: 'codex',
+        label: 'OpenAI Codex CLI',
+        binaryPath: '/usr/local/bin/codex',
+        version: '0.45.0',
+        available: true,
+        authMode: 'missing',
+        nightShiftAllowed: false,
+        complianceNote: 'Official unmodified codex',
+        complianceCode: 'codex_protocol',
+        authProbeStatus: 'unauthenticated',
+      },
+      {
+        ...SAMPLE_HEALTH.engines[2],
+        authProbeStatus: 'authenticated',
+        channelInfo: {
+          source: 'cc_switch_third_party',
+          baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+          isOfficialEndpoint: false,
+          effectiveModel: 'glm-4.7-flash',
+          modelAliases: { sonnet: 'glm-4.7-flash' },
+          inferredTier: 't3_fast',
+          userOverrideTier: null,
+          effectiveTier: 't3_fast',
+          settingsPath: '~/.claude/settings.json',
+          nightShiftAllowed: true,
+          note: '',
+        },
+      },
+    ],
+    tierPools: {
+      t1Flagship: [
+        {
+          engine: 'codex',
+          model: 'gpt-5.3-codex',
+          displayName: 'GPT-5.3 Codex',
+          effort: 'xhigh',
+          channelLabel: 'OpenAI CLI',
+          available: true,
+          primary: true,
+        },
+      ],
+      t2Workhorse: [
+        {
+          engine: 'agy_acp',
+          model: 'gemini-3-pro',
+          displayName: 'Gemini 3 Pro',
+          effort: 'high',
+          channelLabel: 'Antigravity',
+          available: true,
+          primary: true,
+        },
+      ],
+      t3Fast: [
+        {
+          engine: 'claude',
+          model: 'glm-4.7-flash',
+          displayName: 'GLM 4.7 Flash',
+          effort: 'medium',
+          channelLabel: 'cc-switch',
+          available: true,
+          primary: true,
+        },
+      ],
+      singleEngineMode: false,
+      activeEngineCount: 3,
+      updatedAt: Date.now(),
+    },
+    proxy: {
+      mode: 'auto_system',
+      httpProxy: 'http://127.0.0.1:7890',
+      httpsProxy: 'http://127.0.0.1:7890',
+      allProxy: null,
+      noProxy: '127.0.0.1,localhost',
+      detectedFromSystem: true,
+      manualHttpProxy: null,
+      manualHttpsProxy: null,
+      manualAllProxy: null,
+    },
+  };
+
   useFactoryStore.setState({
     locale,
     conn,
@@ -860,10 +959,105 @@ function seedStore(locale: Locale) {
         passed: true,
       },
     ],
-    health: SAMPLE_HEALTH,
+    health: localizedHealth,
+    tierPools: localizedHealth.tierPools ?? null,
+    proxyConfig: localizedHealth.proxy ?? null,
+    mergeTrainBatchesByFactory: {
+      'fac-1': [
+        {
+          id: 'batch-1',
+          factoryId: 'fac-1',
+          repoId: 'repo-1',
+          sandboxMode: 'git_worktree',
+          sandboxPath: '/tmp/mt',
+          snapshotPath: '/tmp/snap',
+          targetBranch: 'main',
+          status: 'verified',
+          nightShift: false,
+          items: [],
+          verifiedCount: 1,
+          evictedCount: 0,
+          landedCount: 0,
+          createdAt: Date.now() - 10_000,
+          updatedAt: Date.now() - 5_000,
+          landedAt: null,
+        },
+      ],
+    },
+    memoryEntries: [
+      {
+        id: 'l0-1',
+        scope: 'l0_global',
+        stackTag: null,
+        repoId: null,
+        canonicalEn: 'Never ship silent fallbacks without sign-off.',
+        displayZh: '未经确认绝不静默降级。',
+        sourceRuleIds: ['rule-1'],
+        verifiedRepoIds: ['repo-1', 'repo-2'],
+        status: 'active',
+        storagePath: '~/.sol-factory/memory/l0-global.md',
+        createdAt: Date.now() - 20_000,
+        updatedAt: Date.now() - 20_000,
+      },
+      {
+        id: 'l1-1',
+        scope: 'l1_stack',
+        stackTag: 'typescript',
+        repoId: null,
+        canonicalEn: 'Run typecheck before merge.',
+        displayZh: '合并前先运行类型检查。',
+        sourceRuleIds: ['rule-1'],
+        verifiedRepoIds: ['repo-1', 'repo-2'],
+        status: 'active',
+        storagePath: '~/.sol-factory/memory/stacks/typescript.md',
+        createdAt: Date.now() - 15_000,
+        updatedAt: Date.now() - 15_000,
+      },
+    ],
+    weaveRuns: [
+      {
+        id: 'weave-1',
+        trigger: 'manual',
+        startedAt: Date.now() - 12_000,
+        completedAt: Date.now() - 10_000,
+        scannedRules: 5,
+        scannedGitRepos: 2,
+        filteredRevertedCount: 1,
+        autoApplyCount: 2,
+        requireApprovalCount: 1,
+        noOpCount: 2,
+        l0CountAfter: 1,
+        l0MaxCap: 12,
+        snapshotPath: '/tmp/weave-snap',
+        reverted: false,
+        items: [
+          {
+            id: 'wi-1',
+            bucket: 'require_approval',
+            actionKind: 'promote_l0_global',
+            targetScope: 'l0_global',
+            stackTag: null,
+            repoId: null,
+            canonicalEn: 'Verify redline gates on every merge.',
+            displayZh: '每次合并前校验红线门控。',
+            reason: locale === 'en-US' ? 'Verified across 2 repos' : '已在 2 个仓库验证',
+            sourceRuleIds: ['rule-1'],
+            verifiedRepoIds: ['repo-1', 'repo-2'],
+            conflictWithId: null,
+            replaceCandidates: [],
+            revertedCommitEvidence: null,
+            applied: false,
+            approved: null,
+            chosenReplaceId: null,
+          },
+        ],
+        briefingLineZh: '自动整理 2 条记忆，1 条待确认。',
+        briefingLineEn: 'Auto-wove 2 lessons; 1 awaits approval.',
+      },
+    ],
     dashboard: {
       ...SAMPLE_DASHBOARD,
-      repos: [localizedSampleRepo],
+      repos: [{ ...localizedSampleRepo, verifierStorageScope: 'factory_private', stackFingerprint: ['typescript', 'react'] }],
       factories: [localizedFactory],
     },
     factoryDetail: {
@@ -900,6 +1094,38 @@ function seedStore(locale: Locale) {
     cardLoading: false,
     briefing: {
       ...SAMPLE_BRIEFING,
+      memoryWeaveAutoSummary: {
+        runId: 'weave-1',
+        autoApplyCount: 2,
+        retiredCount: 1,
+        promotedL1Count: 1,
+        dedupedCount: 0,
+        canUndo: true,
+        reverted: false,
+        lineZh: '昨晚自动整理 2 条记忆。',
+        lineEn: 'Auto-wove 2 lessons overnight.',
+        completedAt: Date.now() - 10_000,
+      },
+      mergeTrainLandedBatches: [
+        {
+          id: 'batch-night-1',
+          factoryId: 'fac-1',
+          repoId: 'repo-1',
+          sandboxMode: 'git_worktree',
+          sandboxPath: '/tmp/mt',
+          snapshotPath: '/tmp/snap',
+          targetBranch: 'main',
+          status: 'landed',
+          nightShift: true,
+          items: [],
+          verifiedCount: 2,
+          evictedCount: 0,
+          landedCount: 2,
+          createdAt: Date.now() - 20_000,
+          updatedAt: Date.now() - 10_000,
+          landedAt: Date.now() - 10_000,
+        },
+      ],
       pendingRedlines: [localizedCardWithV3],
       pendingRules: [localizedRule],
       nightShiftPredicates:
@@ -993,7 +1219,7 @@ function collectUnexpectedEnglishTokens(text: string): string[] {
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/~?\/[\w./-]+/g, ' ')
     .replace(/\b[0-9a-f]{7,40}\b/gi, ' ')
-    .replace(/\b(gemini|claude|codex|zcode)[\w.-]*\b/gi, ' ')
+    .replace(/\b(gemini|claude|codex|zcode|gpt|glm)[\w.-]*\b/gi, ' ')
     .replace(/\b(sol\/[\w-]+)\b/gi, ' ');
 
   const words = sanitized.match(/\b[A-Za-z]{2,}\b/g) ?? [];
@@ -1058,9 +1284,15 @@ describe('runtime DOM locale closure guard', () => {
     await act(async () => {
       fireEvent.click(getByTestId('settings-tab-engines'));
     });
+    await act(async () => {
+      fireEvent.click(getByTestId('specialty-prefs-toggle'));
+      fireEvent.click(getByTestId('proxy-mode-manual'));
+      fireEvent.click(getByTestId('memory-scope-pill-l1_stack'));
+    });
     const tabEnginesText = extractLeafText(container);
 
     await act(async () => {
+      fireEvent.click(getByTestId('memory-scope-pill-l0_global'));
       fireEvent.click(getByTestId('settings-tab-redlines'));
     });
     const tabRedlinesText = extractLeafText(container);
@@ -1112,9 +1344,15 @@ describe('runtime DOM locale closure guard', () => {
     await act(async () => {
       fireEvent.click(getByTestId('settings-tab-engines'));
     });
+    await act(async () => {
+      fireEvent.click(getByTestId('specialty-prefs-toggle'));
+      fireEvent.click(getByTestId('proxy-mode-manual'));
+      fireEvent.click(getByTestId('memory-scope-pill-l1_stack'));
+    });
     const tabEnginesText = extractLeafText(container);
 
     await act(async () => {
+      fireEvent.click(getByTestId('memory-scope-pill-l0_global'));
       fireEvent.click(getByTestId('settings-tab-redlines'));
     });
     const tabRedlinesText = extractLeafText(container);
