@@ -19,8 +19,11 @@ priv fn splice_json_fields(base_json: str, extra_fields: str) -> str {
 
 pub fn encode_repo_v2(mut st: DaemonState, r: domain.Repo) -> str needs { std.sys.Fs } {
     let boundary = db.load_repo_protected_boundary(mut st.store, r.id) ?? domain.default_protected_boundary()
+    let v4_meta = (db.load_repo_v4_meta(mut st.store, r.id) ?? .None) ?? domain.default_repo_v4_meta(r.id)
     let extra = ""
     push_repo_v2_fields(mut extra, boundary)
+    extra.push(",\"stackFingerprint\":${j_str_array(v4_meta.stack_fingerprint.view_of())}")
+    extra.push(",\"verifierStorageScope\":${j_str(domain.verifier_storage_scope_to_wire(v4_meta.verifier_storage_scope))}")
     splice_json_fields(encode_repo(r), extra)
 }
 

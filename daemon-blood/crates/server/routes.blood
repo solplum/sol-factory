@@ -704,27 +704,30 @@ pub fn dispatch_http(
     if try_dispatch_v3(mut st, method, segs.view_of(), query, body) is .Some(v3_resp) {
         return v3_resp
     }
+    if dispatch_v4_pillar_a(mut st, method, segs.view_of(), query, body) is .Some(v4a_resp) {
+        return v4a_resp
+    }
+    if dispatch_v4_pillar_b(mut st, method, segs.view_of(), query, body) is .Some(v4b_resp) {
+        return v4b_resp
+    }
+    if dispatch_v4_pillar_c(mut st, method, segs.view_of(), query, body) is .Some(v4c_resp) {
+        return v4c_resp
+    }
     let s1 = segs[1]
 
     if dispatch_v2_http(mut st, method, segs.view_of(), body) is .Some(v2_resp) {
         return v2_resp
     }
 
-    // GET /v1/health
+    // GET /v1/health (strictly non-blocking: reads cached `agy models` + enriches with tierPools/proxy)
     if method == "GET" && segs.len() == 2 && s1 == "health" {
-        let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
-        st.cached_engines = engines
-        let ej = "["
-        let ef = true
-        for e in st.cached_engines {
-            if !ef { ej.push(",") }
-            ej.push(encode_engine_status(e))
-            ef = false
-        }
-        ej.push("]")
+        let snap = build_v4_health_discovery_snapshot(mut st)
+        let ej = encode_enriched_engines(snap.engines.view_of())
+        let tpj = encode_tier_pool_config(snap.tier_pools)
+        let pxj = encode_proxy_config(snap.proxy)
         let uptime = now_ms() - st.started_at_ms
         if uptime < 0 { uptime = 0 }
-        return json_ok("{\"ok\":true,\"version\":\"0.1.0\",\"bloodVersion\":\"0.0.28\",\"protocolVersion\":\"1.0\",\"dataDir\":${j_str(st.data_dir)},\"pid\":${st.pid},\"uptimeMs\":$uptime,\"engines\":$ej}")
+        return json_ok("{\"ok\":true,\"version\":\"0.1.0\",\"bloodVersion\":\"0.0.28\",\"protocolVersion\":\"1.0\",\"dataDir\":${j_str(st.data_dir)},\"pid\":${st.pid},\"uptimeMs\":$uptime,\"engines\":$ej,\"tierPools\":$tpj,\"proxy\":$pxj,\"modelsCacheUpdatedAt\":${j_opt_i64(snap.models_cache_updated_at)},\"modelsRefreshing\":${j_bool(snap.models_refreshing)}}")
     }
 
     // GET /v1/dashboard
@@ -1809,7 +1812,12 @@ pub fn dispatch_http(
         }
         pending_rules.push("]")
         let v2_briefing = morning_briefing_v2_extra_fields(mut st)
-        return json_ok("{\"autoMerged\":$auto_merged,\"pendingRedlines\":$pending_redlines,\"pendingRules\":$pending_rules,\"rejectedNoiseCount\":$rejected_noise$v2_briefing,\"generatedAt\":${now_ms()}}")
+        let weave_json = match build_briefing_weave_summary(mut st) {
+            .Some(s) => s
+            .None => "null"
+        }
+        let landed_batches_json = list_landed_merge_train_batches_json(mut st)
+        return json_ok("{\"autoMerged\":$auto_merged,\"pendingRedlines\":$pending_redlines,\"pendingRules\":$pending_rules,\"rejectedNoiseCount\":$rejected_noise$v2_briefing,\"memoryWeaveAutoSummary\":$weave_json,\"mergeTrainLandedBatches\":$landed_batches_json,\"generatedAt\":${now_ms()}}")
     }
 
     // --- Rule Steward ---

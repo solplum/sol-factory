@@ -211,6 +211,23 @@ priv fn encode_card_with_v3_context(
     extra.push(",\"chatRigorTier\":${j_str(domain.chat_rigor_tier_to_wire(rigor))}")
     extra.push(",\"blockedBy\":${encode_dependency_locks(blocked_by)}")
     extra.push(",\"currentStage\":$stage_json")
+    let v4 = (db.load_card_v4_meta(mut st.store, c.id) ?? .None) ?? domain.default_card_v4_meta(c.id)
+    let mt_wire: Option<str> = match v4.merge_train_status {
+        .Some(ms) => Option.Some(domain.merge_train_item_status_to_wire(ms))
+        .None => Option.None
+    }
+    let sp_wire: Option<str> = match v4.task_specialty {
+        .Some(sp) => Option.Some(domain.task_specialty_to_wire(sp))
+        .None => Option.None
+    }
+    extra.push(",\"mergeBatchId\":${j_opt_str(v4.merge_batch_id)}")
+    extra.push(",\"mergeTrainStatus\":${j_opt_str(mt_wire)}")
+    extra.push(",\"taskSpecialty\":${j_opt_str(sp_wire)}")
+    extra.push(",\"effectiveEngine\":${j_opt_str(v4.effective_engine)}")
+    extra.push(",\"effectiveModel\":${j_opt_str(v4.effective_model)}")
+    extra.push(",\"effectiveEffort\":${j_opt_str(v4.effective_effort)}")
+    extra.push(",\"channelLabel\":${j_opt_str(v4.channel_label)}")
+    extra.push(",\"ableToFailMermaid\":${j_opt_str(v4.able_to_fail_mermaid)}")
     splice_json_fields(base, extra)
 }
 

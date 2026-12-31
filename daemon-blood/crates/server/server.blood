@@ -306,6 +306,9 @@ pub fn run_daemon_server(
     let date_cache = http.DateCache.new()
     let ws_clients: Vec<WsClient> = Vec.new_linear()
 
+    // Trigger non-blocking detached `agy models` refresh on startup if cache is missing/stale.
+    let _startup_refresh = dispatch_v4_pillar_c(mut st, "POST", ["v1", "engines", "refresh-models"], "", [])
+
     // Emit the ONE exact readiness JSON line on stdout (NEVER logs bearer token!).
     let ready_line = "{\"ready\":true,\"host\":${j_str(host)},\"port\":$actual_port,\"protocolVersion\":\"1.0\",\"pid\":${st.pid}}\n"
     let wr_res = try std.sys.Stdio.write_out(std.bytes.of_str(ready_line).view_of())
@@ -316,6 +319,7 @@ pub fn run_daemon_server(
         fail e
     }
 
+    let last_models_poll_ms: i64 = now_ms()
     while true {
         let now = date_cache.now()
         let accepted_any = false
@@ -330,6 +334,12 @@ pub fn run_daemon_server(
                 }
                 .Err(_) => break
             }
+        }
+
+        let tick_ms = now_ms()
+        if tick_ms - last_models_poll_ms >= 500 {
+            last_models_poll_ms = tick_ms
+            let _snap = build_v4_health_discovery_snapshot(mut st)
         }
 
         // Poll connected WebSocket clients & flush any queued broadcast envelopes.
