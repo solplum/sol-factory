@@ -1,0 +1,10 @@
+Package {
+    name: "runners"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "domain" }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

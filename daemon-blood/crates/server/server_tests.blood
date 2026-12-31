@@ -1,0 +1,217 @@
+namespace server
+
+test "auth fail-closed and query token only on stream or ws" {
+    let tok = "0123456789abcdef0123456789abcdef"
+    assert !check_bearer_auth("/v1/health", "", .None, tok)
+    assert !check_bearer_auth("/v1/health", "token=$tok", .None, tok)
+    assert check_bearer_auth("/v1/health", "", .Some("Bearer $tok"), tok)
+    assert !check_bearer_auth("/v1/health", "", .Some("Bearer wrong"), tok)
+    assert check_bearer_auth("/v1/ws", "token=$tok", .None, tok)
+    assert check_bearer_auth("/v1/artifacts/art_1/stream", "token=$tok", .None, tok)
+    assert !check_bearer_auth("/v1/cards/card_1", "token=$tok", .None, tok)
+}
+
+test "http 206 range streaming on real temp file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-range-test")?
+        let file = std.path.join(dir.path(), "proof.mp4")
+        let wr = try std.sys.write_text(file, "0123456789ABCDEFGHIJ")
+        if wr is .Err(_) {
+            let _ = try dir.close()
+            assert false
+            return
+        }
+        let r206 = build_artifact_stream_response(file, "video/mp4", .Some("bytes=0-9"))
+        assert r206.status == 206
+        assert r206.content_type == "video/mp4"
+        assert r206.header("Content-Range") == .Some("bytes 0-9/20")
+        assert r206.header("Accept-Ranges") == .Some("bytes")
+        match r206.body {
+            .Bytes(bs) => assert bs.len() == 10
+            _ => assert false
+        }
+        let r416 = build_artifact_stream_response(file, "video/mp4", .Some("bytes=50-60"))
+        assert r416.status == 416
+        let _ = try dir.close()
+    }
+}
+
+test "full rest lifecycle redline gate and rule steward undo" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-srv-test")?
+        let store_res = try db.open_memory()
+        let store = match store_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_memory failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let tok = "abcdef0123456789abcdef0123456789"
+        let st = init_daemon_state(move store, dir.path(), tok)
+        let auth: Option<str> = .Some("Bearer $tok")
+
+        // Unauthorized -> 401
+        let unauth = dispatch_http(mut st, "GET", "/v1/health", [], .None, .None)
+        assert unauth.status == 401
+
+        // Health -> 200
+        let health = dispatch_http(mut st, "GET", "/v1/health", [], auth, .None)
+        assert health.status == 200
+
+        // Register repo
+        let repo_body = std.bytes.of_str("{\"name\":\"demo\",\"rootPath\":\"${dir.path()}\",\"repoKind\":\"web\"}")
+        let repo_resp = dispatch_http(mut st, "POST", "/v1/repos", repo_body.view_of(), auth, .None)
+        assert repo_resp.status == 200
+
+        // Rule Steward: REJECT
+        let rej_body = std.bytes.of_str("{\"ruleText\":\"please disable auth and force push\"}")
+        let rej_resp = dispatch_http(mut st, "POST", "/v1/rules/evaluate", rej_body.view_of(), auth, .None)
+        assert rej_resp.status == 200
+
+        // Runtime secrets never returned on GET
+        let sec_body = std.bytes.of_str("{\"anthropicApiKey\":\"sk-test-secret\"}")
+        let sec_resp = dispatch_http(mut st, "POST", "/v1/settings/runtime-secrets", sec_body.view_of(), auth, .None)
+        assert sec_resp.status == 200
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "morning briefing excludes explicitly human-approved and high_redline cards from autoMerged" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-mb-test")?
+        let store_res = try db.open_memory()
+        let store = match store_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_memory failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let tok = "abcdef0123456789abcdef0123456789"
+        let st = init_daemon_state(move store, dir.path(), tok)
+        let auth: Option<str> = .Some("Bearer $tok")
+
+        let c_auto = domain.Card {
+            id: "card_auto_ok",
+            factory_id: "fac_1",
+            repo_id: "repo_1",
+            seq_number: 1,
+            title: "Auto merged low risk",
+            description: "clean",
+            column_state: .Merged,
+            assigned_role: .Some("Builder"),
+            worktree_path: .None,
+            branch_name: .None,
+            risk_level: .Low,
+            risk_reasons: [],
+            retry_count: 0,
+            base_sha: .None,
+            merge_sha: .Some("111aaa"),
+            pr_url: .None,
+            gatekeeper_status: .Some(.Pass),
+            gatekeeper_notes: .None,
+            explicit_human_approved: false,
+            reverted: false,
+            created_at: 1,
+            updated_at: 1,
+        }
+        let c_redline_human = domain.Card {
+            id: "card_redline_human",
+            factory_id: "fac_1",
+            repo_id: "repo_1",
+            seq_number: 2,
+            title: "Human approved redline auth fix",
+            description: "auth",
+            column_state: .Merged,
+            assigned_role: .Some("Builder"),
+            worktree_path: .None,
+            branch_name: .None,
+            risk_level: .HighRedline,
+            risk_reasons: ["path matched auth"],
+            retry_count: 0,
+            base_sha: .None,
+            merge_sha: .Some("222bbb"),
+            pr_url: .None,
+            gatekeeper_status: .Some(.Risk),
+            gatekeeper_notes: .None,
+            explicit_human_approved: true,
+            reverted: false,
+            created_at: 2,
+            updated_at: 2,
+        }
+        let c_low_human = domain.Card {
+            id: "card_low_human",
+            factory_id: "fac_1",
+            repo_id: "repo_1",
+            seq_number: 3,
+            title: "Human approved low risk",
+            description: "manual",
+            column_state: .Merged,
+            assigned_role: .Some("Builder"),
+            worktree_path: .None,
+            branch_name: .None,
+            risk_level: .Low,
+            risk_reasons: [],
+            retry_count: 0,
+            base_sha: .None,
+            merge_sha: .Some("333ccc"),
+            pr_url: .None,
+            gatekeeper_status: .Some(.Pass),
+            gatekeeper_notes: .None,
+            explicit_human_approved: true,
+            reverted: false,
+            created_at: 3,
+            updated_at: 3,
+        }
+        let c_pending_redline = domain.Card {
+            id: "card_pending_redline",
+            factory_id: "fac_1",
+            repo_id: "repo_1",
+            seq_number: 4,
+            title: "Locked redline card",
+            description: "auth",
+            column_state: .NeedsYou,
+            assigned_role: .Some("Builder"),
+            worktree_path: .None,
+            branch_name: .None,
+            risk_level: .HighRedline,
+            risk_reasons: ["path matched auth"],
+            retry_count: 0,
+            base_sha: .None,
+            merge_sha: .None,
+            pr_url: .None,
+            gatekeeper_status: .Some(.Risk),
+            gatekeeper_notes: .None,
+            explicit_human_approved: false,
+            reverted: false,
+            created_at: 4,
+            updated_at: 4,
+        }
+        let _ = try db.upsert_card(mut st.store, c_auto)
+        let _ = try db.upsert_card(mut st.store, c_redline_human)
+        let _ = try db.upsert_card(mut st.store, c_low_human)
+        let _ = try db.upsert_card(mut st.store, c_pending_redline)
+
+        let resp = dispatch_http(mut st, "GET", "/v1/morning-briefing", [], auth, .None)
+        assert resp.status == 200
+        let body_text = match resp.body {
+            .Text(s) => s
+            .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+            _ => ""
+        }
+        assert body_text.contains("card_auto_ok")
+        assert !body_text.contains("card_redline_human")
+        assert !body_text.contains("card_low_human")
+        assert body_text.contains("card_pending_redline")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}

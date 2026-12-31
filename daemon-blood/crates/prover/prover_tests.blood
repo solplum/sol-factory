@@ -1,0 +1,65 @@
+namespace prover
+
+test "parse_breaker_report decodes real JSON matching BreakerReport contract" {
+    let sample = """
+{"url":"http://127.0.0.1:4173/","consoleErrors":["TypeError: x"],"pageErrors":[],"failedRequests":["HTTP 404 /api/missing"],"checks":[{"check":"empty_state","status":"pass","detail":"ok"},{"check":"rapid_reload","status":"fail","detail":"1 error"}],"passed":false,"capturedAt":1798691031015}
+"""
+    let r = parse_breaker_report(sample) catch {
+        ProverError { message } => {
+            std.test.assert_eq("parse error", message, "")
+            return
+        }
+    }
+    std.test.assert_eq("url", r.url, "http://127.0.0.1:4173/")
+    assert(!r.passed)
+    std.test.assert_eq("console_errors len", r.console_errors.len(), 1u64)
+    std.test.assert_eq("failed_requests len", r.failed_requests.len(), 1u64)
+    std.test.assert_eq("checks len", r.checks.len(), 2u64)
+    std.test.assert_eq("check 1 name", r.checks[1].check, "rapid_reload")
+    std.test.assert_eq("check 1 status", r.checks[1].status, "fail")
+    std.test.assert_eq("captured_at", r.captured_at, 1798691031015i64)
+}
+
+test "split_quick_drop splits bullets, checkboxes, and numbered lists" {
+    let text = """
+- [ ] Add dark mode toggle to settings
+* Fix mobile overflow on board
+1. Write unit test for rollback guard
+
+Standalone note
+"""
+    let cards = split_quick_drop(text)
+    std.test.assert_eq("card count", cards.len(), 4u64)
+    std.test.assert_eq("card 0", cards[0].title, "Add dark mode toggle to settings")
+    std.test.assert_eq("card 1", cards[1].title, "Fix mobile overflow on board")
+    std.test.assert_eq("card 2", cards[2].title, "Write unit test for rollback guard")
+    std.test.assert_eq("card 3", cards[3].title, "Standalone note")
+}
+
+test "run_cli_proof captures real shell command pass and fail exit codes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-cli-prover-")?
+        let dir = tmp.path()
+        let res = run_cli_proof(dir, "$dir/out", .Some("echo lint-ok"), .Some("echo test-ok"), 5000u64) catch {
+            e => {
+                std.r#test.TempDir.close(move tmp)?
+                fail e
+            }
+        }
+        assert(res.passed)
+        assert(res.lint_result.is_some())
+        assert(res.test_result.is_some())
+
+        let fail_res = run_cli_proof(dir, "$dir/out2", .None, .Some("exit 7"), 5000u64) catch {
+            e => {
+                std.r#test.TempDir.close(move tmp)?
+                fail e
+            }
+        }
+        assert(!fail_res.passed)
+        if fail_res.test_result is .Some(tr) {
+            std.test.assert_eq("exit code", tr.exit_code, 7i64)
+        }
+        std.r#test.TempDir.close(move tmp)?
+    }
+}

@@ -1,0 +1,104 @@
+namespace runners
+
+// Linear wrapper around pkg/pty.Pty so every spawned PTY is statically guaranteed
+// to be closed via close_session (Pty.close) or kill_session (Pty.kill_and_close).
+pub linear struct PtySession {
+    pty: pty.Pty
+    pid: u32
+}
+
+pub fn spawn_session(spec: AdapterSpec, rows: u16, cols: u16) -> PtySession needs { pty.PtySys } fails { std.sys.IoError } {
+    let env_policy = build_env_policy(spec)
+    let opts = pty.SpawnOptions {
+        cwd: spec.cwd.clone()
+        env: env_policy
+        size: pty.WinSize.new(rows, cols)
+    }
+    let handle = pty.Pty.spawn(spec.program, spec.args.view_of(), opts)?
+    let pid = pty.Pty.process_id(handle).raw()
+    PtySession { pty: handle, pid }
+}
+
+pub fn spawn_command(program: str, args: Vec<str>, cwd: str, rows: u16, cols: u16) -> PtySession needs { pty.PtySys } fails { std.sys.IoError } {
+    let opts = pty.SpawnOptions {
+        cwd: cwd.clone()
+        env: .Inherit
+        size: pty.WinSize.new(rows, cols)
+    }
+    let handle = pty.Pty.spawn(program, args.view_of(), opts)?
+    let pid = pty.Pty.process_id(handle).raw()
+    PtySession { pty: handle, pid }
+}
+
+pub fn pid_of(s: PtySession) -> u32 {
+    s.pid
+}
+
+pub fn is_eof(s: PtySession) -> bool {
+    pty.Pty.is_eof(s.pty)
+}
+
+pub fn read_chunk(mut s: PtySession, timeout_ms: u64) -> Vec<u8> needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.with_capacity(4096u64)
+    let dur = std.time.Duration { ns: timeout_ms.to_i64() * 1_000_000i64 }
+    let _n = pty.Pty.read_within(mut s.pty, mut buf, dur)?
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+pub fn read_chunk_base64(mut s: PtySession, timeout_ms: u64) -> str needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let raw = read_chunk(mut s, timeout_ms)?
+    if raw.is_empty() {
+        return ""
+    }
+    std.enc.base64_str(raw.view_of(), .Standard)
+}
+
+pub fn write_input(mut s: PtySession, data: str) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(data)
+    pty.Pty.write_all(mut s.pty, bytes.view_of())?
+}
+
+pub fn resize_session(s: PtySession, rows: u16, cols: u16) needs { pty.PtySys } fails { std.sys.IoError } {
+    pty.Pty.resize(s.pty, pty.WinSize.new(rows, cols))?
+}
+
+pub fn try_wait_session(mut s: PtySession) -> Option<pty.ExitStatus> needs { pty.PtySys } {
+    pty.Pty.try_wait(mut s.pty)
+}
+
+pub fn close_session(move s: PtySession) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } {
+    let PtySession { pty: handle, pid: _ } = move s
+    pty.Pty.close(move handle)
+}
+
+pub fn kill_session(move s: PtySession) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } {
+    let PtySession { pty: handle, pid: _ } = move s
+    pty.Pty.kill_and_close(move handle)
+}
+
+pub fn run_captured_pty(
+    program: str,
+    args: Vec<str>,
+    cwd: str,
+    rows: u16,
+    cols: u16,
+    max_reads: u64
+) -> (pty.ExitStatus, str) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+    let session = spawn_command(program, args, cwd, rows, cols)?
+    let out = std.bytes.Bytes.new()
+    let reads: u64 = 0u64
+    while reads < max_reads && !is_eof(session) {
+        let chunk = read_chunk(mut session, 200u64) catch { std.sys.IoError { .. } => [] }
+        if chunk.len() > 0u64 {
+            out.push_bytes(chunk.view_of())
+        }
+        if try_wait_session(mut session).is_some() && chunk.is_empty() {
+            reads = max_reads
+        } else {
+            reads += 1u64
+        }
+    }
+    let status = close_session(move session)
+    let text = out.to_str()?
+    (status, text)
+}

@@ -1,0 +1,310 @@
+namespace git_ops
+
+@derive(Eq, Show)
+pub struct GitError {
+    pub command: str
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub enum MergeOutcome {
+    Merged { base_sha: str, merge_sha: str, pr_url: Option<str> }
+    Conflict { detail: str }
+    Failed { detail: str }
+}
+
+fn exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code } => code == 0
+        _ => false
+    }
+}
+
+fn run_git(cwd: str, args: [str]) -> std.sys.Output needs { std.sys.Process } fails { GitError } {
+    if is_forbidden_git_command(args) {
+        fail GitError {
+            command: "git",
+            message: "Hard security ban: git push --force is forbidden by Sol Software Factory",
+        }
+    }
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, cwd)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => fail GitError { command: "git", message: "failed to run git in $cwd: ${e.path}" }
+    }
+    out
+}
+
+fn run_git_ok(cwd: str, args: [str]) -> str needs { std.sys.Process } fails { GitError } {
+    let out = run_git(cwd, args)?
+    if !exit_ok(out.status) {
+        let joined = std.text.join(args.to_vec(), " ")
+        fail GitError {
+            command: "git $joined",
+            message: "${out.stderr.trim()} ${out.stdout.trim()}".trim().clone(),
+        }
+    }
+    out.stdout.trim().clone()
+}
+
+pub fn git_is_repo(repo_path: str) -> bool needs { std.sys.Process } {
+    if (try run_git(repo_path, ["rev-parse", "--is-inside-work-tree"])) is .Ok(out) {
+        exit_ok(out.status) && out.stdout.trim() == "true"
+    } else {
+        false
+    }
+}
+
+pub fn git_current_branch(repo_path: str) -> str needs { std.sys.Process } fails { GitError } {
+    run_git_ok(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"])?
+}
+
+pub fn git_head_sha(repo_path: str) -> str needs { std.sys.Process } fails { GitError } {
+    run_git_ok(repo_path, ["rev-parse", "HEAD"])?
+}
+
+pub fn git_create_worktree(
+    repo_path: str,
+    worktree_path: str,
+    branch_name: str,
+    base_ref: str,
+) needs { std.sys.Fs, std.sys.Process } fails { GitError } {
+    if (try std.path.parent(worktree_path)) is .Ok(parent) {
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent) catch {
+                e => fail GitError { command: "mkdir", message: "cannot create worktree parent: ${e.path}" }
+            }
+        }
+    }
+    let _ = run_git_ok(repo_path, ["worktree", "add", "-b", branch_name.clone(), worktree_path.clone(), base_ref.clone()])?
+}
+
+pub fn git_remove_worktree(repo_path: str, worktree_path: str) needs { std.sys.Process } fails { GitError } {
+    let rm_out = run_git(repo_path, ["worktree", "remove", "--force", worktree_path.clone()])?
+    let _prune = run_git(repo_path, ["worktree", "prune"])?
+    if !exit_ok(rm_out.status) {
+        // Only fail if directory still needs attention.
+        if !rm_out.stderr.contains("is not a working tree") {
+            fail GitError {
+                command: "git worktree remove",
+                message: rm_out.stderr.trim().clone(),
+            }
+        }
+    }
+}
+
+pub fn git_list_changed_files(worktree_path: str, base_ref: str) -> Vec<str> needs { std.sys.Process } fails { GitError } {
+    let files: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    if (try run_git(worktree_path, ["diff", "--name-only", "$base_ref...HEAD"])) is .Ok(out) {
+        if exit_ok(out.status) {
+            for line in out.stdout.lines() {
+                let p = line.trim()
+                if !p.is_empty() && !seen.contains(p) {
+                    seen.insert(p.clone())
+                    files.push(p.clone())
+                }
+            }
+        }
+    }
+    if (try run_git(worktree_path, ["status", "--porcelain"])) is .Ok(out2) {
+        if exit_ok(out2.status) {
+            for line in out2.stdout.lines() {
+                if line.len() > 3 {
+                    let p = line[3..line.len()].trim()
+                    if !p.is_empty() && !seen.contains(p) {
+                        seen.insert(p.clone())
+                        files.push(p.clone())
+                    }
+                }
+            }
+        }
+    }
+    files
+}
+
+pub fn git_diff_text(worktree_path: str, base_ref: str) -> str needs { std.sys.Process } fails { GitError } {
+    let parts = ""
+    if (try run_git(worktree_path, ["diff", "$base_ref...HEAD"])) is .Ok(out) {
+        if exit_ok(out.status) && !out.stdout.is_empty() {
+            parts.push(out.stdout)
+        }
+    }
+    if (try run_git(worktree_path, ["diff"])) is .Ok(out2) {
+        if exit_ok(out2.status) && !out2.stdout.is_empty() {
+            if !parts.is_empty() { parts.push("\n") }
+            parts.push(out2.stdout)
+        }
+    }
+    if (try run_git(worktree_path, ["diff", "--cached"])) is .Ok(out3) {
+        if exit_ok(out3.status) && !out3.stdout.is_empty() {
+            if !parts.is_empty() { parts.push("\n") }
+            parts.push(out3.stdout)
+        }
+    }
+    parts
+}
+
+pub fn git_scan_worktree_redlines(
+    worktree_path: str,
+    base_ref: str,
+    config: domain.RedlineConfig,
+) -> RedlineScanResult needs { std.sys.Process } fails { GitError } {
+    let files = git_list_changed_files(worktree_path, base_ref)?
+    let diff = git_diff_text(worktree_path, base_ref)?
+    scan_diff_for_redlines(files.view_of(), diff, config)
+}
+
+pub fn git_commit_all(worktree_path: str, message: str) -> Option<str> needs { std.sys.Process } fails { GitError } {
+    let status = run_git_ok(worktree_path, ["status", "--porcelain"])?
+    if status.is_empty() {
+        return .None
+    }
+    run_git_ok(worktree_path, ["add", "-A"])?
+    let _ = run_git_ok(worktree_path, ["commit", "-m", message.clone()])?
+    .Some(git_head_sha(worktree_path)?)
+}
+
+pub fn git_merge_card(
+    repo_path: str,
+    worktree_path: str,
+    branch_name: str,
+    target_branch: str,
+    commit_message: str,
+    auto_push: bool,
+    open_pr: bool,
+) -> MergeOutcome needs { std.sys.Process } {
+    let base_sha = git_head_sha(repo_path) catch {
+        e => return .Failed { detail: "could not read base sha: ${e.message}" }
+    }
+    // 1. Commit any uncommitted edits in the card worktree.
+    let _c = git_commit_all(worktree_path, commit_message) catch {
+        e => return .Failed { detail: "commit in worktree failed: ${e.message}" }
+    }
+    // 2. Rebase card branch onto target_branch inside the isolated worktree.
+    let rebase_out = run_git(worktree_path, ["rebase", target_branch.clone()]) catch {
+        e => return .Failed { detail: "rebase spawn failed: ${e.message}" }
+    }
+    if !exit_ok(rebase_out.status) {
+        let _abort = try run_git(worktree_path, ["rebase", "--abort"])
+        let detail = "${rebase_out.stderr.trim()} ${rebase_out.stdout.trim()}".trim().clone()
+        return .Conflict { detail }
+    }
+    // 3. Checkout target branch and merge --no-ff in main repo.
+    let _co = run_git_ok(repo_path, ["checkout", target_branch.clone()]) catch {
+        e => return .Failed { detail: "checkout $target_branch failed: ${e.message}" }
+    }
+    let merge_out = run_git(repo_path, ["merge", "--no-ff", branch_name.clone(), "-m", commit_message.clone()]) catch {
+        e => return .Failed { detail: "merge spawn failed: ${e.message}" }
+    }
+    if !exit_ok(merge_out.status) {
+        let _abort = try run_git(repo_path, ["merge", "--abort"])
+        let detail = "${merge_out.stderr.trim()} ${merge_out.stdout.trim()}".trim().clone()
+        return .Conflict { detail }
+    }
+    let merge_sha = git_head_sha(repo_path) catch {
+        e => return .Failed { detail: "could not read merge sha: ${e.message}" }
+    }
+    // 4. Optional push (hard ban on --force inside run_git).
+    if auto_push {
+        let push_res = try run_git_ok(repo_path, ["push", "origin", target_branch.clone()])
+        if push_res is .Err(e) {
+            return .Failed { detail: "push failed: ${e.message}" }
+        }
+    }
+    let pr_url: Option<str> = .None
+    if open_pr && auto_push {
+        let cmd = std.sys.command("gh")
+        std.sys.in_dir(mut cmd, repo_path)
+        std.sys.arg(mut cmd, "pr")
+        std.sys.arg(mut cmd, "create")
+        std.sys.arg(mut cmd, "--title")
+        std.sys.arg(mut cmd, commit_message)
+        std.sys.arg(mut cmd, "--body")
+        std.sys.arg(mut cmd, "Merged via Sol Software Factory ($branch_name)")
+        if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
+            if exit_ok(out.status) && !out.stdout.trim().is_empty() {
+                pr_url = .Some(out.stdout.trim().clone())
+            }
+        }
+    }
+    .Merged { base_sha, merge_sha, pr_url }
+}
+
+pub fn git_revert_merge(
+    repo_path: str,
+    merge_sha: str,
+    target_branch: str,
+) -> str needs { std.sys.Process } fails { GitError } {
+    let _ = run_git_ok(repo_path, ["checkout", target_branch.clone()])?
+    // Detect whether merge_sha has multiple parents (merge commit vs single-parent commit).
+    let parents_line = run_git_ok(repo_path, ["rev-list", "--parents", "-n", "1", merge_sha.clone()])?
+    let parent_parts = parents_line.split(" ")
+    if parent_parts.len() > 2 {
+        let _ = run_git_ok(repo_path, ["revert", "--no-edit", "-m", "1", merge_sha.clone()])?
+    } else {
+        let _ = run_git_ok(repo_path, ["revert", "--no-edit", merge_sha.clone()])?
+    }
+    git_head_sha(repo_path)?
+}
+
+pub fn apply_rule_to_file(
+    repo_path: str,
+    target_file: str,
+    rule_id: str,
+    rule_text: str,
+) -> str needs { std.sys.Fs } fails { GitError } {
+    if target_file.contains("..") || target_file.starts_with("/") {
+        fail GitError { command: "apply_rule", message: "path traversal rejected: $target_file" }
+    }
+    let full = std.path.join(repo_path, target_file)
+    let exists = std.sys.Fs.exists(full) catch {
+        e => fail GitError { command: "apply_rule", message: "stat failed: ${e.path}" }
+    }
+    let prev = if exists {
+        std.sys.Fs.read_text(full) catch {
+            std.sys.IoError { path, .. } => fail GitError { command: "apply_rule", message: "read failed: $path" }
+            _ => fail GitError { command: "apply_rule", message: "read failed: malformed utf8" }
+        }
+    } else {
+        ""
+    }
+    let entry = "\n- [sol-rule:$rule_id] $rule_text\n"
+    let updated = "${prev}${entry}"
+    if (try std.path.parent(full)) is .Ok(parent) {
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent) catch {
+                e => fail GitError { command: "apply_rule", message: "mkdir failed: ${e.path}" }
+            }
+        }
+    }
+    std.sys.write_text(full, updated) catch {
+        e => fail GitError { command: "apply_rule", message: "write failed: ${e.path}" }
+    }
+    // Return exact undo marker payload so Undo removes this exact line deterministically.
+    entry
+}
+
+pub fn undo_rule_from_file(
+    repo_path: str,
+    target_file: str,
+    applied_patch: str,
+) needs { std.sys.Fs } fails { GitError } {
+    if target_file.contains("..") || target_file.starts_with("/") {
+        fail GitError { command: "undo_rule", message: "path traversal rejected: $target_file" }
+    }
+    let full = std.path.join(repo_path, target_file)
+    let cur = std.sys.Fs.read_text(full) catch {
+        std.sys.IoError { path, .. } => fail GitError { command: "undo_rule", message: "read failed: $path" }
+        _ => fail GitError { command: "undo_rule", message: "read failed: malformed utf8" }
+    }
+    if cur.contains(applied_patch) {
+        let next = cur.replace(applied_patch, "")
+        std.sys.write_text(full, next) catch {
+            e => fail GitError { command: "undo_rule", message: "write failed: ${e.path}" }
+        }
+    }
+}

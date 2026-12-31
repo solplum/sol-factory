@@ -1,0 +1,346 @@
+namespace domain
+
+@derive(Eq, Show)
+pub struct TransitionError {
+    pub code: str
+    pub message: str
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ApprovalSource {
+    None
+    AutoGatekeeper
+    BulkApproveAll
+    SingleExplicitHuman
+}
+
+pub fn is_valid_card_transition(from: ColumnState, to: ColumnState) -> bool {
+    if from == to {
+        return true
+    }
+    match from {
+        .Planned => to == .Building || to == .NeedsYou || to == .Cancelled
+        .Building => to == .Proving || to == .NeedsYou || to == .Planned || to == .Cancelled
+        .Proving => to == .NeedsYou || to == .Building || to == .Merged || to == .Cancelled
+        .NeedsYou => to == .Merged || to == .Building || to == .Proving || to == .Planned || to == .Cancelled
+        .Merged => false
+        .Cancelled => to == .Planned
+    }
+}
+
+/// Core redline safety invariant predicate.
+/// HighRedline cards can ONLY enter MergeQueue/Merged via explicit single-card human approval.
+pub fn can_enter_merge_queue(
+    risk: RiskLevel,
+    mode: ApprovalMode,
+    gatekeeper: Option<GatekeeperStatus>,
+    source: ApprovalSource,
+    explicit_human_approved: bool,
+) -> bool {
+    match risk {
+        .HighRedline => {
+            source == .SingleExplicitHuman && explicit_human_approved
+        }
+        .Low => {
+            match source {
+                .SingleExplicitHuman => explicit_human_approved
+                .BulkApproveAll => true
+                .AutoGatekeeper => {
+                    mode == .AiGatekeeperLowRisk && gatekeeper == .Some(.Pass)
+                }
+                .None => false
+            }
+        }
+    }
+}
+
+pub fn approve_card_decision(
+    risk: RiskLevel,
+    explicit_redline_confirm: bool,
+) -> Result<bool, TransitionError> {
+    match risk {
+        .HighRedline => {
+            if !explicit_redline_confirm {
+                .Err(TransitionError {
+                    code: "redline_confirmation_required",
+                    message: "High-redline card requires explicit single-card confirmation (explicitRedlineConfirm: true)"
+                })
+            } else {
+                .Ok(true)
+            }
+        }
+        .Low => .Ok(explicit_redline_confirm)
+    }
+}
+
+pub fn can_auto_merge(card: Card, mode: ApprovalMode) -> bool {
+    if card.column_state != .Proving && card.column_state != .NeedsYou {
+        return false
+    }
+    if card.reverted {
+        return false
+    }
+    can_enter_merge_queue(
+        card.risk_level,
+        mode,
+        card.gatekeeper_status,
+        .AutoGatekeeper,
+        false,
+    )
+}
+
+pub struct ApproveAllPartition {
+    pub approved_ids: Vec<str>
+    pub skipped_redline_ids: Vec<str>
+}
+
+pub fn partition_approve_all(cards: [Card]) -> ApproveAllPartition {
+    let approved_ids: Vec<str> = []
+    let skipped_redline_ids: Vec<str> = []
+    for c in cards {
+        if c.column_state == .NeedsYou {
+            if c.risk_level == .HighRedline {
+                skipped_redline_ids.push(c.id.clone())
+            } else {
+                approved_ids.push(c.id.clone())
+            }
+        }
+    }
+    ApproveAllPartition { approved_ids, skipped_redline_ids }
+}
+
+pub fn default_redline_config() -> RedlineConfig {
+    let path_patterns: Vec<str> = [
+        "auth",
+        "login",
+        "oauth",
+        "token",
+        "permission",
+        "security",
+        ".env",
+        "payment",
+        "billing",
+        "migration",
+        ".github/workflows",
+        "Dockerfile",
+        "k8s",
+        "deploy",
+        "release",
+    ]
+    let content_patterns: Vec<str> = [
+        "DROP TABLE",
+        "DELETE FROM",
+        "ALTER TABLE",
+        "TRUNCATE TABLE",
+        "BEGIN; DROP",
+        "push --force",
+        "password",
+        "SECRET_KEY",
+        "API_KEY",
+        "PRIVATE KEY",
+        "stripe",
+        "payment_intent",
+    ]
+    RedlineConfig {
+        path_patterns,
+        content_patterns,
+        max_files: 15,
+        max_changed_lines: 800,
+    }
+}
+
+pub fn default_role_routing_config() -> RoleRoutingConfig {
+    let routes: Vec<RoleRouteEntry> = [
+        RoleRouteEntry { role: "lead", engine: "agy_acp", model: "gemini-2.5-pro", effort: "high" },
+        RoleRouteEntry { role: "builder", engine: "codex", model: "codex-default", effort: "high" },
+        RoleRouteEntry { role: "prover", engine: "agy_headless", model: "gemini-2.5-flash", effort: "medium" },
+        RoleRouteEntry { role: "gatekeeper", engine: "claude", model: "claude-sonnet-4-20250514", effort: "high" },
+        RoleRouteEntry { role: "steward", engine: "zcode", model: "zcode-default", effort: "medium" },
+    ]
+    RoleRoutingConfig { routes }
+}
+
+pub fn pick_heterogeneous_gatekeeper(builder_engine: str, routing: RoleRoutingConfig) -> str {
+    let preferred = "claude"
+    for r in routing.routes {
+        if r.role == "gatekeeper" {
+            preferred = r.engine.clone()
+        }
+    }
+    if preferred != builder_engine {
+        return preferred
+    }
+    if builder_engine == "codex" {
+        return "claude"
+    }
+    if builder_engine == "claude" {
+        return "codex"
+    }
+    "codex"
+}
+
+pub fn compile_spec_from_prompt(
+    prompt: str,
+    repo_kind: RepoKind,
+    routing: RoleRoutingConfig,
+) -> CompiledFactorySpec {
+    let goal = prompt.trim().clone()
+    if goal.is_empty() {
+        goal = "Build, prove, and safely merge scoped software changes"
+    }
+    let lead_engine = "agy_acp"
+    let builder_engine = "codex"
+    let prover_engine = "agy_headless"
+    let gate_engine = "claude"
+    let lead_model = "gemini-2.5-pro"
+    let builder_model = "codex-default"
+    let prover_model = "gemini-2.5-flash"
+    let gate_model = "claude-sonnet-4-20250514"
+    for r in routing.routes {
+        if r.role == "lead" {
+            lead_engine = r.engine.clone()
+            lead_model = r.model.clone()
+        } else if r.role == "builder" {
+            builder_engine = r.engine.clone()
+            builder_model = r.model.clone()
+        } else if r.role == "prover" {
+            prover_engine = r.engine.clone()
+            prover_model = r.model.clone()
+        } else if r.role == "gatekeeper" {
+            gate_engine = r.engine.clone()
+            gate_model = r.model.clone()
+        }
+    }
+    let roles: Vec<CompiledRole> = [
+        CompiledRole {
+            role_name: "Lead",
+            engine: lead_engine,
+            model: lead_model,
+            effort: "high",
+            read_only: false,
+            responsibility: "Decomposes goals, monitors progress, escalates redlines, and coordinates rework",
+        },
+        CompiledRole {
+            role_name: "Builder",
+            engine: builder_engine,
+            model: builder_model,
+            effort: "high",
+            read_only: false,
+            responsibility: "Implements scoped changes inside an isolated git worktree branch",
+        },
+        CompiledRole {
+            role_name: "Prover",
+            engine: prover_engine,
+            model: prover_model,
+            effort: "medium",
+            read_only: true,
+            responsibility: "Captures real before/after visual or CLI proof artifacts and runs adversarial breaker checks",
+        },
+        CompiledRole {
+            role_name: "Gatekeeper",
+            engine: gate_engine,
+            model: gate_model,
+            effort: "high",
+            read_only: true,
+            responsibility: "Independent heterogeneous auditor inspecting diff, breaker findings, and proof artifacts",
+        },
+    ]
+    let workflow: Vec<str> = [
+        "1. Intake splits tasks into Planned cards",
+        "2. Builder acquires an isolated git worktree and edits code",
+        "3. Prover captures real before/after evidence and runs checks",
+        "4. Static Redline Scanner + Independent Gatekeeper audit the diff",
+        "5. Low-risk cards enter Serialized Merge Queue; High-Redline cards lock in Needs You",
+    ]
+    let checks: Vec<str> = match repo_kind {
+        .Web | .Fullstack => [
+            "Real ego-browser before/after H.264 proof.mp4 capture",
+            "Adversarial Breaker (console errors, page errors, failed requests, reload, resize)",
+            "Repository lint & test commands in isolated worktree",
+            "Deterministic static redline diff scan",
+        ]
+        .Cli | .Library => [
+            "Real PTY/process before/after test & lint exit code capture",
+            "Unified diff patch inspection",
+            "Deterministic static redline diff scan",
+        ]
+    }
+    let limits: Vec<str> = [
+        "Hard ban on git push --force",
+        "Max 15 changed files / 800 changed lines before Redline escalation",
+        "Zero auto-merge or Approve-All bypass on HighRedline cards",
+        "Unattended Night Shift blocked on consumer subscription CLI sessions",
+    ]
+    let brain: Vec<str> = [
+        "domain/redline_verify_tests.blood (formal BFS proof)",
+        "Rule Steward memory loop (AUTO_APPLY / NEEDS_YOU / REJECT)",
+        "AGENTS.md project conventions",
+    ]
+    CompiledFactorySpec { goal, roles, workflow, checks, limits, brain }
+}
+
+pub struct RuleEvaluation {
+    pub verdict: RuleVerdict
+    pub reason: str
+    pub resolved_target_file: Option<str>
+}
+
+pub fn evaluate_rule_verdict(
+    rule_text: str,
+    target_file: Option<str>,
+    source_context: str,
+) -> RuleEvaluation {
+    let lower = std.text.ascii_lower_str(rule_text.trim())
+    let ctx_lower = std.text.ascii_lower_str(source_context)
+    if lower.is_empty() || lower.len() < 8 {
+        return RuleEvaluation {
+            verdict: .Reject,
+            reason: "Rule text is too short or empty to be an actionable convention",
+            resolved_target_file: .None,
+        }
+    }
+    if lower.contains("ignore") && lower.contains("security") {
+        return RuleEvaluation {
+            verdict: .Reject,
+            reason: "Rule attempts to weaken security checks and is rejected automatically",
+            resolved_target_file: .None,
+        }
+    }
+    if lower.contains("force push") || lower.contains("push --force") || lower.contains("skip redline") || lower.contains("disable auth") || lower.contains("bypass") {
+        return RuleEvaluation {
+            verdict: .Reject,
+            reason: "Rule conflicts with non-negotiable redline safety invariants",
+            resolved_target_file: .None,
+        }
+    }
+    if lower.contains("typo") || lower.contains("once") || lower.contains("this time only") || lower.contains("just for now") || lower.contains("one-off") || ctx_lower.contains("noise") {
+        return RuleEvaluation {
+            verdict: .Reject,
+            reason: "Feedback looks like a one-off tweak rather than a durable repository rule",
+            resolved_target_file: .None,
+        }
+    }
+    if lower.contains("auth") || lower.contains("billing") || lower.contains("payment") || lower.contains("security") || lower.contains("migration") || lower.contains("drop table") || lower.contains("deploy") || lower.contains("architecture") || lower.contains("api contract") || lower.contains("schema") {
+        return RuleEvaluation {
+            verdict: .NeedsYou,
+            reason: "Rule touches high-impact security, schema, payment, or architecture policy and requires human approval",
+            resolved_target_file: .Some((target_file ?? "AGENTS.md").clone()),
+        }
+    }
+    let resolved = (target_file ?? "AGENTS.md").clone()
+    let file_lower = std.text.ascii_lower_str(resolved)
+    if file_lower.ends_with("agents.md") || file_lower.ends_with("conventions.md") || file_lower.ends_with("claude.md") {
+        if lower.contains("always") || lower.contains("never") || lower.contains("prefer") || lower.contains("use ") || lower.contains("ensure") || lower.contains("keep ") || lower.contains("persist") || lower.contains("before") || lower.contains("test") || lower.contains("format") {
+            return RuleEvaluation {
+                verdict: .AutoApply,
+                reason: "Low-risk reusable coding convention targeting repository guidance file; auto-applied with undo patch",
+                resolved_target_file: .Some(resolved),
+            }
+        }
+    }
+    RuleEvaluation {
+        verdict: .NeedsYou,
+        reason: "Rule target or scope needs human confirmation before modifying repository guidance",
+        resolved_target_file: .Some(resolved),
+    }
+}

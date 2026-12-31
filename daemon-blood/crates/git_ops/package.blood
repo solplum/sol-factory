@@ -1,0 +1,7 @@
+Package {
+    name: "git_ops"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "domain", caps: [] }
+    ]
+}

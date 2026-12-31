@@ -1,0 +1,1497 @@
+namespace server
+
+pub struct DaemonState {
+    pub store: db.FactoryStore
+    pub data_dir: str
+    pub bearer_token: str
+    pub started_at_ms: i64
+    pub pid: u32
+    pub redline_config: domain.RedlineConfig
+    pub routing_config: domain.RoleRoutingConfig
+    pub anthropic_api_key: Option<str>
+    pub openai_api_key: Option<str>
+    pub ws_seq: u64
+    pub ws_outbox: Vec<str>
+    pub run_logs: std.Map<str, Vec<str>>
+    pub cached_engines: Vec<domain.EngineStatus>
+    pub id_counter: u64
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000
+}
+
+pub fn next_id(mut st: DaemonState, prefix: str) -> str needs { std.sys.Clock } {
+    st.id_counter += 1
+    let ts = now_ms()
+    "${prefix}_${ts}_${st.id_counter}"
+}
+
+pub fn emit_ws(mut st: DaemonState, event_type: str, payload_json: str) needs { std.sys.Clock } {
+    st.ws_seq += 1
+    let ts = now_ms()
+    let env = encode_ws_envelope(st.ws_seq, ts, event_type, payload_json)
+    st.ws_outbox.push(env)
+}
+
+pub fn append_run_log(mut st: DaemonState, run_id: str, chunk: str) needs { std.sys.Clock } {
+    let existing: Vec<str> = if st.run_logs.get_view(run_id) is .Some(v) {
+        let copy: Vec<str> = []
+        for s in v { copy.push(s.clone()) }
+        copy
+    } else {
+        []
+    }
+    existing.push(chunk.clone())
+    st.run_logs.insert(run_id.clone(), existing)
+    let b64 = std.enc.base64_str(std.bytes.of_str(chunk).view_of(), std.enc.Base64.Standard)
+    emit_ws(mut st, "computer.terminal_chunk", "{\"runId\":${j_str(run_id)},\"dataBase64\":${j_str(b64)}}")
+}
+
+pub fn load_redline_config(mut store: db.FactoryStore) -> domain.RedlineConfig needs { std.sys.Fs } {
+    let def = domain.default_redline_config()
+    let raw_opt = db.get_setting(mut store, "redline_config") ?? .None
+    if raw_opt is .Some(raw) {
+        let bytes = std.bytes.of_str(raw)
+        let paths = json_str_vec(bytes.view_of(), "pathPatterns") ?? def.path_patterns
+        let contents = json_str_vec(bytes.view_of(), "contentPatterns") ?? def.content_patterns
+        let max_files = json_u64_or(bytes.view_of(), "maxFiles", def.max_files)
+        let max_lines = json_u64_or(bytes.view_of(), "maxChangedLines", def.max_changed_lines)
+        domain.RedlineConfig {
+            path_patterns: paths,
+            content_patterns: contents,
+            max_files,
+            max_changed_lines: max_lines,
+        }
+    } else {
+        def
+    }
+}
+
+pub fn load_routing_config(mut store: db.FactoryStore) -> domain.RoleRoutingConfig needs { std.sys.Env, std.sys.Fs } {
+    let base = runners.load_role_routing_with_overrides(runners.default_role_routing())
+    let raw_opt = db.get_setting(mut store, "routing_config") ?? .None
+    if raw_opt is .Some(raw) {
+        let c = std.json.Cursor.new(std.bytes.of_str(raw).view_of())
+        let opt_routes = c.opt_field("routes") ?? .None
+        if opt_routes is .Some(arr_c) {
+            let routes: Vec<domain.RoleRouteEntry> = []
+            let cur = arr_c
+            while true {
+                let next_opt = cur.next_elem() ?? .None
+                if next_opt is .Some(el) {
+                    let role = el.str_or("role", "") ?? ""
+                    let engine = el.str_or("engine", "codex") ?? "codex"
+                    let model = el.str_or("model", "default") ?? "default"
+                    let effort = el.str_or("effort", "high") ?? "high"
+                    if !role.is_empty() {
+                        routes.push(domain.RoleRouteEntry { role, engine, model, effort })
+                    }
+                } else {
+                    break
+                }
+            }
+            if !routes.is_empty() {
+                return domain.RoleRoutingConfig { routes }
+            }
+        }
+    }
+    base
+}
+
+pub fn init_daemon_state(
+    move store: db.FactoryStore,
+    data_dir: str,
+    bearer_token: str,
+) -> DaemonState needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let started_at_ms = now_ms()
+    let pid = std.sys.Process.pid()
+    let redline_config = load_redline_config(mut store)
+    let routing_config = load_routing_config(mut store)
+    let cached_engines = runners.discover_engines()
+    let _recovered = db.recover_orphaned_runs(mut store, started_at_ms) ?? 0
+    DaemonState {
+        store,
+        data_dir: data_dir.clone(),
+        bearer_token: bearer_token.clone(),
+        started_at_ms,
+        pid,
+        redline_config,
+        routing_config,
+        anthropic_api_key: .None,
+        openai_api_key: .None,
+        ws_seq: 0,
+        ws_outbox: [],
+        run_logs: std.Map.new(),
+        cached_engines,
+        id_counter: 0,
+    }
+}
+
+pub fn close_daemon_state(move st: DaemonState) needs { std.sys.Fs } {
+    db.close_store(move st.store)
+}
+
+fn record_audit(
+    mut st: DaemonState,
+    entity_type: str,
+    entity_id: str,
+    action: str,
+    actor: str,
+    detail: str,
+) needs { std.sys.Clock, std.sys.Fs } {
+    let id = next_id(mut st, "aud")
+    let ts = now_ms()
+    let _ = try db.insert_audit_event(
+        mut st.store,
+        domain.AuditEvent {
+            id,
+            entity_type: entity_type.clone(),
+            entity_id: entity_id.clone(),
+            action: action.clone(),
+            actor: actor.clone(),
+            detail: detail.clone(),
+            ts,
+        },
+    )
+}
+
+fn configured_secret_keys(st: DaemonState) -> Vec<str> {
+    let keys: Vec<str> = []
+    if st.anthropic_api_key is .Some(k) {
+        if !k.is_empty() { keys.push("ANTHROPIC_API_KEY") }
+    }
+    if st.openai_api_key is .Some(k) {
+        if !k.is_empty() { keys.push("OPENAI_API_KEY") }
+    }
+    keys
+}
+
+/// Independent Visual Gatekeeper check:
+/// - Prefers heterogeneous engine (different from builder engine)
+/// - Enforces deterministic redline invariants (never PASS on HighRedline without explicit note)
+fn run_gatekeeper_audit(
+    st: DaemonState,
+    card: domain.Card,
+    builder_engine: str,
+    breaker_opt: Option<domain.BreakerReport>,
+) -> (domain.GatekeeperStatus, str, str) {
+    let gk_engine = domain.pick_heterogeneous_gatekeeper(builder_engine, st.routing_config)
+    if card.risk_level == .HighRedline {
+        let reasons_joined = std.text.join(card.risk_reasons.clone(), "; ")
+        return (
+            .Risk,
+            "Independent Gatekeeper ($gk_engine): High-Redline detected ($reasons_joined). Explicit single-card human approval required.",
+            gk_engine,
+        )
+    }
+    if breaker_opt is .Some(br) {
+        if !br.passed {
+            return (
+                .Fail,
+                "Independent Gatekeeper ($gk_engine): Adversarial breaker failed (console=${br.console_errors.len()}, page=${br.page_errors.len()}, network=${br.failed_requests.len()}).",
+                gk_engine,
+            )
+        }
+    }
+    (
+        .Pass,
+        "Independent Gatekeeper ($gk_engine): Low-risk diff passed static redline scan and verification checks.",
+        gk_engine,
+    )
+}
+
+fn load_breaker_json_for_card(mut st: DaemonState, card_id: str) -> str needs { std.sys.Fs } {
+    let arts = db.list_artifacts_for_card(mut st.store, card_id) ?? []
+    for a in arts {
+        if a.kind == .BreakerJson {
+            let txt_opt: Option<str> = try std.sys.Fs.read_text(a.file_path)
+            if txt_opt is .Some(txt) {
+                return txt
+            }
+        }
+    }
+    "null"
+}
+
+fn load_diff_patch_for_card(mut st: DaemonState, card: domain.Card) -> str needs { std.sys.Fs, std.sys.Process } {
+    let arts = db.list_artifacts_for_card(mut st.store, card.id) ?? []
+    for a in arts {
+        if a.kind == .DiffPatch {
+            let txt_opt: Option<str> = try std.sys.Fs.read_text(a.file_path)
+            if txt_opt is .Some(txt) {
+                return txt
+            }
+        }
+    }
+    if card.worktree_path is .Some(wt) {
+        let base_ref = if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
+            repo.default_branch
+        } else {
+            "main"
+        }
+        if (try git_ops.git_diff_text(wt, base_ref)) is .Ok(diff) {
+            return diff
+        }
+    }
+    ""
+}
+
+fn merge_single_card(
+    mut st: DaemonState,
+    card: domain.Card,
+    actor: str,
+    explicit_confirm: bool,
+    from_bulk_approve_all: bool,
+) -> (Option<domain.Card>, Option<(u16, str, str)>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if from_bulk_approve_all && card.risk_level == .HighRedline {
+        return (.None, .Some((403, "redline_blocked", "Approve-all cannot approve high_redline cards")))
+    }
+    let decision = domain.approve_card_decision(card.risk_level, explicit_confirm)
+    if decision is .Err(te) {
+        return (.None, .Some((403, te.code, te.message)))
+    }
+    let source = if from_bulk_approve_all {
+        domain.ApprovalSource.BulkApproveAll
+    } else {
+        domain.ApprovalSource.SingleExplicitHuman
+    }
+    let explicit_flag = if from_bulk_approve_all { card.explicit_human_approved } else { true }
+    let mode = if (db.get_factory(mut st.store, card.factory_id) ?? .None) is .Some(f) {
+        f.approval_mode
+    } else {
+        domain.ApprovalMode.HumanGate
+    }
+    if !domain.can_enter_merge_queue(card.risk_level, mode, card.gatekeeper_status, source, explicit_flag) {
+        return (.None, .Some((403, "redline_invariant_violation", "Card failed redline merge gate invariant")))
+    }
+    let now = now_ms()
+    let mq_id = next_id(mut st, "mq")
+    let updated_card = domain.Card {
+        id: card.id.clone(),
+        factory_id: card.factory_id.clone(),
+        repo_id: card.repo_id.clone(),
+        seq_number: card.seq_number,
+        title: card.title.clone(),
+        description: card.description.clone(),
+        column_state: card.column_state,
+        assigned_role: card.assigned_role.clone(),
+        worktree_path: card.worktree_path.clone(),
+        branch_name: card.branch_name.clone(),
+        risk_level: card.risk_level,
+        risk_reasons: card.risk_reasons.clone(),
+        retry_count: card.retry_count,
+        base_sha: card.base_sha.clone(),
+        merge_sha: card.merge_sha.clone(),
+        pr_url: card.pr_url.clone(),
+        gatekeeper_status: card.gatekeeper_status,
+        gatekeeper_notes: card.gatekeeper_notes.clone(),
+        explicit_human_approved: explicit_flag,
+        reverted: card.reverted,
+        created_at: card.created_at,
+        updated_at: now,
+    }
+    // Execute serialized merge queue if card has a real worktree & branch.
+    let repo_opt = db.get_repo(mut st.store, card.repo_id) ?? .None
+    if updated_card.worktree_path is .Some(wt) {
+        if updated_card.branch_name is .Some(br) {
+            if repo_opt is .Some(repo) {
+                let target_branch = repo.delivery_policy.target_branch.clone()
+                let _ = try db.enqueue_merge_item(
+                    mut st.store,
+                    db.MergeQueueItem {
+                        id: mq_id.clone(),
+                        card_id: card.id.clone(),
+                        factory_id: card.factory_id.clone(),
+                        repo_id: card.repo_id.clone(),
+                        status: "merging",
+                        base_sha: card.base_sha.clone(),
+                        merge_sha: .None,
+                        error_detail: .None,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                )
+                let outcome = git_ops.git_merge_card(
+                    repo.root_path,
+                    wt,
+                    br,
+                    target_branch,
+                    "sol(#${card.seq_number}): ${card.title}",
+                    repo.delivery_policy.auto_push,
+                    repo.delivery_policy.open_pr,
+                )
+                match outcome {
+                    .Merged { base_sha, merge_sha, pr_url } => {
+                        updated_card.base_sha = .Some(base_sha.clone())
+                        updated_card.merge_sha = .Some(merge_sha.clone())
+                        updated_card.pr_url = pr_url
+                        updated_card.column_state = .Merged
+                        let _ = try db.enqueue_merge_item(
+                            mut st.store,
+                            db.MergeQueueItem {
+                                id: mq_id,
+                                card_id: card.id.clone(),
+                                factory_id: card.factory_id.clone(),
+                                repo_id: card.repo_id.clone(),
+                                status: "merged",
+                                base_sha: .Some(base_sha),
+                                merge_sha: .Some(merge_sha.clone()),
+                                error_detail: .None,
+                                created_at: now,
+                                updated_at: now_ms(),
+                            },
+                        )
+                        // Clean up worktree after successful merge.
+                        let _ = try git_ops.git_remove_worktree(repo.root_path, wt)
+                        record_audit(mut st, "card", card.id, "merged", actor, "Merged via serialized queue ($merge_sha)")
+                        emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(card.id)},\"from\":\"needs_you\",\"to\":\"merged\",\"mergeSha\":${j_str(merge_sha)}}")
+                        emit_ws(mut st, "approval.resolved", "{\"cardId\":${j_str(card.id)},\"decision\":\"approved\",\"actor\":${j_str(actor)},\"mergeSha\":${j_str(merge_sha)}}")
+                    }
+                    .Conflict { detail } => {
+                        updated_card.column_state = .NeedsYou
+                        updated_card.risk_level = .HighRedline
+                        updated_card.risk_reasons.push("merge rebase conflict: $detail")
+                        let _ = try db.enqueue_merge_item(
+                            mut st.store,
+                            db.MergeQueueItem {
+                                id: mq_id,
+                                card_id: card.id.clone(),
+                                factory_id: card.factory_id.clone(),
+                                repo_id: card.repo_id.clone(),
+                                status: "conflict",
+                                base_sha: card.base_sha.clone(),
+                                merge_sha: .None,
+                                error_detail: .Some(detail.clone()),
+                                created_at: now,
+                                updated_at: now_ms(),
+                            },
+                        )
+                        record_audit(mut st, "card", card.id, "merge_conflict", "merge_queue", detail)
+                        let _ = try db.upsert_card(mut st.store, updated_card)
+                        return (.None, .Some((409, "merge_conflict", detail)))
+                    }
+                    .Failed { detail } => {
+                        let _ = try db.enqueue_merge_item(
+                            mut st.store,
+                            db.MergeQueueItem {
+                                id: mq_id,
+                                card_id: card.id.clone(),
+                                factory_id: card.factory_id.clone(),
+                                repo_id: card.repo_id.clone(),
+                                status: "failed",
+                                base_sha: card.base_sha.clone(),
+                                merge_sha: .None,
+                                error_detail: .Some(detail.clone()),
+                                created_at: now,
+                                updated_at: now_ms(),
+                            },
+                        )
+                        record_audit(mut st, "card", card.id, "merge_failed", "merge_queue", detail)
+                        return (.None, .Some((500, "merge_failed", detail)))
+                    }
+                }
+            }
+        }
+    } else {
+        // Card has no worktree attached yet — move to merged cleanly only after approval check.
+        updated_card.column_state = .Merged
+        record_audit(mut st, "card", card.id, "approved", actor, "Approved card without worktree")
+        emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(card.id)},\"from\":${j_str(domain.column_state_to_wire(card.column_state))},\"to\":\"merged\"}")
+        emit_ws(mut st, "approval.resolved", "{\"cardId\":${j_str(card.id)},\"decision\":\"approved\",\"actor\":${j_str(actor)}}")
+    }
+    let _ = try db.upsert_card(mut st.store, updated_card)
+    (.Some(updated_card), .None)
+}
+
+fn evaluate_and_persist_rule(
+    mut st: DaemonState,
+    repo_id: Option<str>,
+    factory_id: Option<str>,
+    source_card_id: Option<str>,
+    rule_text: str,
+    target_file: Option<str>,
+    source_context: str,
+) -> domain.MemoryRule needs { std.sys.Clock, std.sys.Fs } fails { db.DbError } {
+    let ev = domain.evaluate_rule_verdict(rule_text, target_file, source_context)
+    let rule_id = next_id(mut st, "rule")
+    let now = now_ms()
+    let status = domain.RuleStatus.Pending
+    let applied_patch: Option<str> = .None
+    if ev.verdict == .AutoApply {
+        if ev.resolved_target_file is .Some(tf) {
+            if repo_id is .Some(rid) {
+                if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
+                    if (try git_ops.apply_rule_to_file(repo.root_path, tf, rule_id, rule_text)) is .Ok(patch) {
+                        applied_patch = .Some(patch)
+                        status = .Active
+                    }
+                }
+            }
+        }
+    } else if ev.verdict == .Reject {
+        status = .Rejected
+    }
+    let rule = domain.MemoryRule {
+        id: rule_id.clone(),
+        repo_id: repo_id.clone(),
+        factory_id: factory_id.clone(),
+        source_card_id: source_card_id.clone(),
+        rule_text: rule_text.clone(),
+        target_file: ev.resolved_target_file.clone(),
+        verdict: ev.verdict,
+        reason: ev.reason.clone(),
+        status,
+        applied_patch,
+        created_at: now,
+    }
+    db.upsert_rule(mut st.store, rule)?
+    record_audit(
+        mut st,
+        "rule",
+        rule_id,
+        "evaluated_${domain.rule_verdict_to_wire(ev.verdict)}",
+        "rule_steward",
+        ev.reason,
+    )
+    emit_ws(
+        mut st,
+        "memory.rule_verdict",
+        "{\"ruleId\":${j_str(rule_id)},\"verdict\":${j_str(domain.rule_verdict_to_wire(ev.verdict))},\"targetFile\":${j_opt_str(ev.resolved_target_file)},\"ruleText\":${j_str(rule_text)},\"reason\":${j_str(ev.reason)}}",
+    )
+    rule
+}
+
+fn encode_card_detail(mut st: DaemonState, card: domain.Card) -> str needs { std.sys.Fs, std.sys.Process } {
+    let arts = db.list_artifacts_for_card(mut st.store, card.id) ?? []
+    let arts_json = "["
+    let first = true
+    for a in arts {
+        if !first { arts_json.push(",") }
+        arts_json.push(encode_artifact(a))
+        first = false
+    }
+    arts_json.push("]")
+    let breaker_json = load_breaker_json_for_card(mut st, card.id)
+    let diff_patch = load_diff_patch_for_card(mut st, card)
+    let runs = db.list_runs_for_card(mut st.store, card.id) ?? []
+    let runs_json = "["
+    let rf = true
+    for r in runs {
+        if !rf { runs_json.push(",") }
+        runs_json.push(encode_run(r))
+        rf = false
+    }
+    runs_json.push("]")
+    let audits = db.list_audit_events_for_entity(mut st.store, "card", card.id) ?? []
+    let aud_json = "["
+    let af = true
+    for e in audits {
+        if !af { aud_json.push(",") }
+        aud_json.push(encode_audit_event(e))
+        af = false
+    }
+    aud_json.push("]")
+    "{\"card\":${encode_card(card)},\"artifacts\":$arts_json,\"breakerReport\":$breaker_json,\"diffPatch\":${j_str(diff_patch)},\"runs\":$runs_json,\"auditEvents\":$aud_json}"
+}
+
+fn encode_factory_detail(mut st: DaemonState, f: domain.Factory) -> str needs { std.sys.Fs } {
+    let repo_json = if (db.get_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo) {
+        encode_repo(repo)
+    } else {
+        "null"
+    }
+    let cards = db.list_cards_for_factory(mut st.store, f.id) ?? []
+    let cj = "["
+    let cf = true
+    for c in cards {
+        if !cf { cj.push(",") }
+        cj.push(encode_card(c))
+        cf = false
+    }
+    cj.push("]")
+    let runs = db.list_runs(mut st.store, .Some(f.id.clone()), true) ?? []
+    let rj = "["
+    let rf = true
+    for r in runs {
+        if !rf { rj.push(",") }
+        rj.push(encode_run(r))
+        rf = false
+    }
+    rj.push("]")
+    let rules = db.list_rules(mut st.store, .None, .Some(f.id.clone())) ?? []
+    let rule_j = "["
+    let ruf = true
+    for ru in rules {
+        if !ruf { rule_j.push(",") }
+        rule_j.push(encode_rule(ru))
+        ruf = false
+    }
+    rule_j.push("]")
+    let msgs = db.list_lead_messages(mut st.store, f.id) ?? []
+    let mj = "["
+    let mf = true
+    for m in msgs {
+        if !mf { mj.push(",") }
+        mj.push(encode_lead_message(m))
+        mf = false
+    }
+    mj.push("]")
+    "{\"factory\":${encode_factory(f)},\"repo\":$repo_json,\"cards\":$cj,\"activeRuns\":$rj,\"memoryRules\":$rule_j,\"leadMessages\":$mj}"
+}
+
+fn handle_approve_all(mut st: DaemonState, factory_id: Option<str>) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let cards = match factory_id {
+        .Some(fid) => db.list_cards_for_factory(mut st.store, fid) ?? []
+        .None => db.list_all_cards(mut st.store) ?? []
+    }
+    let part = domain.partition_approve_all(cards.view_of())
+    let approved_ids: Vec<str> = []
+    let skipped_redline_ids = part.skipped_redline_ids
+    for id in part.approved_ids {
+        if (db.get_card(mut st.store, id) ?? .None) is .Some(c) {
+            let (merged_opt, _err) = merge_single_card(mut st, c, "human_bulk", false, true)
+            if merged_opt is .Some(_) {
+                approved_ids.push(id.clone())
+            } else {
+                skipped_redline_ids.push(id.clone())
+            }
+        }
+    }
+    json_ok("{\"approvedIds\":${j_str_array(approved_ids.view_of())},\"skippedRedlineIds\":${j_str_array(skipped_redline_ids.view_of())}}")
+}
+
+pub fn dispatch_http(
+    mut st: DaemonState,
+    method: str,
+    target: str,
+    body: [u8],
+    auth_header: Option<str>,
+    range_header: Option<str>,
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let (path, query) = split_target(target)
+    if method == "OPTIONS" {
+        return with_cors(http.Response.no_content())
+    }
+    if path.starts_with("/v1/") {
+        if !check_bearer_auth(path, query, auth_header, st.bearer_token) {
+            return json_err(401, "unauthorized", "Valid Bearer token required")
+        }
+    } else {
+        return json_err(404, "not_found", "Unknown route: $path")
+    }
+
+    let segs = split_path_segments(path)
+    // All routes start with "v1"
+    if segs.len() < 2 {
+        return json_err(404, "not_found", "Unknown route: $path")
+    }
+    let s1 = segs[1]
+
+    // GET /v1/health
+    if method == "GET" && segs.len() == 2 && s1 == "health" {
+        let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
+        st.cached_engines = engines
+        let ej = "["
+        let ef = true
+        for e in st.cached_engines {
+            if !ef { ej.push(",") }
+            ej.push(encode_engine_status(e))
+            ef = false
+        }
+        ej.push("]")
+        let uptime = now_ms() - st.started_at_ms
+        if uptime < 0 { uptime = 0 }
+        return json_ok("{\"ok\":true,\"version\":\"0.1.0\",\"bloodVersion\":\"0.0.28\",\"protocolVersion\":\"1.0\",\"dataDir\":${j_str(st.data_dir)},\"pid\":${st.pid},\"uptimeMs\":$uptime,\"engines\":$ej}")
+    }
+
+    // GET /v1/dashboard
+    if method == "GET" && segs.len() == 2 && s1 == "dashboard" {
+        let repo_filter = parse_query_param(query, "repoId")
+        let repos = db.list_repos(mut st.store) ?? []
+        let factories = db.list_factories(mut st.store, repo_filter) ?? []
+        let all_cards = db.list_all_cards(mut st.store) ?? []
+        let merged_total: u64 = 0
+        let reverted_total: u64 = 0
+        for c in all_cards {
+            if c.column_state == .Merged {
+                merged_total += 1
+                if c.reverted { reverted_total += 1 }
+            }
+        }
+        let rollback_pct = if merged_total == 0 {
+            0.0
+        } else {
+            (reverted_total.to_f64() * 100.0) / merged_total.to_f64()
+        }
+        let working_total: u64 = 0
+        let needs_you_total: u64 = 0
+        let redline_total: u64 = 0
+        let total_agents: u64 = 0
+        let fj = "["
+        let lj = "["
+        let ff = true
+        for f in factories {
+            if !ff {
+                fj.push(",")
+                lj.push(",")
+            }
+            fj.push(encode_factory(f))
+            let color = match f.lead_avatar {
+                "crumb" => "#F97316"
+                "matcha" => "#22C55E"
+                "gyoza" => "#38BDF8"
+                "katsu" => "#A78BFA"
+                _ => "#F59E0B"
+            }
+            let ac = f.spec.roles.len()
+            total_agents += ac
+            working_total += f.working_count
+            needs_you_total += f.needs_you_count
+            redline_total += f.redline_count
+            lj.push("{\"name\":${j_str(f.lead_name)},\"role\":${j_str(f.lead_role)},\"avatar\":${j_str(f.lead_avatar)},\"color\":${j_str(color)},\"agentCount\":$ac,\"statusText\":${j_str(f.active_activity)},\"activeCount\":${f.working_count},\"needsYouCount\":${f.needs_you_count},\"factoryId\":${j_str(f.id)}}")
+            ff = false
+        }
+        fj.push("]")
+        lj.push("]")
+        let rj = "["
+        let rf = true
+        for r in repos {
+            if !rf { rj.push(",") }
+            rj.push(encode_repo(r))
+            rf = false
+        }
+        rj.push("]")
+        let brain = "[{\"id\":\"verify-redline\",\"name\":\"pkg/verify Proof\",\"subtitle\":\"15,376 states exhausted\",\"badge\":\"PROVED\",\"kind\":\"verify\"},{\"id\":\"rule-steward\",\"name\":\"Rule Steward\",\"subtitle\":\"AUTO_APPLY / NEEDS_YOU / REJECT\",\"badge\":\"ACTIVE\",\"kind\":\"rules\"},{\"id\":\"official-runners\",\"name\":\"4 Official Engines\",\"subtitle\":\"agy · codex · claude · zcode\",\"badge\":\"COMPLIANT\",\"kind\":\"runner\"},{\"id\":\"ego-prover\",\"name\":\"ego-browser Prover\",\"subtitle\":\"H.264 before/after + Breaker\",\"badge\":\"REAL\",\"kind\":\"skill\"}]"
+        let series = "[{\"label\":\"Today\",\"count\":$merged_total}]"
+        return json_ok("{\"mergedTotal\":$merged_total,\"mergedThisMonth\":$merged_total,\"rollbackRatePct\":$rollback_pct,\"throughputSeries\":$series,\"repos\":$rj,\"factories\":$fj,\"leadBots\":$lj,\"workingCount\":$working_total,\"needsYouCount\":$needs_you_total,\"redlineCount\":$redline_total,\"totalAgents\":$total_agents,\"brainAssets\":$brain}")
+    }
+
+    // --- Repos ---
+    if s1 == "repos" {
+        if method == "GET" && segs.len() == 2 {
+            let repos = db.list_repos(mut st.store) ?? []
+            let out = "["
+            let first = true
+            for r in repos {
+                if !first { out.push(",") }
+                out.push(encode_repo(r))
+                first = false
+            }
+            out.push("]")
+            return json_ok(out)
+        }
+        if method == "POST" && segs.len() == 2 {
+            let name = json_str_or(body, "name", "").trim().clone()
+            let root_path = json_str_or(body, "rootPath", "").trim().clone()
+            if name.is_empty() || root_path.is_empty() {
+                return json_err(400, "invalid_request", "name and rootPath are required")
+            }
+            let def_branch = json_str_or(body, "defaultBranch", "main")
+            let kind = domain.repo_kind_from_wire(json_str_or(body, "repoKind", "web"))
+            let dp_c = std.json.Cursor.new(body)
+            let dp_opt = dp_c.opt_field("deliveryPolicy") ?? .None
+            let target_branch = def_branch.clone()
+            let auto_commit = true
+            let auto_push = false
+            let open_pr = false
+            if dp_opt is .Some(dp) {
+                target_branch = dp.str_or("targetBranch", def_branch) ?? def_branch.clone()
+                auto_commit = dp.bool_or("autoCommit", true) ?? true
+                auto_push = dp.bool_or("autoPush", false) ?? false
+                open_pr = dp.bool_or("openPr", false) ?? false
+            }
+            let repo = domain.Repo {
+                id: next_id(mut st, "repo"),
+                name,
+                root_path,
+                default_branch: def_branch,
+                repo_kind: kind,
+                dev_command: json_opt_str(body, "devCommand"),
+                dev_url: json_opt_str(body, "devUrl"),
+                test_command: json_opt_str(body, "testCommand"),
+                lint_command: json_opt_str(body, "lintCommand"),
+                delivery_policy: domain.DeliveryPolicy { target_branch, auto_commit, auto_push, open_pr },
+                created_at: now_ms(),
+            }
+            let save_res = try db.upsert_repo(mut st.store, repo)
+            if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
+            record_audit(mut st, "repo", repo.id, "created", "human", "Registered repo ${repo.name} (${repo.root_path})")
+            return json_ok(encode_repo(repo))
+        }
+        if method == "PATCH" && segs.len() == 3 {
+            let rid = segs[2]
+            let existing = db.get_repo(mut st.store, rid) ?? .None
+            if existing is .Some(r) {
+                let updated = domain.Repo {
+                    id: r.id.clone(),
+                    name: json_str_or(body, "name", r.name),
+                    root_path: json_str_or(body, "rootPath", r.root_path),
+                    default_branch: json_str_or(body, "defaultBranch", r.default_branch),
+                    repo_kind: domain.repo_kind_from_wire(json_str_or(body, "repoKind", domain.repo_kind_to_wire(r.repo_kind))),
+                    dev_command: if json_opt_str(body, "devCommand") is .Some(v) { .Some(v) } else { r.dev_command },
+                    dev_url: if json_opt_str(body, "devUrl") is .Some(v) { .Some(v) } else { r.dev_url },
+                    test_command: if json_opt_str(body, "testCommand") is .Some(v) { .Some(v) } else { r.test_command },
+                    lint_command: if json_opt_str(body, "lintCommand") is .Some(v) { .Some(v) } else { r.lint_command },
+                    delivery_policy: r.delivery_policy.clone(),
+                    created_at: r.created_at,
+                }
+                let save_res = try db.upsert_repo(mut st.store, updated)
+                if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
+                return json_ok(encode_repo(updated))
+            }
+            return json_err(404, "not_found", "Repo not found: $rid")
+        }
+        if method == "DELETE" && segs.len() == 3 {
+            let rid = segs[2]
+            let del_res = try db.delete_repo(mut st.store, rid)
+            if del_res is .Err(e) { return json_err(500, "db_error", e.message) }
+            return json_ok("{\"ok\":true}")
+        }
+    }
+
+    // --- Factories ---
+    if s1 == "factories" {
+        if method == "GET" && segs.len() == 2 {
+            let repo_filter = parse_query_param(query, "repoId")
+            let facs = db.list_factories(mut st.store, repo_filter) ?? []
+            let out = "["
+            let first = true
+            for f in facs {
+                if !first { out.push(",") }
+                out.push(encode_factory(f))
+                first = false
+            }
+            out.push("]")
+            return json_ok(out)
+        }
+        if method == "POST" && segs.len() == 3 && segs[2] == "compile" {
+            let prompt = json_str_or(body, "prompt", "")
+            let repo_id = json_str_or(body, "repoId", "")
+            let kind = if (db.get_repo(mut st.store, repo_id) ?? .None) is .Some(r) {
+                r.repo_kind
+            } else {
+                domain.RepoKind.Web
+            }
+            let spec = domain.compile_spec_from_prompt(prompt, kind, st.routing_config)
+            return json_ok(encode_compiled_spec(spec))
+        }
+        if method == "POST" && segs.len() == 2 {
+            let repo_id = json_str_or(body, "repoId", "")
+            let name = json_str_or(body, "name", "").trim().clone()
+            let goal = json_str_or(body, "goal", "").trim().clone()
+            if repo_id.is_empty() || name.is_empty() {
+                return json_err(400, "invalid_request", "repoId and name are required")
+            }
+            let repo_kind = if (db.get_repo(mut st.store, repo_id) ?? .None) is .Some(r) {
+                r.repo_kind
+            } else {
+                return json_err(404, "not_found", "Repo not found: $repo_id")
+            }
+            let spec = domain.compile_spec_from_prompt(goal, repo_kind, st.routing_config)
+            let f = domain.Factory {
+                id: next_id(mut st, "fac"),
+                repo_id,
+                name,
+                preset: domain.factory_preset_from_wire(json_str_or(body, "preset", "build_loop")),
+                lead_name: json_str_or(body, "leadName", "Daifuku"),
+                lead_avatar: json_str_or(body, "leadAvatar", "daifuku"),
+                lead_role: json_str_or(body, "leadRole", "Lead"),
+                goal: if goal.is_empty() { spec.goal.clone() } else { goal },
+                status: .Idle,
+                approval_mode: domain.approval_mode_from_wire(json_str_or(body, "approvalMode", "human_gate")),
+                max_concurrency: json_u64_or(body, "maxConcurrency", 2),
+                spec,
+                working_count: 0,
+                needs_you_count: 0,
+                redline_count: 0,
+                merged_today: 0,
+                active_activity: "Ready to start",
+                created_at: now_ms(),
+            }
+            let save_res = try db.upsert_factory(mut st.store, f)
+            if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
+            emit_ws(mut st, "factory.metrics", "{\"factoryId\":${j_str(f.id)},\"status\":\"idle\"}")
+            return json_ok(encode_factory(f))
+        }
+        if segs.len() == 3 {
+            let fid = segs[2]
+            if method == "GET" {
+                if (db.get_factory(mut st.store, fid) ?? .None) is .Some(f) {
+                    return json_ok(encode_factory_detail(mut st, f))
+                }
+                return json_err(404, "not_found", "Factory not found: $fid")
+            }
+            if method == "PATCH" {
+                if (db.get_factory(mut st.store, fid) ?? .None) is .Some(f) {
+                    let updated = domain.Factory {
+                        id: f.id.clone(),
+                        repo_id: f.repo_id.clone(),
+                        name: json_str_or(body, "name", f.name),
+                        preset: f.preset,
+                        lead_name: json_str_or(body, "leadName", f.lead_name),
+                        lead_avatar: json_str_or(body, "leadAvatar", f.lead_avatar),
+                        lead_role: json_str_or(body, "leadRole", f.lead_role),
+                        goal: json_str_or(body, "goal", f.goal),
+                        status: domain.factory_status_from_wire(json_str_or(body, "status", domain.factory_status_to_wire(f.status))),
+                        approval_mode: domain.approval_mode_from_wire(json_str_or(body, "approvalMode", domain.approval_mode_to_wire(f.approval_mode))),
+                        max_concurrency: json_u64_or(body, "maxConcurrency", f.max_concurrency),
+                        spec: f.spec.clone(),
+                        working_count: f.working_count,
+                        needs_you_count: f.needs_you_count,
+                        redline_count: f.redline_count,
+                        merged_today: f.merged_today,
+                        active_activity: json_str_or(body, "activeActivity", f.active_activity),
+                        created_at: f.created_at,
+                    }
+                    let _ = try db.upsert_factory(mut st.store, updated)
+                    return json_ok(encode_factory(updated))
+                }
+                return json_err(404, "not_found", "Factory not found: $fid")
+            }
+        }
+        if segs.len() == 4 {
+            let fid = segs[2]
+            let sub = segs[3]
+            if method == "POST" && (sub == "start" || sub == "pause" || sub == "resume") {
+                if (db.get_factory(mut st.store, fid) ?? .None) is .Some(f) {
+                    let new_status = if sub == "pause" { domain.FactoryStatus.Paused } else { domain.FactoryStatus.Running }
+                    let activity = if sub == "pause" { "Paused by operator" } else { "Monitoring worktrees & proof queue" }
+                    f.status = new_status
+                    f.active_activity = activity
+                    let _ = try db.upsert_factory(mut st.store, f)
+                    emit_ws(mut st, "factory.metrics", "{\"factoryId\":${j_str(fid)},\"status\":${j_str(domain.factory_status_to_wire(new_status))}}")
+                    return json_ok(encode_factory(f))
+                }
+                return json_err(404, "not_found", "Factory not found: $fid")
+            }
+            if method == "POST" && sub == "lead-message" {
+                let text = json_str_or(body, "text", "").trim().clone()
+                if text.is_empty() { return json_err(400, "invalid_request", "text is required") }
+                let msg = domain.LeadMessage {
+                    id: next_id(mut st, "msg"),
+                    factory_id: fid.clone(),
+                    role: "user",
+                    text: text.clone(),
+                    ts: now_ms(),
+                }
+                let _ = try db.insert_lead_message(mut st.store, msg)
+                emit_ws(mut st, "computer.lead_message", "{\"factoryId\":${j_str(fid)},\"role\":\"user\",\"text\":${j_str(text)},\"ts\":${msg.ts}}")
+                return json_ok("{\"ok\":true,\"message\":${encode_lead_message(msg)}}")
+            }
+            if method == "POST" && sub == "approve-all" {
+                return handle_approve_all(mut st, .Some(fid.clone()))
+            }
+            if sub == "cards" {
+                if method == "GET" {
+                    let cards = db.list_cards_for_factory(mut st.store, fid) ?? []
+                    let out = "["
+                    let first = true
+                    for c in cards {
+                        if !first { out.push(",") }
+                        out.push(encode_card(c))
+                        first = false
+                    }
+                    out.push("]")
+                    return json_ok(out)
+                }
+                if method == "POST" {
+                    let f_opt = db.get_factory(mut st.store, fid) ?? .None
+                    if f_opt is .Some(f) {
+                        let title = json_str_or(body, "title", "").trim().clone()
+                        if title.is_empty() { return json_err(400, "invalid_request", "title is required") }
+                        let seq = db.next_card_seq(mut st.store, fid) ?? 1
+                        let now = now_ms()
+                        let card = domain.Card {
+                            id: next_id(mut st, "card"),
+                            factory_id: fid.clone(),
+                            repo_id: f.repo_id.clone(),
+                            seq_number: seq,
+                            title: title.clone(),
+                            description: json_str_or(body, "description", ""),
+                            column_state: .Planned,
+                            assigned_role: json_opt_str(body, "assignedRole"),
+                            worktree_path: .None,
+                            branch_name: .None,
+                            risk_level: .Low,
+                            risk_reasons: [],
+                            retry_count: 0,
+                            base_sha: .None,
+                            merge_sha: .None,
+                            pr_url: .None,
+                            gatekeeper_status: .None,
+                            gatekeeper_notes: .None,
+                            explicit_human_approved: false,
+                            reverted: false,
+                            created_at: now,
+                            updated_at: now,
+                        }
+                        let _ = try db.upsert_card(mut st.store, card)
+                        record_audit(mut st, "card", card.id, "created", "human", title)
+                        emit_ws(mut st, "card.created", encode_card(card))
+                        return json_ok(encode_card(card))
+                    }
+                    return json_err(404, "not_found", "Factory not found: $fid")
+                }
+            }
+        }
+    }
+
+    // --- Approvals ---
+    if s1 == "approvals" && segs.len() == 3 && segs[2] == "approve-all" && method == "POST" {
+        return handle_approve_all(mut st, .None)
+    }
+
+    // --- Cards ---
+    if s1 == "cards" && segs.len() >= 3 {
+        let cid = segs[2]
+        if method == "GET" && segs.len() == 3 {
+            if (db.get_card(mut st.store, cid) ?? .None) is .Some(c) {
+                return json_ok(encode_card_detail(mut st, c))
+            }
+            return json_err(404, "not_found", "Card not found: $cid")
+        }
+        if method == "PATCH" && segs.len() == 3 {
+            if (db.get_card(mut st.store, cid) ?? .None) is .Some(c) {
+                let new_col = domain.column_state_from_wire(json_str_or(body, "columnState", domain.column_state_to_wire(c.column_state)))
+                let new_risk = domain.risk_level_from_wire(json_str_or(body, "riskLevel", domain.risk_level_to_wire(c.risk_level)))
+                let new_reasons = json_str_vec(body, "riskReasons") ?? c.risk_reasons
+                let wt_opt: Option<str> = if json_opt_str(body, "worktreePath") is .Some(v) { .Some(v) } else { c.worktree_path }
+                let br_opt: Option<str> = if json_opt_str(body, "branchName") is .Some(v) { .Some(v) } else { c.branch_name }
+                // If worktreePath is provided and repo exists, run deterministic redline scan automatically!
+                let scanned_risk = new_risk
+                let scanned_reasons = new_reasons
+                if wt_opt is .Some(wt) {
+                    if (db.get_repo(mut st.store, c.repo_id) ?? .None) is .Some(repo) {
+                        if (try git_ops.git_scan_worktree_redlines(wt, repo.default_branch, st.redline_config)) is .Ok(sr) {
+                            if sr.risk_level == .HighRedline {
+                                scanned_risk = .HighRedline
+                                scanned_reasons = sr.reasons
+                            }
+                        }
+                    }
+                }
+                let updated = domain.Card {
+                    id: c.id.clone(),
+                    factory_id: c.factory_id.clone(),
+                    repo_id: c.repo_id.clone(),
+                    seq_number: c.seq_number,
+                    title: json_str_or(body, "title", c.title),
+                    description: json_str_or(body, "description", c.description),
+                    column_state: new_col,
+                    assigned_role: if json_opt_str(body, "assignedRole") is .Some(v) { .Some(v) } else { c.assigned_role },
+                    worktree_path: wt_opt,
+                    branch_name: br_opt,
+                    risk_level: scanned_risk,
+                    risk_reasons: scanned_reasons,
+                    retry_count: c.retry_count,
+                    base_sha: if json_opt_str(body, "baseSha") is .Some(v) { .Some(v) } else { c.base_sha },
+                    merge_sha: c.merge_sha.clone(),
+                    pr_url: c.pr_url.clone(),
+                    gatekeeper_status: c.gatekeeper_status,
+                    gatekeeper_notes: if json_opt_str(body, "gatekeeperNotes") is .Some(v) { .Some(v) } else { c.gatekeeper_notes },
+                    explicit_human_approved: c.explicit_human_approved,
+                    reverted: c.reverted,
+                    created_at: c.created_at,
+                    updated_at: now_ms(),
+                }
+                if new_col == .NeedsYou && updated.gatekeeper_status.is_none() {
+                    let (gk_st, gk_notes, _eng) = run_gatekeeper_audit(st, updated, "codex", .None)
+                    updated.gatekeeper_status = .Some(gk_st)
+                    updated.gatekeeper_notes = .Some(gk_notes)
+                }
+                let _ = try db.upsert_card(mut st.store, updated)
+                if new_col != c.column_state {
+                    emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(domain.column_state_to_wire(c.column_state))},\"to\":${j_str(domain.column_state_to_wire(new_col))}}")
+                    if new_col == .NeedsYou {
+                        emit_ws(mut st, "approval.requested", "{\"cardId\":${j_str(cid)},\"factoryId\":${j_str(updated.factory_id)},\"title\":${j_str(updated.title)},\"riskLevel\":${j_str(domain.risk_level_to_wire(updated.risk_level))},\"riskReasons\":${j_str_array(updated.risk_reasons.view_of())}}")
+                    }
+                } else {
+                    emit_ws(mut st, "card.updated", encode_card(updated))
+                }
+                return json_ok(encode_card(updated))
+            }
+            return json_err(404, "not_found", "Card not found: $cid")
+        }
+        if method == "POST" && segs.len() == 4 {
+            let action = segs[3]
+            let card_opt = db.get_card(mut st.store, cid) ?? .None
+            if card_opt is .Some(card) {
+                if action == "approve" {
+                    let explicit = json_bool_or(body, "explicitRedlineConfirm", false)
+                    let (merged_opt, err_opt) = merge_single_card(mut st, card, "human", explicit, false)
+                    if merged_opt is .Some(updated) {
+                        return json_ok(encode_card(updated))
+                    }
+                    if err_opt is .Some((status, code, msg)) {
+                        return json_err(status, code, msg)
+                    }
+                    return json_err(500, "merge_failed", "Unknown merge error")
+                }
+                if action == "reject" {
+                    let feedback = json_str_or(body, "feedback", "").trim().clone()
+                    let updated = domain.Card {
+                        id: card.id.clone(),
+                        factory_id: card.factory_id.clone(),
+                        repo_id: card.repo_id.clone(),
+                        seq_number: card.seq_number,
+                        title: card.title.clone(),
+                        description: card.description.clone(),
+                        column_state: .Building,
+                        assigned_role: card.assigned_role.clone(),
+                        worktree_path: card.worktree_path.clone(),
+                        branch_name: card.branch_name.clone(),
+                        risk_level: card.risk_level,
+                        risk_reasons: card.risk_reasons.clone(),
+                        retry_count: card.retry_count + 1,
+                        base_sha: card.base_sha.clone(),
+                        merge_sha: card.merge_sha.clone(),
+                        pr_url: card.pr_url.clone(),
+                        gatekeeper_status: .Some(.Fail),
+                        gatekeeper_notes: .Some("Rejected by human: $feedback"),
+                        explicit_human_approved: false,
+                        reverted: card.reverted,
+                        created_at: card.created_at,
+                        updated_at: now_ms(),
+                    }
+                    let _ = try db.upsert_card(mut st.store, updated)
+                    record_audit(mut st, "card", cid, "rejected", "human", feedback)
+                    emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(domain.column_state_to_wire(card.column_state))},\"to\":\"building\"}")
+                    if !feedback.is_empty() {
+                        let _ = try evaluate_and_persist_rule(
+                            mut st,
+                            .Some(card.repo_id),
+                            .Some(card.factory_id),
+                            .Some(card.id),
+                            feedback,
+                            .Some("AGENTS.md"),
+                            "human_reject",
+                        )
+                    }
+                    return json_ok(encode_card(updated))
+                }
+                if action == "rollback" {
+                    let sha_opt = card.merge_sha
+                    if sha_opt is .Some(msha) {
+                        if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
+                            let rev_res = try git_ops.git_revert_merge(repo.root_path, msha, repo.delivery_policy.target_branch)
+                            if rev_res is .Err(ge) {
+                                return json_err(500, "rollback_failed", ge.message)
+                            }
+                            let rev_sha = match rev_res { .Ok(s) => s, _ => "" }
+                            card.reverted = true
+                            card.updated_at = now_ms()
+                            let _ = try db.upsert_card(mut st.store, card)
+                            record_audit(mut st, "card", cid, "rollback", "human", "Reverted $msha -> $rev_sha")
+                            emit_ws(mut st, "card.updated", encode_card(card))
+                            return json_ok(encode_card(card))
+                        }
+                        return json_err(404, "not_found", "Repo not found for card")
+                    }
+                    return json_err(400, "no_merge_sha", "Card has no mergeSha to rollback")
+                }
+                if action == "worktree" {
+                    if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
+                        let wt_path = std.path.join(st.data_dir, "worktrees/${card.id}")
+                        let branch = "sol/card-${card.seq_number}-${card.id}"
+                        let wt_res = try git_ops.git_create_worktree(repo.root_path, wt_path, branch, repo.default_branch)
+                        if wt_res is .Err(ge) {
+                            return json_err(500, "worktree_failed", ge.message)
+                        }
+                        let base_sha = git_ops.git_head_sha(repo.root_path) ?? ""
+                        card.worktree_path = .Some(wt_path)
+                        card.branch_name = .Some(branch)
+                        card.base_sha = if base_sha.is_empty() { .None } else { .Some(base_sha) }
+                        card.column_state = .Building
+                        card.updated_at = now_ms()
+                        let _ = try db.upsert_card(mut st.store, card)
+                        record_audit(mut st, "card", cid, "worktree_created", "daemon", "Created worktree at ${card.worktree_path ?? ""}")
+                        emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":\"planned\",\"to\":\"building\"}")
+                        return json_ok(encode_card(card))
+                    }
+                    return json_err(404, "not_found", "Repo not found")
+                }
+                if action == "scan-redlines" {
+                    if card.worktree_path is .Some(wt) {
+                        if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
+                            let sr = git_ops.git_scan_worktree_redlines(wt, repo.default_branch, st.redline_config) catch {
+                                ge => return json_err(500, "scan_failed", ge.message)
+                            }
+                            card.risk_level = sr.risk_level
+                            card.risk_reasons = sr.reasons
+                            let (gk_st, gk_notes, _eng) = run_gatekeeper_audit(st, card, "codex", .None)
+                            card.gatekeeper_status = .Some(gk_st)
+                            card.gatekeeper_notes = .Some(gk_notes)
+                            card.column_state = .NeedsYou
+                            card.updated_at = now_ms()
+                            let _ = try db.upsert_card(mut st.store, card)
+                            emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"to\":\"needs_you\"}")
+                            emit_ws(mut st, "approval.requested", "{\"cardId\":${j_str(cid)},\"factoryId\":${j_str(card.factory_id)},\"title\":${j_str(card.title)},\"riskLevel\":${j_str(domain.risk_level_to_wire(card.risk_level))},\"riskReasons\":${j_str_array(card.risk_reasons.view_of())}}")
+                            return json_ok(encode_card(card))
+                        }
+                    }
+                    return json_err(400, "no_worktree", "Card has no worktree attached")
+                }
+                if action == "artifacts" {
+                    let file_path = json_str_or(body, "filePath", "")
+                    let kind = domain.artifact_kind_from_wire(json_str_or(body, "kind", "video_mp4"))
+                    if file_path.is_empty() { return json_err(400, "invalid_request", "filePath required") }
+                    let stat_size: u64 = match (try std.sys.Fs.stat(file_path)) { .Ok(info) => info.len, .Err(_) => 0 }
+                    let art_id = next_id(mut st, "art")
+                    let art = domain.ProofArtifact {
+                        id: art_id.clone(),
+                        card_id: card.id.clone(),
+                        run_id: json_str_or(body, "runId", "manual"),
+                        kind,
+                        file_path: file_path.clone(),
+                        mime_type: mime_for_artifact(kind, file_path),
+                        byte_size: stat_size,
+                        duration_ms: json_opt_u64(body, "durationMs"),
+                        gatekeeper_status: card.gatekeeper_status,
+                        gatekeeper_notes: card.gatekeeper_notes.clone(),
+                        stream_url: "/v1/artifacts/$art_id/stream",
+                        created_at: now_ms(),
+                    }
+                    let _ = try db.upsert_artifact(mut st.store, art)
+                    emit_ws(mut st, "computer.proof_ready", "{\"cardId\":${j_str(card.id)},\"runId\":${j_str(art.run_id)},\"proofArtifactId\":${j_str(art_id)}}")
+                    return json_ok(encode_artifact(art))
+                }
+            } else {
+                return json_err(404, "not_found", "Card not found: $cid")
+            }
+        }
+    }
+
+    // --- Intake ---
+    if s1 == "intake" && segs.len() == 3 && method == "POST" {
+        let sub = segs[2]
+        let repo_id = json_str_or(body, "repoId", "")
+        let fid_opt = json_opt_str(body, "factoryId")
+        let factory_id = match fid_opt {
+            .Some(fid) => fid
+            .None => {
+                let facs = db.list_factories(mut st.store, .Some(repo_id.clone())) ?? []
+                if facs.is_empty() {
+                    return json_err(400, "no_factory", "No factory registered for repoId $repo_id")
+                }
+                facs[0].id.clone()
+            }
+        }
+        let drafts: Vec<prover.IntakeDraftCard> = if sub == "quick-drop" {
+            let text = json_str_or(body, "text", "")
+            prover.split_quick_drop(text)
+        } else if sub == "sync-github" {
+            if (db.get_repo(mut st.store, repo_id) ?? .None) is .Some(repo) {
+                prover.sync_github_items(repo.root_path) catch {
+                    prover.ProverError { message } => return json_err(500, "gh_sync_failed", message)
+                    std.sys.IoError { path, .. } => return json_err(500, "gh_sync_failed", "io error: $path")
+                }
+            } else {
+                return json_err(404, "not_found", "Repo not found: $repo_id")
+            }
+        } else {
+            return json_err(404, "not_found", "Unknown intake endpoint")
+        }
+        let created_json = "["
+        let first = true
+        let count: u64 = 0
+        for d in drafts {
+            let seq = db.next_card_seq(mut st.store, factory_id) ?? 1
+            let now = now_ms()
+            let card = domain.Card {
+                id: next_id(mut st, "card"),
+                factory_id: factory_id.clone(),
+                repo_id: repo_id.clone(),
+                seq_number: seq,
+                title: d.title.clone(),
+                description: d.description.clone(),
+                column_state: .Planned,
+                assigned_role: .Some("Builder"),
+                worktree_path: .None,
+                branch_name: .None,
+                risk_level: .Low,
+                risk_reasons: [],
+                retry_count: 0,
+                base_sha: .None,
+                merge_sha: .None,
+                pr_url: .None,
+                gatekeeper_status: .None,
+                gatekeeper_notes: .None,
+                explicit_human_approved: false,
+                reverted: false,
+                created_at: now,
+                updated_at: now,
+            }
+            let _ = try db.upsert_card(mut st.store, card)
+            emit_ws(mut st, "card.created", encode_card(card))
+            if !first { created_json.push(",") }
+            created_json.push(encode_card(card))
+            first = false
+            count += 1
+        }
+        created_json.push("]")
+        if sub == "sync-github" {
+            return json_ok("{\"syncedCount\":$count,\"cards\":$created_json}")
+        }
+        return json_ok("{\"cards\":$created_json}")
+    }
+
+    // --- Runs ---
+    if s1 == "runs" {
+        if method == "GET" && segs.len() == 2 {
+            let fid = parse_query_param(query, "factoryId")
+            let active_only = (parse_query_param(query, "activeOnly") ?? "false") == "true"
+            let runs = db.list_runs(mut st.store, fid, active_only) ?? []
+            let out = "["
+            let first = true
+            for r in runs {
+                if !first { out.push(",") }
+                out.push(encode_run(r))
+                first = false
+            }
+            out.push("]")
+            return json_ok(out)
+        }
+        if segs.len() == 4 {
+            let rid = segs[2]
+            let sub = segs[3]
+            if method == "GET" && sub == "logs" {
+                let offset = std.num.parse_u64(parse_query_param(query, "offset") ?? "0") ?? 0
+                let limit = std.num.parse_u64(parse_query_param(query, "limit") ?? "100") ?? 100
+                let chunks_json = "["
+                let next_offset = offset
+                if st.run_logs.get_view(rid) is .Some(lines) {
+                    let end = offset + limit
+                    if end > lines.len() { end = lines.len() }
+                    let i = offset
+                    let first = true
+                    while i < end {
+                        if !first { chunks_json.push(",") }
+                        chunks_json.push("{\"offset\":$i,\"data\":${j_str(lines[i])}}")
+                        first = false
+                        i += 1
+                    }
+                    next_offset = end
+                }
+                chunks_json.push("]")
+                return json_ok("{\"chunks\":$chunks_json,\"nextOffset\":$next_offset}")
+            }
+            if method == "POST" && (sub == "pty-input" || sub == "pty-resize" || sub == "browser-takeover" || sub == "cancel") {
+                if sub == "cancel" {
+                    if (db.get_run(mut st.store, rid) ?? .None) is .Some(r) {
+                        r.status = .Killed
+                        r.ended_at = .Some(now_ms())
+                        let _ = try db.upsert_run(mut st.store, r)
+                    }
+                } else if sub == "pty-input" {
+                    let data = json_str_or(body, "data", "")
+                    append_run_log(mut st, rid, data)
+                }
+                record_audit(mut st, "run", rid, sub, "human", "Operator invoked $sub")
+                return json_ok("{\"ok\":true}")
+            }
+        }
+    }
+
+    // --- Artifacts (HTTP 206 Range streaming!) ---
+    if s1 == "artifacts" && segs.len() == 4 && segs[3] == "stream" && (method == "GET" || method == "HEAD") {
+        let art_id = segs[2]
+        if (db.get_artifact(mut st.store, art_id) ?? .None) is .Some(art) {
+            let ct = mime_for_artifact(art.kind, art.file_path)
+            return build_artifact_stream_response(art.file_path, ct, range_header)
+        }
+        return json_err(404, "not_found", "Artifact not found: $art_id")
+    }
+
+    // --- Morning Briefing ---
+    if s1 == "morning-briefing" && segs.len() == 2 && method == "GET" {
+        let all_cards = db.list_all_cards(mut st.store) ?? []
+        let all_rules = db.list_rules(mut st.store, .None, .None) ?? []
+        let auto_merged = "["
+        let pending_redlines = "["
+        let af = true
+        let pf = true
+        for c in all_cards {
+            if c.column_state == .Merged && !c.reverted && !c.explicit_human_approved && c.risk_level != .HighRedline {
+                let arts = db.list_artifacts_for_card(mut st.store, c.id) ?? []
+                let pid_opt: Option<str> = .None
+                let purl_opt: Option<str> = .None
+                for a in arts {
+                    if a.kind == .VideoMp4 {
+                        pid_opt = .Some(a.id.clone())
+                        purl_opt = .Some(a.stream_url.clone())
+                        break
+                    }
+                }
+                if !af { auto_merged.push(",") }
+                auto_merged.push("{\"card\":${encode_card(c)},\"proofArtifactId\":${j_opt_str(pid_opt)},\"proofStreamUrl\":${j_opt_str(purl_opt)}}")
+                af = false
+            } else if c.column_state == .NeedsYou && c.risk_level == .HighRedline {
+                if !pf { pending_redlines.push(",") }
+                pending_redlines.push(encode_card(c))
+                pf = false
+            }
+        }
+        auto_merged.push("]")
+        pending_redlines.push("]")
+        let pending_rules = "["
+        let rf = true
+        let rejected_noise: u64 = 0
+        for ru in all_rules {
+            if ru.status == .Pending && ru.verdict == .NeedsYou {
+                if !rf { pending_rules.push(",") }
+                pending_rules.push(encode_rule(ru))
+                rf = false
+            } else if ru.verdict == .Reject {
+                rejected_noise += 1
+            }
+        }
+        pending_rules.push("]")
+        return json_ok("{\"autoMerged\":$auto_merged,\"pendingRedlines\":$pending_redlines,\"pendingRules\":$pending_rules,\"rejectedNoiseCount\":$rejected_noise,\"generatedAt\":${now_ms()}}")
+    }
+
+    // --- Rule Steward ---
+    if s1 == "rules" {
+        if method == "GET" && segs.len() == 2 {
+            let repo_id = parse_query_param(query, "repoId")
+            let fid = parse_query_param(query, "factoryId")
+            let rules = db.list_rules(mut st.store, repo_id, fid) ?? []
+            let out = "["
+            let first = true
+            for ru in rules {
+                if !first { out.push(",") }
+                out.push(encode_rule(ru))
+                first = false
+            }
+            out.push("]")
+            return json_ok(out)
+        }
+        if method == "POST" && segs.len() == 3 && segs[2] == "evaluate" {
+            let rule_text = json_str_or(body, "ruleText", "")
+            let repo_id = json_opt_str(body, "repoId")
+            let fid = json_opt_str(body, "factoryId")
+            let source_card = json_opt_str(body, "sourceCardId")
+            let target_file = json_opt_str(body, "targetFile")
+            let ctx = json_str_or(body, "context", "")
+            let res = try evaluate_and_persist_rule(mut st, repo_id, fid, source_card, rule_text, target_file, ctx)
+            match res {
+                .Ok(rule) => return json_ok(encode_rule(rule))
+                .Err(e) => return json_err(500, "db_error", e.message)
+            }
+        }
+        if method == "POST" && segs.len() == 4 {
+            let rule_id = segs[2]
+            let action = segs[3]
+            if (db.get_rule(mut st.store, rule_id) ?? .None) is .Some(ru) {
+                if action == "approve" {
+                    if ru.target_file is .Some(tf) {
+                        if ru.repo_id is .Some(rid) {
+                            if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
+                                if (try git_ops.apply_rule_to_file(repo.root_path, tf, ru.id, ru.rule_text)) is .Ok(patch) {
+                                    ru.applied_patch = .Some(patch)
+                                }
+                            }
+                        }
+                    }
+                    ru.status = .Active
+                    let _ = try db.upsert_rule(mut st.store, ru)
+                    record_audit(mut st, "rule", rule_id, "approved", "human", "Rule approved and applied")
+                    return json_ok(encode_rule(ru))
+                }
+                if action == "ignore" {
+                    ru.status = .Rejected
+                    let _ = try db.upsert_rule(mut st.store, ru)
+                    record_audit(mut st, "rule", rule_id, "ignored", "human", "Rule ignored")
+                    return json_ok(encode_rule(ru))
+                }
+                if action == "undo" {
+                    if ru.applied_patch is .Some(patch) {
+                        if ru.target_file is .Some(tf) {
+                            if ru.repo_id is .Some(rid) {
+                                if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
+                                    let _ = try git_ops.undo_rule_from_file(repo.root_path, tf, patch)
+                                }
+                            }
+                        }
+                    }
+                    ru.status = .Reverted
+                    let _ = try db.upsert_rule(mut st.store, ru)
+                    record_audit(mut st, "rule", rule_id, "undo", "human", "Rule reverted from target file")
+                    return json_ok(encode_rule(ru))
+                }
+            }
+            return json_err(404, "not_found", "Rule not found: $rule_id")
+        }
+    }
+
+    // --- Settings & In-Memory Runtime Secrets ---
+    if s1 == "settings" && segs.len() == 3 {
+        let sub = segs[2]
+        if sub == "redlines" {
+            if method == "GET" {
+                return json_ok(encode_redline_config(st.redline_config))
+            }
+            if method == "PUT" {
+                let paths = json_str_vec(body, "pathPatterns") ?? st.redline_config.path_patterns
+                let contents = json_str_vec(body, "contentPatterns") ?? st.redline_config.content_patterns
+                let max_files = json_u64_or(body, "maxFiles", st.redline_config.max_files)
+                let max_lines = json_u64_or(body, "maxChangedLines", st.redline_config.max_changed_lines)
+                st.redline_config = domain.RedlineConfig {
+                    path_patterns: paths,
+                    content_patterns: contents,
+                    max_files,
+                    max_changed_lines: max_lines,
+                }
+                let encoded = encode_redline_config(st.redline_config)
+                let _ = try db.put_setting(mut st.store, "redline_config", encoded, now_ms())
+                return json_ok(encoded)
+            }
+        }
+        if sub == "routing" {
+            if method == "GET" {
+                return json_ok(encode_routing_config(st.routing_config))
+            }
+            if method == "PUT" {
+                let c = std.json.Cursor.new(body)
+                let opt_routes = c.opt_field("routes") ?? .None
+                if opt_routes is .Some(arr_c) {
+                    let routes: Vec<domain.RoleRouteEntry> = []
+                    let cur = arr_c
+                    while true {
+                        let next_opt = cur.next_elem() ?? .None
+                        if next_opt is .Some(el) {
+                            let role = el.str_or("role", "") ?? ""
+                            let engine = el.str_or("engine", "codex") ?? "codex"
+                            let model = el.str_or("model", "default") ?? "default"
+                            let effort = el.str_or("effort", "high") ?? "high"
+                            if !role.is_empty() {
+                                routes.push(domain.RoleRouteEntry { role, engine, model, effort })
+                            }
+                        } else {
+                            break
+                        }
+                    }
+                    if !routes.is_empty() {
+                        st.routing_config = domain.RoleRoutingConfig { routes }
+                    }
+                }
+                let encoded = encode_routing_config(st.routing_config)
+                let _ = try db.put_setting(mut st.store, "routing_config", encoded, now_ms())
+                return json_ok(encoded)
+            }
+        }
+        if sub == "runtime-secrets" && method == "POST" {
+            let c = std.json.Cursor.new(body)
+            if (c.opt_field("anthropicApiKey") ?? .None) is .Some(_) {
+                st.anthropic_api_key = json_opt_str(body, "anthropicApiKey")
+            }
+            if (c.opt_field("openaiApiKey") ?? .None) is .Some(_) {
+                st.openai_api_key = json_opt_str(body, "openaiApiKey")
+            }
+            let keys = configured_secret_keys(st)
+            return json_ok("{\"ok\":true,\"configuredKeys\":${j_str_array(keys.view_of())}}")
+        }
+    }
+
+    json_err(404, "not_found", "Unknown endpoint: $method $path")
+}

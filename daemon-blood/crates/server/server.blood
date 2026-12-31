@@ -1,0 +1,361 @@
+namespace server
+
+pub linear struct WsClient {
+    pub fd: std.os.Fd
+    pub rx: std.bytes.Bytes
+    pub alive: bool
+}
+
+pub fn close_ws_client(move c: WsClient) needs { std.sys.Net } {
+    let WsClient { fd, .. } = move c
+    let _ = try std.sys.Net.close(move fd)
+}
+
+pub fn send_ws_text(mut c: WsClient, text: str) needs { std.sys.Net } {
+    if !c.alive { return }
+    let frame = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str(text).view_of(), .None)
+    let res = try std.sys.Net.send(c.fd, frame.view_of())
+    if res is .Err(_) {
+        c.alive = false
+    }
+}
+
+pub fn poll_ws_client(mut c: WsClient, mut st: DaemonState) needs { std.sys.Clock, std.sys.Net } {
+    if !c.alive { return }
+    let recv_res = try std.sys.Net.recv_upto(c.fd, mut c.rx, 8192)
+    match recv_res {
+        .Ok(n) => {
+            if n == 0 {
+                c.alive = false
+                return
+            }
+        }
+        .Err(ioe) => {
+            let code = http.errno_of(ioe)
+            if code != 35 && code != 11 {
+                c.alive = false
+                return
+            }
+        }
+    }
+    let offset: u64 = 0
+    while offset < c.rx.len() {
+        let view_slice = c.rx.view_of()
+        let rem = view_slice[offset..view_slice.len()]
+        match http.ws_decode_frame(rem, 1_048_576) {
+            .Incomplete => break
+            .Malformed | .TooLarge { .. } => {
+                c.alive = false
+                break
+            }
+            .Frame { frame, consumed } => {
+                offset += consumed
+                if frame.opcode == http.WS_OPCODE_CLOSE {
+                    let close_frame = http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, [], .None)
+                    let _ = try std.sys.Net.send(c.fd, close_frame.view_of())
+                    c.alive = false
+                    break
+                } else if frame.opcode == http.WS_OPCODE_PING {
+                    let pong = http.ws_encode_frame(true, http.WS_OPCODE_PONG, frame.payload.view_of(), .None)
+                    let _ = try std.sys.Net.send(c.fd, pong.view_of())
+                } else if frame.opcode == http.WS_OPCODE_TEXT {
+                    let msg_type = json_str_or(frame.payload.view_of(), "type", "")
+                    if msg_type == "ping" {
+                        send_ws_text(mut c, "{\"type\":\"pong\",\"ts\":${now_ms()}}")
+                    } else if msg_type == "pty.input" {
+                        let rid = json_str_or(frame.payload.view_of(), "runId", "")
+                        let data = json_str_or(frame.payload.view_of(), "data", "")
+                        if !rid.is_empty() && !data.is_empty() {
+                            append_run_log(mut st, rid, data)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if offset > 0 {
+        let keep = std.bytes.Bytes.new()
+        let full = c.rx.view_of()
+        if offset < full.len() {
+            keep.push_bytes(full[offset..full.len()])
+        }
+        c.rx = keep
+    }
+}
+
+fn find_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len() < 4 { return .None }
+    let i: u64 = 0
+    while i + 3 < buf.len() {
+        if buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10 {
+            return .Some(i + 4)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn parse_http_headers(header_text: str) -> (str, str, std.Map<str, str>) {
+    let headers: std.Map<str, str> = std.Map.new()
+    let method = "GET"
+    let target = "/"
+    let first = true
+    for raw_line in header_text.split("\r\n") {
+        if first {
+            first = false
+            let parts = raw_line.split(" ")
+            if parts.len() >= 2 {
+                method = parts[0].trim().clone()
+                target = parts[1].trim().clone()
+            }
+        } else if !raw_line.is_empty() {
+            if (try raw_line.find(":")) is .Ok(col) {
+                let k = std.text.ascii_lower_str(raw_line[0..col].trim().clone())
+                let v = raw_line[col + 1..raw_line.len()].trim().clone()
+                headers.insert(k, v)
+            }
+        }
+    }
+    (method, target, headers)
+}
+
+fn send_all_bytes(fd: std.os.Fd, data: [u8]) needs { std.sys.Clock, std.sys.Net } {
+    let sent: u64 = 0
+    let attempts: u64 = 0
+    while sent < data.len() && attempts < 2000 {
+        let res = try std.sys.Net.send(fd, data[sent..data.len()])
+        match res {
+            .Ok(()) => {
+                sent = data.len()
+            }
+            .Err(ioe) => {
+                let code = http.errno_of(ioe)
+                if code == 35 || code == 11 {
+                    std.time.sleep(std.time.millis(1))
+                    attempts += 1
+                } else {
+                    return
+                }
+            }
+        }
+    }
+}
+
+fn handle_accepted_socket(
+    move fd: std.os.Fd,
+    mut st: DaemonState,
+    date: [u8],
+) -> Option<WsClient> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } {
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let head_end_opt: Option<u64> = .None
+    let tries: u64 = 0
+    while head_end_opt.is_none() && tries < 200 {
+        let r = try std.sys.Net.recv_upto(fd, mut buf, 16384)
+        match r {
+            .Ok(n) => {
+                if n == 0 {
+                    let _ = try std.sys.Net.close(move fd)
+                    return .None
+                }
+                head_end_opt = find_header_end(buf.view_of())
+            }
+            .Err(ioe) => {
+                let code = http.errno_of(ioe)
+                if code == 35 || code == 11 {
+                    std.time.sleep(std.time.millis(2))
+                    tries += 1
+                } else {
+                    let _ = try std.sys.Net.close(move fd)
+                    return .None
+                }
+            }
+        }
+    }
+    let head_end = match head_end_opt {
+        .Some(he) => he
+        .None => {
+            let _ = try std.sys.Net.close(move fd)
+            return .None
+        }
+    }
+    let head_bytes = buf.view_of()[0..head_end]
+    let head_str = std.text.from_utf8_slice(head_bytes) ?? ""
+    let (method, target, headers) = parse_http_headers(head_str)
+    let content_len: u64 = match headers.get_view("content-length") {
+        .Some(v) => std.num.parse_u64(v.to_owned()) ?? 0
+        .None => 0
+    }
+    if content_len > 8_388_608 {
+        let tx = std.bytes.Bytes.new()
+        let resp = json_err(413, "payload_too_large", "Request body exceeds 8 MiB limit")
+        http.write_response(mut tx, move resp, date, true, .Full)
+        send_all_bytes(fd, tx.view_of())
+        let _ = try std.sys.Net.close(move fd)
+        return .None
+    }
+    let body_tries: u64 = 0
+    while buf.len() < head_end + content_len && body_tries < 500 {
+        let r = try std.sys.Net.recv_upto(fd, mut buf, 65536)
+        match r {
+            .Ok(n) => {
+                if n == 0 { break }
+            }
+            .Err(ioe) => {
+                let code = http.errno_of(ioe)
+                if code == 35 || code == 11 {
+                    std.time.sleep(std.time.millis(2))
+                    body_tries += 1
+                } else {
+                    break
+                }
+            }
+        }
+    }
+    let full = buf.view_of()
+    let body_end = head_end + content_len
+    if body_end > full.len() { body_end = full.len() }
+    let body_slice = full[head_end..body_end]
+
+    let auth_header: Option<str> = match headers.get_view("authorization") {
+        .Some(v) => .Some(v.to_owned())
+        .None => .None
+    }
+    let range_header: Option<str> = match headers.get_view("range") {
+        .Some(v) => .Some(v.to_owned())
+        .None => .None
+    }
+    let (path, query) = split_target(target)
+    let is_ws_upgrade = match headers.get_view("upgrade") {
+        .Some(v) => std.text.ascii_lower_str(v.to_owned()) == "websocket"
+        .None => false
+    }
+
+    // Real RFC 6455 WebSocket Upgrade on GET /v1/ws?token=<token>
+    if method == "GET" && path == "/v1/ws" && is_ws_upgrade {
+        let tx = std.bytes.Bytes.new()
+        if !check_bearer_auth(path, query, auth_header, st.bearer_token) {
+            let unauth = json_err(401, "unauthorized", "Valid Bearer or ?token= required for WebSocket")
+            http.write_response(mut tx, move unauth, date, true, .Full)
+            send_all_bytes(fd, tx.view_of())
+            let _ = try std.sys.Net.close(move fd)
+            return .None
+        }
+        let ws_key_opt: Option<str> = match headers.get_view("sec-websocket-key") {
+            .Some(v) => .Some(v.to_owned())
+            .None => .None
+        }
+        if ws_key_opt is .Some(ws_key) {
+            let upgraded = http.write_websocket_upgrade(mut tx, ws_key, "", date)
+            if upgraded {
+                send_all_bytes(fd, tx.view_of())
+                let leftover = std.bytes.Bytes.new()
+                if body_end < full.len() {
+                    leftover.push_bytes(full[body_end..full.len()])
+                }
+                let client = WsClient { fd, rx: leftover, alive: true }
+                send_ws_text(mut client, encode_ws_envelope(st.ws_seq, now_ms(), "factory.metrics", "{\"ready\":true}"))
+                return .Some(client)
+            }
+        }
+        let bad = json_err(400, "bad_websocket_upgrade", "Missing Sec-WebSocket-Key")
+        http.write_response(mut tx, move bad, date, true, .Full)
+        send_all_bytes(fd, tx.view_of())
+        let _ = try std.sys.Net.close(move fd)
+        return .None
+    }
+
+    let resp = dispatch_http(mut st, method, target, body_slice, auth_header, range_header)
+    let mode = if method == "HEAD" { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+    let tx = std.bytes.Bytes.new()
+    http.write_response(mut tx, move resp, date, true, mode)
+    send_all_bytes(fd, tx.view_of())
+    let _ = try std.sys.Net.close(move fd)
+    .None
+}
+
+pub fn run_daemon_server(
+    host: str,
+    requested_port: u16,
+    data_dir: str,
+    bearer_token: str,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, db.DbError } {
+    std.sys.Fs.make_dir_all(data_dir)?
+    let db_path = std.path.join(data_dir, "factory.db")
+    let store = db.open_file(db_path)?
+    let st = init_daemon_state(move store, data_dir, bearer_token)
+
+    let listener_res = try http.listen_on(http.LOOPBACK, requested_port)
+    let listener = match listener_res {
+        .Ok(l) => l
+        .Err(e) => {
+            close_daemon_state(move st)
+            fail e
+        }
+    }
+    let port_res = try std.sys.Net.local_port(listener)
+    let actual_port = match port_res {
+        .Ok(p) => p
+        .Err(e) => {
+            let _ = try std.sys.Net.close(move listener)
+            close_daemon_state(move st)
+            fail e
+        }
+    }
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    let date_cache = http.DateCache.new()
+    let ws_clients: Vec<WsClient> = Vec.new_linear()
+
+    // Emit the ONE exact readiness JSON line on stdout (NEVER logs bearer token!).
+    let ready_line = "{\"ready\":true,\"host\":${j_str(host)},\"port\":$actual_port,\"protocolVersion\":\"1.0\",\"pid\":${st.pid}}\n"
+    let wr_res = try std.sys.Stdio.write_out(std.bytes.of_str(ready_line).view_of())
+    if wr_res is .Err(e) {
+        let _ = try std.sys.Net.close(move listener)
+        close_daemon_state(move st)
+        ws_clients.drain_with() { move c => close_ws_client(move c) }
+        fail e
+    }
+
+    while true {
+        let now = date_cache.now()
+        let accepted_any = false
+        while true {
+            let acc_res = try std.sys.Net.accept_nonblocking(listener)
+            match acc_res {
+                .Ok(conn_fd) => {
+                    accepted_any = true
+                    if handle_accepted_socket(move conn_fd, mut st, now.date) is .Some(ws) {
+                        ws_clients.push_linear(move ws)
+                    }
+                }
+                .Err(_) => break
+            }
+        }
+
+        // Poll connected WebSocket clients & flush any queued broadcast envelopes.
+        let outbox = std.mem.take(mut st.ws_outbox)
+        let kept: Vec<WsClient> = Vec.new_linear()
+        while ws_clients.len() > 0 {
+            if (try ws_clients.pop_linear()) is .Ok(c) {
+                poll_ws_client(mut c, mut st)
+                for env in outbox {
+                    send_ws_text(mut c, env)
+                }
+                if c.alive {
+                    kept.push_linear(move c)
+                } else {
+                    close_ws_client(move c)
+                }
+            }
+        }
+        ws_clients.drain_with() { move c => close_ws_client(move c) }
+        ws_clients = kept
+
+        if !accepted_any {
+            std.time.sleep(std.time.millis(10))
+        }
+    }
+    ws_clients.drain_with() { move c => close_ws_client(move c) }
+    let _ = try std.sys.Net.close(move listener)
+    close_daemon_state(move st)
+}

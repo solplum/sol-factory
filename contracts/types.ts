@@ -1,0 +1,413 @@
+export type EngineId = 'agy_acp' | 'agy_headless' | 'codex' | 'claude' | 'zcode';
+export type RepoKind = 'web' | 'cli' | 'library' | 'fullstack';
+export type FactoryPreset = 'build_loop' | 'proof_lab' | 'slop_patrol' | 'night_shift' | 'outer_loop' | 'custom';
+export type FactoryStatus = 'idle' | 'running' | 'paused';
+export type ApprovalMode = 'human_gate' | 'ai_gatekeeper_low_risk';
+export type ColumnState = 'planned' | 'building' | 'proving' | 'needs_you' | 'merged' | 'cancelled';
+export type RiskLevel = 'low' | 'high_redline';
+export type GatekeeperStatus = 'PASS' | 'FAIL' | 'RISK';
+export type RuleVerdict = 'AUTO_APPLY' | 'NEEDS_YOU' | 'REJECT';
+export type RuleStatus = 'pending' | 'active' | 'reverted' | 'rejected';
+export type RunStatus = 'starting' | 'running' | 'waiting_human' | 'done' | 'failed' | 'killed';
+export type PaneKind = 'browser' | 'terminal' | 'recorder' | 'lead';
+export type ArtifactKind = 'video_mp4' | 'before_mp4' | 'after_mp4' | 'screenshot_before' | 'screenshot_after' | 'breaker_json' | 'terminal_log' | 'diff_patch';
+
+export interface EngineStatus {
+  id: EngineId;
+  label: string;
+  binaryPath: string | null;
+  version: string | null;
+  available: boolean;
+  authMode: 'api_key' | 'cli_login' | 'acp_session' | 'missing';
+  nightShiftAllowed: boolean;
+  complianceNote: string;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  version: string;
+  bloodVersion: string;
+  protocolVersion: string;
+  dataDir: string;
+  pid: number;
+  uptimeMs: number;
+  engines: EngineStatus[];
+}
+
+export interface DeliveryPolicy {
+  targetBranch: string;
+  autoCommit: boolean;
+  autoPush: boolean;
+  openPr: boolean;
+}
+
+export interface Repo {
+  id: string;
+  name: string;
+  rootPath: string;
+  defaultBranch: string;
+  repoKind: RepoKind;
+  devCommand: string | null;
+  devUrl: string | null;
+  testCommand: string | null;
+  lintCommand: string | null;
+  deliveryPolicy: DeliveryPolicy;
+  createdAt: number;
+}
+
+export interface CreateRepoRequest {
+  name: string;
+  rootPath: string;
+  defaultBranch?: string;
+  repoKind?: RepoKind;
+  devCommand?: string | null;
+  devUrl?: string | null;
+  testCommand?: string | null;
+  lintCommand?: string | null;
+  deliveryPolicy?: Partial<DeliveryPolicy>;
+}
+
+export interface CompiledRole {
+  roleName: string;
+  engine: EngineId;
+  model: string;
+  effort: 'low' | 'medium' | 'high' | 'xhigh';
+  readOnly: boolean;
+  responsibility: string;
+}
+
+export interface CompiledFactorySpec {
+  goal: string;
+  roles: CompiledRole[];
+  workflow: string[];
+  checks: string[];
+  limits: string[];
+  brain: string[];
+}
+
+export interface Factory {
+  id: string;
+  repoId: string;
+  name: string;
+  preset: FactoryPreset;
+  leadName: string;
+  leadAvatar: string;
+  leadRole: string;
+  goal: string;
+  status: FactoryStatus;
+  approvalMode: ApprovalMode;
+  maxConcurrency: number;
+  spec: CompiledFactorySpec;
+  workingCount: number;
+  needsYouCount: number;
+  redlineCount: number;
+  mergedToday: number;
+  activeActivity: string;
+  createdAt: number;
+}
+
+export interface CreateFactoryRequest {
+  repoId: string;
+  name: string;
+  preset?: FactoryPreset;
+  leadName?: string;
+  leadAvatar?: string;
+  leadRole?: string;
+  goal: string;
+  approvalMode?: ApprovalMode;
+  maxConcurrency?: number;
+  spec?: CompiledFactorySpec;
+}
+
+export interface Card {
+  id: string;
+  factoryId: string;
+  repoId: string;
+  seqNumber: number;
+  title: string;
+  description: string;
+  columnState: ColumnState;
+  assignedRole: string | null;
+  worktreePath: string | null;
+  branchName: string | null;
+  riskLevel: RiskLevel;
+  riskReasons: string[];
+  retryCount: number;
+  baseSha: string | null;
+  mergeSha: string | null;
+  prUrl: string | null;
+  gatekeeperStatus: GatekeeperStatus | null;
+  gatekeeperNotes: string | null;
+  explicitHumanApproved: boolean;
+  reverted: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateCardRequest {
+  title: string;
+  description?: string;
+  assignedRole?: string;
+}
+
+export interface AgentRun {
+  id: string;
+  factoryId: string;
+  cardId: string | null;
+  roleName: string;
+  engine: EngineId;
+  model: string | null;
+  effort: string | null;
+  status: RunStatus;
+  sessionRef: string | null;
+  paneKind: PaneKind;
+  activity: string;
+  startedAt: number;
+  endedAt: number | null;
+}
+
+export interface ProofArtifact {
+  id: string;
+  cardId: string;
+  runId: string;
+  kind: ArtifactKind;
+  filePath: string;
+  mimeType: string;
+  byteSize: number;
+  durationMs: number | null;
+  gatekeeperStatus: GatekeeperStatus | null;
+  gatekeeperNotes: string | null;
+  streamUrl: string;
+  createdAt: number;
+}
+
+export interface BreakerFinding {
+  check: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface BreakerReport {
+  url: string;
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedRequests: string[];
+  checks: BreakerFinding[];
+  passed: boolean;
+  capturedAt: number;
+}
+
+export interface MemoryRule {
+  id: string;
+  repoId: string | null;
+  factoryId: string | null;
+  sourceCardId: string | null;
+  ruleText: string;
+  targetFile: string | null;
+  verdict: RuleVerdict;
+  reason: string;
+  status: RuleStatus;
+  appliedPatch: string | null;
+  createdAt: number;
+}
+
+export interface LeadMessage {
+  id: string;
+  factoryId: string;
+  role: 'user' | 'lead' | 'system';
+  text: string;
+  ts: number;
+}
+
+export interface AuditEvent {
+  id: string;
+  entityType: string;
+  entityId: string;
+  action: string;
+  actor: string;
+  detail: string;
+  ts: number;
+}
+
+export interface CardDetailResponse {
+  card: Card;
+  artifacts: ProofArtifact[];
+  breakerReport: BreakerReport | null;
+  diffPatch: string;
+  runs: AgentRun[];
+  auditEvents: AuditEvent[];
+}
+
+export interface FactoryDetailResponse {
+  factory: Factory;
+  repo: Repo;
+  cards: Card[];
+  activeRuns: AgentRun[];
+  memoryRules: MemoryRule[];
+  leadMessages: LeadMessage[];
+}
+
+export interface DailyThroughput {
+  label: string;
+  count: number;
+}
+
+export interface LeadBotSummary {
+  name: string;
+  role: string;
+  avatar: string;
+  color: string;
+  agentCount: number;
+  statusText: string;
+  activeCount: number;
+  needsYouCount: number;
+  factoryId: string;
+}
+
+export interface BrainAsset {
+  id: string;
+  name: string;
+  subtitle: string;
+  badge: string;
+  kind: 'skill' | 'verify' | 'rules' | 'runner';
+}
+
+export interface DashboardResponse {
+  mergedTotal: number;
+  mergedThisMonth: number;
+  rollbackRatePct: number;
+  throughputSeries: DailyThroughput[];
+  repos: Repo[];
+  factories: Factory[];
+  leadBots: LeadBotSummary[];
+  workingCount: number;
+  needsYouCount: number;
+  redlineCount: number;
+  totalAgents: number;
+  brainAssets: BrainAsset[];
+}
+
+export interface ApproveAllResponse {
+  approvedIds: string[];
+  skippedRedlineIds: string[];
+}
+
+export interface MorningBriefingResponse {
+  autoMerged: Array<{
+    card: Card;
+    proofArtifactId: string | null;
+    proofStreamUrl: string | null;
+  }>;
+  pendingRedlines: Card[];
+  pendingRules: MemoryRule[];
+  rejectedNoiseCount: number;
+  generatedAt: number;
+}
+
+export interface RedlineConfig {
+  pathPatterns: string[];
+  contentPatterns: string[];
+  maxFiles: number;
+  maxChangedLines: number;
+}
+
+export interface RoleRouteEntry {
+  role: string;
+  engine: EngineId;
+  model: string;
+  effort: 'low' | 'medium' | 'high' | 'xhigh';
+}
+
+export interface RoleRoutingConfig {
+  routes: RoleRouteEntry[];
+}
+
+export interface WsEnvelope<T = unknown> {
+  seq: number;
+  ts: number;
+  type:
+    | 'factory.metrics'
+    | 'card.created'
+    | 'card.moved'
+    | 'card.updated'
+    | 'computer.terminal_chunk'
+    | 'computer.browser_frame'
+    | 'computer.proof_ready'
+    | 'computer.lead_message'
+    | 'approval.requested'
+    | 'approval.resolved'
+    | 'memory.rule_verdict';
+  payload: T;
+}
+
+export interface ThemeSeeds {
+  background: string;
+  foreground: string;
+  primary: string;
+  primaryForeground: string;
+  sidebar: string;
+  card: string;
+  border: string;
+  cardBorder: string;
+  needsYouBg: string;
+  needsYouBorder: string;
+  redline: string;
+  success: string;
+  warning: string;
+  link: string;
+  terminalBg: string;
+  glow: string;
+}
+
+export interface ThemeSyntax {
+  comment: string;
+  keyword: string;
+  string: string;
+  function: string;
+  number: string;
+  deleted: string;
+  inserted: string;
+}
+
+export interface ThemeWallpaperSpec {
+  src: string;
+  opacity?: number;
+  dataUrl?: string;
+}
+
+export interface LoadedTheme {
+  id: string;
+  label: string;
+  mode: 'dark' | 'light';
+  seeds: ThemeSeeds;
+  syntax: ThemeSyntax;
+  wallpapers?: {
+    factoryMap?: ThemeWallpaperSpec;
+    board?: ThemeWallpaperSpec;
+  };
+  wcag: {
+    bodyContrast: number;
+    primaryContrast: number;
+    cardContrast: number;
+    passed: boolean;
+    warnings: string[];
+  };
+  sourceDir: string;
+}
+
+export interface ThemeSummary {
+  id: string;
+  label: string;
+  mode: 'dark' | 'light';
+  primary: string;
+  background: string;
+  passed: boolean;
+}
+
+export interface DaemonConnection {
+  baseUrl: string;
+  wsUrl: string;
+  token: string;
+  port: number;
+  pid: number;
+}

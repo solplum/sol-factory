@@ -1,0 +1,1084 @@
+import { create } from 'zustand';
+import { SolFactoryApi, computeApproveAllPlan } from '@/lib/api';
+import { SolFactoryWsClient, type WsStatus } from '@/lib/ws';
+import {
+  getActiveTheme,
+  getDaemonConnection,
+  listenThemesUpdated,
+  listThemes,
+  sendNativeNotification,
+  setActiveTheme,
+  setNightShiftPowerGuard,
+  setTrayBadge,
+} from '@/lib/tauri';
+import { DEFAULT_OBSIDIAN_THEME, applyThemeToDocument } from '@/lib/theme';
+import type {
+  ActiveView,
+  ApprovalRequestedPayload,
+  ApprovalResolvedPayload,
+  BrowserFrameEvent,
+  Card,
+  CardDetailResponse,
+  ColumnState,
+  CreateCardRequest,
+  CreateFactoryRequest,
+  CreateRepoRequest,
+  DaemonConnection,
+  DashboardResponse,
+  EvaluateRuleRequest,
+  ExpandedPaneKind,
+  Factory,
+  FactoryDetailResponse,
+  HealthResponse,
+  LeadMessage,
+  LoadedTheme,
+  MemoryRule,
+  MemoryRuleVerdictPayload,
+  MorningBriefingResponse,
+  ProofReadyPayload,
+  RedlineConfig,
+  RoleRoutingConfig,
+  TerminalChunkPayload,
+  ThemeSummary,
+  ToastItem,
+  WsEnvelope,
+} from '@/types';
+
+// Direct pub/sub for 120fps terminal byte streaming without React re-renders
+type TerminalListener = (dataBase64: string) => void;
+const terminalListeners = new Map<string, Set<TerminalListener>>();
+
+export function subscribeTerminalChunks(runId: string, fn: TerminalListener): () => void {
+  let set = terminalListeners.get(runId);
+  if (!set) {
+    set = new Set();
+    terminalListeners.set(runId, set);
+  }
+  set.add(fn);
+  return () => {
+    const current = terminalListeners.get(runId);
+    if (!current) return;
+    current.delete(fn);
+    if (current.size === 0) terminalListeners.delete(runId);
+  };
+}
+
+function emitTerminalChunk(runId: string, dataBase64: string): void {
+  const set = terminalListeners.get(runId);
+  if (!set) return;
+  for (const fn of set) fn(dataBase64);
+}
+
+// Pure reducer helpers (unit tested)
+export function upsertCardInList(cards: Card[], incoming: Card): Card[] {
+  const idx = cards.findIndex((c) => c.id === incoming.id);
+  if (idx === -1) return [incoming, ...cards];
+  const next = cards.slice();
+  next[idx] = incoming;
+  return next;
+}
+
+export function moveCardInList(
+  cards: Card[],
+  cardId: string,
+  columnState: ColumnState,
+  patch?: Partial<Card>,
+): Card[] {
+  let changed = false;
+  const next = cards.map((card) => {
+    if (card.id !== cardId) return card;
+    changed = true;
+    return {
+      ...card,
+      ...patch,
+      columnState,
+      updatedAt: Date.now(),
+    };
+  });
+  return changed ? next : cards;
+}
+
+export function applyWsEnvelopeToFactoryDetail(
+  detail: FactoryDetailResponse | null,
+  envelope: WsEnvelope,
+): FactoryDetailResponse | null {
+  if (!detail) return null;
+  switch (envelope.type) {
+    case 'card.created':
+    case 'card.updated': {
+      const card = envelope.payload as Card;
+      if (!card || card.factoryId !== detail.factory.id) return detail;
+      return { ...detail, cards: upsertCardInList(detail.cards, card) };
+    }
+    case 'card.moved': {
+      const payload = envelope.payload as {
+        cardId?: string;
+        id?: string;
+        columnState?: ColumnState;
+        to?: ColumnState;
+        card?: Card;
+      };
+      if (payload.card && payload.card.factoryId === detail.factory.id) {
+        return { ...detail, cards: upsertCardInList(detail.cards, payload.card) };
+      }
+      const id = payload.cardId ?? payload.id;
+      const col = payload.columnState ?? payload.to;
+      if (!id || !col) return detail;
+      const cards = moveCardInList(detail.cards, id, col);
+      if (cards === detail.cards) return detail;
+      return { ...detail, cards };
+    }
+    case 'computer.lead_message': {
+      const msg = envelope.payload as {
+        id?: string;
+        factoryId: string;
+        role: 'user' | 'lead' | 'system';
+        text: string;
+        ts: number;
+      };
+      if (msg.factoryId !== detail.factory.id) return detail;
+      const entry: LeadMessage = {
+        id: msg.id ?? `ws-${envelope.seq}-${msg.ts}`,
+        factoryId: msg.factoryId,
+        role: msg.role,
+        text: msg.text,
+        ts: msg.ts,
+      };
+      if (detail.leadMessages.some((m) => m.id === entry.id)) return detail;
+      return {
+        ...detail,
+        leadMessages: [...detail.leadMessages.slice(-199), entry],
+      };
+    }
+    case 'approval.resolved': {
+      const payload = envelope.payload as ApprovalResolvedPayload;
+      const idx = detail.cards.findIndex((c) => c.id === payload.cardId);
+      if (idx === -1) return detail;
+      const nextCol: ColumnState =
+        payload.decision === 'approved' || payload.decision === 'merged'
+          ? 'merged'
+          : payload.decision === 'rejected'
+            ? 'building'
+            : detail.cards[idx].columnState;
+      return {
+        ...detail,
+        cards: moveCardInList(detail.cards, payload.cardId, nextCol, {
+          mergeSha: payload.mergeSha ?? detail.cards[idx].mergeSha,
+          explicitHumanApproved:
+            payload.decision === 'approved' && payload.actor === 'human'
+              ? true
+              : detail.cards[idx].explicitHumanApproved,
+        }),
+      };
+    }
+    case 'memory.rule_verdict': {
+      const payload = envelope.payload as MemoryRuleVerdictPayload;
+      const existing = detail.memoryRules.find((r) => r.id === payload.ruleId);
+      if (existing) {
+        return {
+          ...detail,
+          memoryRules: detail.memoryRules.map((r) =>
+            r.id === payload.ruleId
+              ? { ...r, verdict: payload.verdict, reason: payload.reason }
+              : r,
+          ),
+        };
+      }
+      const nextRule: MemoryRule = {
+        id: payload.ruleId,
+        repoId: detail.repo.id,
+        factoryId: detail.factory.id,
+        sourceCardId: null,
+        ruleText: payload.ruleText,
+        targetFile: payload.targetFile,
+        verdict: payload.verdict,
+        reason: payload.reason,
+        status: payload.verdict === 'AUTO_APPLY' ? 'active' : payload.verdict === 'NEEDS_YOU' ? 'pending' : 'rejected',
+        appliedPatch: null,
+        createdAt: envelope.ts,
+      };
+      return {
+        ...detail,
+        memoryRules: [nextRule, ...detail.memoryRules],
+      };
+    }
+    default:
+      return detail;
+  }
+}
+
+export function applyWsEnvelopeToDashboard(
+  dashboard: DashboardResponse | null,
+  envelope: WsEnvelope,
+): DashboardResponse | null {
+  if (!dashboard) return null;
+  if (envelope.type === 'factory.metrics') {
+    const metrics = envelope.payload as Partial<DashboardResponse> & {
+      factoryId?: string;
+      workingCount?: number;
+      needsYouCount?: number;
+      redlineCount?: number;
+      mergedToday?: number;
+      activeActivity?: string;
+    };
+    if (metrics.factoryId) {
+      const factories = dashboard.factories.map((f) => {
+        if (f.id !== metrics.factoryId) return f;
+        return {
+          ...f,
+          workingCount: metrics.workingCount ?? f.workingCount,
+          needsYouCount: metrics.needsYouCount ?? f.needsYouCount,
+          redlineCount: metrics.redlineCount ?? f.redlineCount,
+          mergedToday: metrics.mergedToday ?? f.mergedToday,
+          activeActivity: metrics.activeActivity ?? f.activeActivity,
+        };
+      });
+      return {
+        ...dashboard,
+        factories,
+        workingCount: factories.reduce((s, f) => s + f.workingCount, 0),
+        needsYouCount: factories.reduce((s, f) => s + f.needsYouCount, 0),
+        redlineCount: factories.reduce((s, f) => s + f.redlineCount, 0),
+      };
+    }
+    return {
+      ...dashboard,
+      mergedTotal: metrics.mergedTotal ?? dashboard.mergedTotal,
+      mergedThisMonth: metrics.mergedThisMonth ?? dashboard.mergedThisMonth,
+      rollbackRatePct: metrics.rollbackRatePct ?? dashboard.rollbackRatePct,
+      workingCount: metrics.workingCount ?? dashboard.workingCount,
+      needsYouCount: metrics.needsYouCount ?? dashboard.needsYouCount,
+      redlineCount: metrics.redlineCount ?? dashboard.redlineCount,
+    };
+  }
+  return dashboard;
+}
+
+interface FactoryStoreState {
+  // Connection
+  conn: DaemonConnection | null;
+  api: SolFactoryApi | null;
+  ws: SolFactoryWsClient | null;
+  wsStatus: WsStatus;
+  connecting: boolean;
+  connectionError: string | null;
+
+  // Navigation & Modals
+  activeView: ActiveView;
+  repoFilterId: string | null;
+  selectedFactoryId: string | null;
+  selectedCardId: string | null;
+  newFactoryOpen: boolean;
+  addRepoOpen: boolean;
+  themeStudioOpen: boolean;
+  commandPaletteOpen: boolean;
+  expandedPane: ExpandedPaneKind;
+
+  // Night Shift power guard
+  nightShiftActive: boolean;
+
+  // Themes
+  activeTheme: LoadedTheme;
+  themes: ThemeSummary[];
+  themeError: string | null;
+
+  // Live Daemon Data
+  health: HealthResponse | null;
+  dashboard: DashboardResponse | null;
+  factoryDetail: FactoryDetailResponse | null;
+  cardDetail: CardDetailResponse | null;
+  cardLoading: boolean;
+  briefing: MorningBriefingResponse | null;
+  rules: MemoryRule[];
+  redlines: RedlineConfig | null;
+  routing: RoleRoutingConfig | null;
+  dataError: string | null;
+
+  // Live transient WS state
+  browserFrames: Record<string, BrowserFrameEvent>;
+  proofReadyByCard: Record<string, ProofReadyPayload>;
+
+  // Toasts
+  toasts: ToastItem[];
+
+  // Lifecycle & Actions
+  connect: (manualConn?: DaemonConnection) => Promise<void>;
+  disconnect: () => void;
+  setActiveView: (view: ActiveView) => void;
+  setRepoFilter: (repoId: string | null) => Promise<void>;
+  openFactory: (factoryId: string) => Promise<void>;
+  openCard: (cardId: string) => Promise<void>;
+  closeCard: () => void;
+  setNewFactoryOpen: (open: boolean) => void;
+  setAddRepoOpen: (open: boolean) => void;
+  setThemeStudioOpen: (open: boolean) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setExpandedPane: (pane: ExpandedPaneKind) => void;
+
+  // Data loaders
+  refreshDashboard: () => Promise<void>;
+  refreshHealth: () => Promise<void>;
+  refreshFactory: (factoryId: string) => Promise<void>;
+  refreshBriefing: () => Promise<void>;
+  refreshRules: () => Promise<void>;
+  refreshSettings: () => Promise<void>;
+  refreshThemes: () => Promise<void>;
+  applyThemeById: (id: string) => Promise<void>;
+
+  // Mutations
+  createRepo: (body: CreateRepoRequest) => Promise<void>;
+  updateRepo: (id: string, body: Partial<CreateRepoRequest>) => Promise<void>;
+  deleteRepo: (id: string) => Promise<void>;
+  createFactory: (body: CreateFactoryRequest) => Promise<Factory>;
+  toggleFactoryStatus: (factory: Factory) => Promise<void>;
+  toggleFactoryApprovalMode: (factory: Factory) => Promise<void>;
+  createCard: (factoryId: string, body: CreateCardRequest) => Promise<Card>;
+  quickDrop: (repoId: string, text: string, factoryId?: string) => Promise<Card[]>;
+  syncGithub: (repoId: string, factoryId?: string) => Promise<void>;
+  approveCard: (cardId: string, explicitRedlineConfirm?: boolean) => Promise<void>;
+  rejectCard: (cardId: string, feedback: string) => Promise<void>;
+  rollbackCard: (cardId: string) => Promise<void>;
+  approveAllGlobal: () => Promise<void>;
+  approveAllFactory: (factoryId: string) => Promise<void>;
+  sendLeadMessage: (factoryId: string, text: string) => Promise<void>;
+  evaluateRule: (body: EvaluateRuleRequest) => Promise<MemoryRule>;
+  approveRule: (id: string) => Promise<void>;
+  ignoreRule: (id: string) => Promise<void>;
+  undoRule: (id: string) => Promise<void>;
+  saveRedlines: (cfg: RedlineConfig) => Promise<void>;
+  saveRouting: (cfg: RoleRoutingConfig) => Promise<void>;
+  toggleNightShift: () => Promise<void>;
+
+  // Toasts
+  pushToast: (toast: Omit<ToastItem, 'id' | 'ts'>) => void;
+  dismissToast: (id: string) => void;
+}
+
+let unlistenThemesFn: (() => void) | null = null;
+let toastCounter = 0;
+
+export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
+  conn: null,
+  api: null,
+  ws: null,
+  wsStatus: 'closed',
+  connecting: true,
+  connectionError: null,
+
+  activeView: 'map',
+  repoFilterId: null,
+  selectedFactoryId: null,
+  selectedCardId: null,
+  newFactoryOpen: false,
+  addRepoOpen: false,
+  themeStudioOpen: false,
+  commandPaletteOpen: false,
+  expandedPane: null,
+
+  nightShiftActive: false,
+
+  activeTheme: DEFAULT_OBSIDIAN_THEME,
+  themes: [],
+  themeError: null,
+
+  health: null,
+  dashboard: null,
+  factoryDetail: null,
+  cardDetail: null,
+  cardLoading: false,
+  briefing: null,
+  rules: [],
+  redlines: null,
+  routing: null,
+  dataError: null,
+
+  browserFrames: {},
+  proofReadyByCard: {},
+
+  toasts: [],
+
+  pushToast: (toast) => {
+    toastCounter += 1;
+    const id = `toast-${toastCounter}-${Date.now()}`;
+    const item: ToastItem = { ...toast, id, ts: Date.now() };
+    set((s) => ({ toasts: [...s.toasts.slice(-4), item] }));
+    window.setTimeout(() => {
+      get().dismissToast(id);
+    }, 6500);
+  },
+
+  dismissToast: (id) => {
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
+
+  connect: async (manualConn) => {
+    get().disconnect();
+    set({ connecting: true, connectionError: null, dataError: null });
+
+    // Load active theme from Tauri shell immediately (or keep default obsidian CSS fallback)
+    try {
+      const theme = await getActiveTheme();
+      applyThemeToDocument(theme);
+      set({ activeTheme: theme, themeError: null });
+      const themes = await listThemes();
+      set({ themes });
+    } catch {
+      applyThemeToDocument(DEFAULT_OBSIDIAN_THEME);
+    }
+
+    if (!unlistenThemesFn) {
+      unlistenThemesFn = await listenThemesUpdated((updatedTheme) => {
+        if (updatedTheme?.seeds && updatedTheme?.syntax) {
+          applyThemeToDocument(updatedTheme);
+          set({ activeTheme: updatedTheme, themeError: null });
+          void listThemes()
+            .then((themes) => set({ themes }))
+            .catch(() => undefined);
+        } else {
+          void get().refreshThemes();
+        }
+      });
+    }
+
+    try {
+      const conn = manualConn ?? (await getDaemonConnection());
+      const api = new SolFactoryApi(conn);
+
+      // Verify live daemon connectivity immediately (fail-fast, never mock)
+      const [health, dashboard] = await Promise.all([
+        api.getHealth(),
+        api.getDashboard(get().repoFilterId ?? undefined),
+      ]);
+
+      const ws = new SolFactoryWsClient({
+        conn,
+        onStatus: (wsStatus) => set({ wsStatus }),
+        onEvent: (envelope) => {
+          const state = get();
+          if (envelope.type === 'computer.terminal_chunk') {
+            const payload = envelope.payload as TerminalChunkPayload;
+            emitTerminalChunk(payload.runId, payload.dataBase64);
+            return;
+          }
+          if (envelope.type === 'computer.browser_frame') {
+            const payload = envelope.payload as Omit<BrowserFrameEvent, 'ts'>;
+            set((s) => ({
+              browserFrames: {
+                ...s.browserFrames,
+                [payload.runId]: { ...payload, ts: envelope.ts },
+              },
+            }));
+            return;
+          }
+          if (envelope.type === 'computer.proof_ready') {
+            const payload = envelope.payload as ProofReadyPayload;
+            set((s) => ({
+              proofReadyByCard: { ...s.proofReadyByCard, [payload.cardId]: payload },
+            }));
+            if (state.selectedCardId === payload.cardId) {
+              void state.openCard(payload.cardId);
+            }
+            return;
+          }
+          if (envelope.type === 'approval.requested') {
+            const payload = envelope.payload as ApprovalRequestedPayload;
+            const isRedline = payload.riskLevel === 'high_redline';
+            void sendNativeNotification({
+              title: isRedline ? 'Redline Approval Required' : 'Approval Ready',
+              body: `${payload.title}${isRedline && payload.riskReasons.length > 0 ? ` — ${payload.riskReasons[0]}` : ''}`,
+              cardId: payload.cardId,
+            });
+            state.pushToast({
+              tone: isRedline ? 'error' : 'warning',
+              title: isRedline ? 'Redline gate hit' : 'Needs your yes',
+              detail: payload.title,
+            });
+            void state.refreshDashboard();
+            if (state.selectedFactoryId === payload.factoryId) {
+              void state.refreshFactory(payload.factoryId);
+            }
+            return;
+          }
+
+          const nextDashboard = applyWsEnvelopeToDashboard(state.dashboard, envelope);
+          const nextFactoryDetail = applyWsEnvelopeToFactoryDetail(state.factoryDetail, envelope);
+          if (nextDashboard !== state.dashboard || nextFactoryDetail !== state.factoryDetail) {
+            set({ dashboard: nextDashboard, factoryDetail: nextFactoryDetail });
+          }
+
+          if (
+            envelope.type === 'card.created' ||
+            envelope.type === 'card.moved' ||
+            envelope.type === 'approval.resolved'
+          ) {
+            void state.refreshDashboard();
+            if (state.selectedCardId) {
+              const cardIdFromPayload =
+                (envelope.payload as { cardId?: string; id?: string })?.cardId ??
+                (envelope.payload as { id?: string })?.id;
+              if (cardIdFromPayload === state.selectedCardId) {
+                void state.openCard(state.selectedCardId);
+              }
+            }
+          }
+        },
+      });
+      ws.connect();
+
+      set({
+        conn,
+        api,
+        ws,
+        health,
+        dashboard,
+        connecting: false,
+        connectionError: null,
+      });
+
+      void setTrayBadge({
+        working: dashboard.workingCount,
+        needsYou: dashboard.needsYouCount,
+        redlines: dashboard.redlineCount,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        connecting: false,
+        connectionError: msg,
+        conn: null,
+        api: null,
+        ws: null,
+        wsStatus: 'closed',
+      });
+    }
+  },
+
+  disconnect: () => {
+    const ws = get().ws;
+    if (ws) ws.close();
+    set({ ws: null, wsStatus: 'closed' });
+  },
+
+  setActiveView: (view) => {
+    set({ activeView: view });
+    if (view === 'map') void get().refreshDashboard();
+    if (view === 'briefing') void get().refreshBriefing();
+    if (view === 'rules') void get().refreshRules();
+    if (view === 'settings') {
+      void get().refreshHealth();
+      void get().refreshSettings();
+      void get().refreshDashboard();
+    }
+  },
+
+  setRepoFilter: async (repoId) => {
+    set({ repoFilterId: repoId });
+    await get().refreshDashboard();
+  },
+
+  openFactory: async (factoryId) => {
+    set({ selectedFactoryId: factoryId, activeView: 'board' });
+    await get().refreshFactory(factoryId);
+  },
+
+  openCard: async (cardId) => {
+    const api = get().api;
+    if (!api) return;
+    set({ selectedCardId: cardId, cardLoading: true });
+    try {
+      const detail = await api.getCard(cardId);
+      if (get().selectedCardId === cardId) {
+        set({ cardDetail: detail, cardLoading: false });
+      }
+    } catch (err) {
+      set({ cardLoading: false });
+      get().pushToast({
+        tone: 'error',
+        title: 'Failed to load card details',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  closeCard: () => set({ selectedCardId: null, cardDetail: null, cardLoading: false }),
+  setNewFactoryOpen: (open) => set({ newFactoryOpen: open }),
+  setAddRepoOpen: (open) => set({ addRepoOpen: open }),
+  setThemeStudioOpen: (open) => {
+    set({ themeStudioOpen: open });
+    if (open) void get().refreshThemes();
+  },
+  setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+  setExpandedPane: (pane) => set({ expandedPane: pane }),
+
+  refreshDashboard: async () => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const dashboard = await api.getDashboard(get().repoFilterId ?? undefined);
+      set({ dashboard, dataError: null });
+      void setTrayBadge({
+        working: dashboard.workingCount,
+        needsYou: dashboard.needsYouCount,
+        redlines: dashboard.redlineCount,
+      });
+    } catch (err) {
+      set({ dataError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  refreshHealth: async () => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const health = await api.getHealth();
+      set({ health });
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Health check failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  refreshFactory: async (factoryId) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const detail = await api.getFactory(factoryId);
+      set({ factoryDetail: detail, dataError: null });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ dataError: msg });
+      get().pushToast({ tone: 'error', title: 'Failed to load factory', detail: msg });
+    }
+  },
+
+  refreshBriefing: async () => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const briefing = await api.getMorningBriefing();
+      set({ briefing });
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Morning Briefing failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  refreshRules: async () => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const rules = await api.listRules();
+      set({ rules });
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Failed to load rules',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  refreshSettings: async () => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const [redlines, routing] = await Promise.all([api.getRedlines(), api.getRouting()]);
+      set({ redlines, routing });
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Failed to load settings',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  refreshThemes: async () => {
+    try {
+      const [theme, themes] = await Promise.all([getActiveTheme(), listThemes()]);
+      applyThemeToDocument(theme);
+      set({ activeTheme: theme, themes, themeError: null });
+    } catch (err) {
+      set({ themeError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  applyThemeById: async (id) => {
+    try {
+      const theme = await setActiveTheme(id);
+      applyThemeToDocument(theme);
+      set({ activeTheme: theme, themeError: null });
+      get().pushToast({ tone: 'success', title: `Theme applied: ${theme.label}` });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ themeError: msg });
+      get().pushToast({ tone: 'error', title: 'Theme apply failed', detail: msg });
+    }
+  },
+
+  createRepo: async (body) => {
+    const api = get().api;
+    if (!api) return;
+    const repo = await api.createRepo(body);
+    get().pushToast({ tone: 'success', title: `Registered repo: ${repo.name}` });
+    await get().refreshDashboard();
+  },
+
+  updateRepo: async (id, body) => {
+    const api = get().api;
+    if (!api) return;
+    const repo = await api.updateRepo(id, body);
+    get().pushToast({ tone: 'success', title: `Updated repo: ${repo.name}` });
+    await get().refreshDashboard();
+  },
+
+  deleteRepo: async (id) => {
+    const api = get().api;
+    if (!api) return;
+    await api.deleteRepo(id);
+    get().pushToast({ tone: 'info', title: 'Repo removed' });
+    if (get().repoFilterId === id) set({ repoFilterId: null });
+    await get().refreshDashboard();
+  },
+
+  createFactory: async (body) => {
+    const api = get().api;
+    if (!api) throw new Error('Not connected to daemon');
+    const created = await api.createFactory(body);
+    await api.startFactory(created.id);
+    await get().refreshDashboard();
+    get().pushToast({ tone: 'success', title: `Started factory: ${created.name}` });
+    return created;
+  },
+
+  toggleFactoryStatus: async (factory) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      if (factory.status === 'running') {
+        await api.pauseFactory(factory.id);
+        get().pushToast({ tone: 'info', title: `Paused ${factory.name}` });
+      } else if (factory.status === 'paused') {
+        await api.resumeFactory(factory.id);
+        get().pushToast({ tone: 'success', title: `Resumed ${factory.name}` });
+      } else {
+        await api.startFactory(factory.id);
+        get().pushToast({ tone: 'success', title: `Started ${factory.name}` });
+      }
+      await Promise.all([get().refreshFactory(factory.id), get().refreshDashboard()]);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Failed to update factory state',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  toggleFactoryApprovalMode: async (factory) => {
+    const api = get().api;
+    if (!api) return;
+    const nextMode =
+      factory.approvalMode === 'human_gate' ? 'ai_gatekeeper_low_risk' : 'human_gate';
+    try {
+      await api.updateFactory(factory.id, { approvalMode: nextMode });
+      get().pushToast({
+        tone: 'info',
+        title:
+          nextMode === 'ai_gatekeeper_low_risk'
+            ? 'AI Gatekeeper enabled (low-risk only; redlines always locked)'
+            : 'Human Gate enabled (all changes wait for your yes)',
+      });
+      await Promise.all([get().refreshFactory(factory.id), get().refreshDashboard()]);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Failed to switch approval mode',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  createCard: async (factoryId, body) => {
+    const api = get().api;
+    if (!api) throw new Error('Not connected to daemon');
+    const card = await api.createCard(factoryId, body);
+    await Promise.all([get().refreshFactory(factoryId), get().refreshDashboard()]);
+    get().pushToast({ tone: 'success', title: `Queued: ${card.title}` });
+    return card;
+  },
+
+  quickDrop: async (repoId, text, factoryId) => {
+    const api = get().api;
+    if (!api) return [];
+    const res = await api.quickDrop(repoId, text, factoryId);
+    get().pushToast({
+      tone: 'success',
+      title: `Quick Drop queued ${res.cards.length} card${res.cards.length === 1 ? '' : 's'}`,
+    });
+    await get().refreshDashboard();
+    if (factoryId) await get().refreshFactory(factoryId);
+    return res.cards;
+  },
+
+  syncGithub: async (repoId, factoryId) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const res = await api.syncGithub(repoId, factoryId);
+      get().pushToast({
+        tone: 'success',
+        title: `Synced ${res.syncedCount} GitHub item${res.syncedCount === 1 ? '' : 's'}`,
+      });
+      await get().refreshDashboard();
+      if (factoryId) await get().refreshFactory(factoryId);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'GitHub sync failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  approveCard: async (cardId, explicitRedlineConfirm = false) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const card = await api.approveCard(cardId, explicitRedlineConfirm);
+      get().pushToast({
+        tone: 'success',
+        title: `Approved: ${card.title}`,
+        detail: card.mergeSha ? `Merge ${card.mergeSha.slice(0, 7)}` : undefined,
+      });
+      await Promise.all([
+        get().refreshDashboard(),
+        get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+        get().selectedCardId === cardId ? get().openCard(cardId) : Promise.resolve(),
+        get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+      ]);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Approval blocked',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+  },
+
+  rejectCard: async (cardId, feedback) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const card = await api.rejectCard(cardId, feedback);
+      get().pushToast({
+        tone: 'info',
+        title: `Sent back for rework: ${card.title}`,
+        detail: 'Rule Steward is evaluating your feedback.',
+      });
+      await Promise.all([
+        get().refreshDashboard(),
+        get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+        get().selectedCardId === cardId ? get().openCard(cardId) : Promise.resolve(),
+      ]);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Reject failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+  },
+
+  rollbackCard: async (cardId) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const card = await api.rollbackCard(cardId);
+      get().pushToast({
+        tone: 'warning',
+        title: `Rolled back: ${card.title}`,
+        detail: 'History-preserving git revert completed.',
+      });
+      await Promise.all([
+        get().refreshDashboard(),
+        get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+        get().selectedCardId === cardId ? get().openCard(cardId) : Promise.resolve(),
+        get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+      ]);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Rollback failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+  },
+
+  approveAllGlobal: async () => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const res = await api.approveAllGlobal();
+      get().pushToast({
+        tone: res.skippedRedlineIds.length > 0 ? 'warning' : 'success',
+        title: `Approved ${res.approvedIds.length} card${res.approvedIds.length === 1 ? '' : 's'}`,
+        detail:
+          res.skippedRedlineIds.length > 0
+            ? `Skipped ${res.skippedRedlineIds.length} redline card${res.skippedRedlineIds.length === 1 ? '' : 's'} (explicit confirmation required).`
+            : 'No redline cards skipped.',
+      });
+      await get().refreshDashboard();
+      if (get().selectedFactoryId) await get().refreshFactory(get().selectedFactoryId!);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Approve all failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  approveAllFactory: async (factoryId) => {
+    const api = get().api;
+    if (!api) return;
+    const plan = computeApproveAllPlan(get().factoryDetail?.cards ?? []);
+    try {
+      const res = await api.approveAllFactory(factoryId);
+      const skipped = res.skippedRedlineIds.length;
+      get().pushToast({
+        tone: skipped > 0 ? 'warning' : 'success',
+        title: `Approved ${res.approvedIds.length} of ${plan.eligibleCount + plan.skippedRedlineCount} waiting cards`,
+        detail:
+          skipped > 0
+            ? `Skipped ${skipped} redline card${skipped === 1 ? '' : 's'} — open each card to confirm explicitly.`
+            : 'All waiting low-risk cards approved.',
+      });
+      await Promise.all([get().refreshFactory(factoryId), get().refreshDashboard()]);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Approve all failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  sendLeadMessage: async (factoryId, text) => {
+    const api = get().api;
+    if (!api) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    try {
+      const res = await api.sendLeadMessage(factoryId, trimmed);
+      set((s) => {
+        if (!s.factoryDetail || s.factoryDetail.factory.id !== factoryId) return s;
+        if (s.factoryDetail.leadMessages.some((m) => m.id === res.message.id)) return s;
+        return {
+          factoryDetail: {
+            ...s.factoryDetail,
+            leadMessages: [...s.factoryDetail.leadMessages, res.message],
+          },
+        };
+      });
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Failed to message Lead',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+  },
+
+  evaluateRule: async (body) => {
+    const api = get().api;
+    if (!api) throw new Error('Not connected to daemon');
+    const rule = await api.evaluateRule(body);
+    await get().refreshRules();
+    get().pushToast({
+      tone: rule.verdict === 'AUTO_APPLY' ? 'success' : rule.verdict === 'NEEDS_YOU' ? 'warning' : 'info',
+      title: `Rule Steward verdict: ${rule.verdict}`,
+      detail: rule.reason,
+    });
+    return rule;
+  },
+
+  approveRule: async (id) => {
+    const api = get().api;
+    if (!api) return;
+    await api.approveRule(id);
+    get().pushToast({ tone: 'success', title: 'Rule approved and applied' });
+    await Promise.all([
+      get().refreshRules(),
+      get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+      get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+    ]);
+  },
+
+  ignoreRule: async (id) => {
+    const api = get().api;
+    if (!api) return;
+    await api.ignoreRule(id);
+    get().pushToast({ tone: 'info', title: 'Rule ignored' });
+    await Promise.all([
+      get().refreshRules(),
+      get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+      get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+    ]);
+  },
+
+  undoRule: async (id) => {
+    const api = get().api;
+    if (!api) return;
+    await api.undoRule(id);
+    get().pushToast({ tone: 'warning', title: 'Rule reverted cleanly' });
+    await Promise.all([
+      get().refreshRules(),
+      get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+    ]);
+  },
+
+  saveRedlines: async (cfg) => {
+    const api = get().api;
+    if (!api) return;
+    const saved = await api.putRedlines(cfg);
+    set({ redlines: saved });
+    get().pushToast({ tone: 'success', title: 'Redline policy saved' });
+  },
+
+  saveRouting: async (cfg) => {
+    const api = get().api;
+    if (!api) return;
+    const saved = await api.putRouting(cfg);
+    set({ routing: saved });
+    get().pushToast({ tone: 'success', title: 'Role routing saved' });
+  },
+
+  toggleNightShift: async () => {
+    const next = !get().nightShiftActive;
+    try {
+      const res = await setNightShiftPowerGuard(next);
+      set({ nightShiftActive: res.active });
+      get().pushToast({
+        tone: res.active ? 'success' : 'info',
+        title: res.active ? 'Night Shift armed (caffeinate active)' : 'Night Shift disarmed',
+      });
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: 'Power guard toggle failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+}));

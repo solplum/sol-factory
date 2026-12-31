@@ -1,0 +1,1045 @@
+namespace db
+
+pub struct DbError {
+    pub message: str
+}
+
+fn map_bsqlite_err(e: bsqlite.Error) -> DbError {
+    match e {
+        .Sql { at } => DbError { message: "SQL error at byte $at" }
+        .Io => DbError { message: "SQLite IO error" }
+        .Truncated => DbError { message: "SQLite file truncated" }
+        .Corrupt => DbError { message: "SQLite database corrupt" }
+        .InvalidHeader => DbError { message: "SQLite invalid header" }
+        .Unsupported => DbError { message: "SQLite unsupported feature" }
+        .NotFound => DbError { message: "SQLite row or object not found" }
+        .Usage => DbError { message: "SQLite usage error" }
+        .Ambiguous => DbError { message: "SQLite ambiguous reference" }
+        .IntegerOverflow => DbError { message: "SQLite integer overflow" }
+        .ResourceLimit => DbError { message: "SQLite resource limit" }
+        .Full => DbError { message: "SQLite database full" }
+        .BrokenPipe => DbError { message: "SQLite broken pipe" }
+        .Busy => DbError { message: "SQLite database busy" }
+        .Constraint => DbError { message: "SQLite constraint violation" }
+        .Mismatch => DbError { message: "SQLite type mismatch" }
+        .Transaction => DbError { message: "SQLite transaction error" }
+        .UnseededRandom => DbError { message: "SQLite unseeded random" }
+    }
+}
+
+pub fn val_text(s: str) -> bsqlite.OwnedVal {
+    .Text(std.bytes.of_str(s))
+}
+
+pub fn val_opt_text(o: Option<str>) -> bsqlite.OwnedVal {
+    match o {
+        .Some(s) => val_text(s)
+        .None => .Null
+    }
+}
+
+pub fn val_opt_i64(o: Option<i64>) -> bsqlite.OwnedVal {
+    match o {
+        .Some(v) => .Int(v)
+        .None => .Null
+    }
+}
+
+pub fn val_opt_u64(o: Option<u64>) -> bsqlite.OwnedVal {
+    match o {
+        .Some(v) => .Int(v.to_i64())
+        .None => .Null
+    }
+}
+
+pub fn val_bool(b: bool) -> bsqlite.OwnedVal {
+    .Int(if b { 1 } else { 0 })
+}
+
+pub fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    if rows.cell(row, col) is .Some(v) {
+        match v {
+            .Text(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+            .Int(i) => "$i"
+            .Real(f) => "$f"
+            _ => ""
+        }
+    } else {
+        ""
+    }
+}
+
+pub fn cell_opt_str(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    if rows.cell(row, col) is .Some(v) {
+        match v {
+            .Null => .None
+            .Text(bs) => .Some(std.text.from_utf8_slice(bs.view_of()) ?? "")
+            .Int(i) => .Some("$i")
+            .Real(f) => .Some("$f")
+            _ => .None
+        }
+    } else {
+        .None
+    }
+}
+
+pub fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    if rows.cell(row, col) is .Some(v) {
+        match v {
+            .Int(i) => i
+            .Text(bs) => {
+                let s = std.text.from_utf8_slice(bs.view_of()) ?? "0"
+                std.num.parse_i64(s) ?? 0
+            }
+            _ => 0
+        }
+    } else {
+        0
+    }
+}
+
+pub fn cell_opt_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    if rows.cell(row, col) is .Some(v) {
+        match v {
+            .Null => .None
+            .Int(i) => .Some(i)
+            _ => .None
+        }
+    } else {
+        .None
+    }
+}
+
+pub fn cell_u64(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    let i = cell_i64(rows, row, col)
+    if i < 0 { 0 } else { i.to_u64() }
+}
+
+pub fn cell_opt_u64(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<u64> {
+    if cell_opt_i64(rows, row, col) is .Some(i) {
+        if i < 0 { .Some(0) } else { .Some(i.to_u64()) }
+    } else {
+        .None
+    }
+}
+
+pub fn cell_bool(rows: bsqlite.RowSet, row: u64, col: u64) -> bool {
+    cell_i64(rows, row, col) != 0
+}
+
+pub fn encode_str_list(xs: [str]) -> str {
+    let out = ""
+    let first = true
+    for x in xs {
+        if !first {
+            out.push("\n")
+        }
+        let escaped = x.replace("\\", "\\\\").replace("\n", "\\n")
+        out.push(escaped)
+        first = false
+    }
+    out
+}
+
+pub fn decode_str_list(raw: str) -> Vec<str> {
+    if raw.is_empty() {
+        return []
+    }
+    let out: Vec<str> = []
+    for part in raw.split("\n") {
+        let item = ""
+        let i: u64 = 0
+        let n = part.len()
+        while i < n {
+            let b = part.byte(i)
+            if b == 92 && i + 1 < n {
+                let nb = part.byte(i + 1)
+                if nb == 110 {
+                    item.push("\n")
+                    i += 2
+                } else if nb == 92 {
+                    item.push("\\")
+                    i += 2
+                } else {
+                    item.push(part[i..i + 1])
+                    i += 1
+                }
+            } else {
+                let next_i = i + 1
+                while next_i < n && !part.is_char_boundary(next_i) {
+                    next_i += 1
+                }
+                item.push(part[i..next_i])
+                i = next_i
+            }
+        }
+        out.push(item)
+    }
+    out
+}
+
+pub fn encode_compiled_spec(spec: domain.CompiledFactorySpec) -> str {
+    let out = ""
+    out.push(spec.goal.replace("\t", " ").replace("\n", "\\n"))
+    out.push("\n---ROLES---\n")
+    for r in spec.roles {
+        let ro = if r.read_only { "1" } else { "0" }
+        let line = "${r.role_name}\t${r.engine}\t${r.model}\t${r.effort}\t$ro\t${r.responsibility.replace("\t", " ").replace("\n", " ")}"
+        out.push(line)
+        out.push("\n")
+    }
+    out.push("---WORKFLOW---\n")
+    out.push(encode_str_list(spec.workflow.view_of()))
+    out.push("\n---CHECKS---\n")
+    out.push(encode_str_list(spec.checks.view_of()))
+    out.push("\n---LIMITS---\n")
+    out.push(encode_str_list(spec.limits.view_of()))
+    out.push("\n---BRAIN---\n")
+    out.push(encode_str_list(spec.brain.view_of()))
+    out
+}
+
+pub fn decode_compiled_spec(raw: str) -> domain.CompiledFactorySpec {
+    let goal = ""
+    let roles: Vec<domain.CompiledRole> = []
+    let workflow: Vec<str> = []
+    let checks: Vec<str> = []
+    let limits: Vec<str> = []
+    let brain: Vec<str> = []
+    let section = "GOAL"
+    for line in raw.lines() {
+        if line == "---ROLES---" {
+            section = "ROLES"
+        } else if line == "---WORKFLOW---" {
+            section = "WORKFLOW"
+        } else if line == "---CHECKS---" {
+            section = "CHECKS"
+        } else if line == "---LIMITS---" {
+            section = "LIMITS"
+        } else if line == "---BRAIN---" {
+            section = "BRAIN"
+        } else if section == "GOAL" {
+            goal = line.replace("\\n", "\n")
+        } else if section == "ROLES" && !line.is_empty() {
+            let cols = line.split("\t")
+            if cols.len() >= 6 {
+                roles.push(domain.CompiledRole {
+                    role_name: cols[0].clone(),
+                    engine: cols[1].clone(),
+                    model: cols[2].clone(),
+                    effort: cols[3].clone(),
+                    read_only: cols[4] == "1",
+                    responsibility: cols[5].clone(),
+                })
+            }
+        } else if section == "WORKFLOW" && !line.is_empty() {
+            workflow.push(line.replace("\\n", "\n"))
+        } else if section == "CHECKS" && !line.is_empty() {
+            checks.push(line.replace("\\n", "\n"))
+        } else if section == "LIMITS" && !line.is_empty() {
+            limits.push(line.replace("\\n", "\n"))
+        } else if section == "BRAIN" && !line.is_empty() {
+            brain.push(line.replace("\\n", "\n"))
+        }
+    }
+    domain.CompiledFactorySpec { goal, roles, workflow, checks, limits, brain }
+}
+
+pub struct FactoryStore {
+    pub db: bsqlite.Database
+    pub path: str
+}
+
+pub fn init_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
+    let stmts: [str; 11] = [
+        "PRAGMA foreign_keys = ON",
+        "CREATE TABLE IF NOT EXISTS repos (id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL, default_branch TEXT NOT NULL, repo_kind TEXT NOT NULL, dev_command TEXT, dev_url TEXT, test_command TEXT, lint_command TEXT, target_branch TEXT NOT NULL, auto_commit INTEGER NOT NULL, auto_push INTEGER NOT NULL, open_pr INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS factories (id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, name TEXT NOT NULL, preset TEXT NOT NULL, lead_name TEXT NOT NULL, lead_avatar TEXT NOT NULL, lead_role TEXT NOT NULL, goal TEXT NOT NULL, status TEXT NOT NULL, approval_mode TEXT NOT NULL, max_concurrency INTEGER NOT NULL, spec_data TEXT NOT NULL, active_activity TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, repo_id TEXT NOT NULL, seq_number INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, column_state TEXT NOT NULL, assigned_role TEXT, worktree_path TEXT, branch_name TEXT, risk_level TEXT NOT NULL, risk_reasons TEXT NOT NULL, retry_count INTEGER NOT NULL, base_sha TEXT, merge_sha TEXT, pr_url TEXT, gatekeeper_status TEXT, gatekeeper_notes TEXT, explicit_human_approved INTEGER NOT NULL, reverted INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, card_id TEXT, role_name TEXT NOT NULL, engine TEXT NOT NULL, model TEXT, effort TEXT, status TEXT NOT NULL, session_ref TEXT, pane_kind TEXT NOT NULL, activity TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER)",
+        "CREATE TABLE IF NOT EXISTS proof_artifacts (id TEXT PRIMARY KEY, card_id TEXT NOT NULL, run_id TEXT NOT NULL, kind TEXT NOT NULL, file_path TEXT NOT NULL, mime_type TEXT NOT NULL, byte_size INTEGER NOT NULL, duration_ms INTEGER, gatekeeper_status TEXT, gatekeeper_notes TEXT, stream_url TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS merge_queue (id TEXT PRIMARY KEY, card_id TEXT NOT NULL, factory_id TEXT NOT NULL, repo_id TEXT NOT NULL, status TEXT NOT NULL, base_sha TEXT, merge_sha TEXT, error_detail TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS memory_rules (id TEXT PRIMARY KEY, repo_id TEXT, factory_id TEXT, source_card_id TEXT, rule_text TEXT NOT NULL, target_file TEXT, verdict TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL, applied_patch TEXT, created_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS lead_messages (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, ts INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS audit_events (id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, detail TEXT NOT NULL, ts INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+    ]
+    for sql in stmts {
+        store.db.exec(sql) catch { e => fail map_bsqlite_err(e) }
+    }
+}
+
+pub fn open_memory() -> FactoryStore needs { std.sys.Fs } fails { DbError } {
+    let db = bsqlite.Database.open_memory_rw() catch { e => fail map_bsqlite_err(e) }
+    let store = FactoryStore { db, path: ":memory:" }
+    try {
+        init_schema(mut store)?
+    } catch {
+        e => {
+            close_store(move store)
+            fail e
+        }
+    }
+    store
+}
+
+pub fn open_file(path: str) -> FactoryStore needs { std.sys.Fs } fails { DbError } {
+    if (try std.path.parent(path)) is .Ok(parent) {
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent) catch { e => fail DbError { message: "failed to create db dir: ${e.path}" } }
+        }
+    }
+    let db = bsqlite.Database.open_rw(path) catch { e => fail map_bsqlite_err(e) }
+    let store = FactoryStore { db, path: path.clone() }
+    try {
+        init_schema(mut store)?
+    } catch {
+        e => {
+            close_store(move store)
+            fail e
+        }
+    }
+    store
+}
+
+pub fn close_store(move store: FactoryStore) needs { std.sys.Fs } {
+    bsqlite.Database.close(move store.db)
+}
+
+pub fn recover_orphaned_runs(mut store: FactoryStore, now_ms: i64) -> u64 needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT id FROM agent_runs WHERE status IN ('starting', 'running')",
+    ) catch { e => fail map_bsqlite_err(e) }
+    let n = rows.len()
+    let i: u64 = 0
+    while i < n {
+        let rid = cell_str(rows, i, 0)
+        store.db.exec_params(
+            "UPDATE agent_runs SET status = 'failed', activity = 'Marked failed on daemon crash recovery', ended_at = ?1 WHERE id = ?2",
+            [.Int(now_ms), val_text(rid)],
+        ) catch { e => fail map_bsqlite_err(e) }
+        insert_audit_event(
+            mut store,
+            domain.AuditEvent {
+                id: "audit_recover_$rid",
+                entity_type: "run",
+                entity_id: rid,
+                action: "crash_recovery",
+                actor: "daemon",
+                detail: "Orphaned running agent run marked failed during startup recovery",
+                ts: now_ms,
+            },
+        )?
+        i += 1
+    }
+    n
+}
+
+// --- Repos ---
+
+pub fn upsert_repo(mut store: FactoryStore, repo: domain.Repo) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO repos (id, name, root_path, default_branch, repo_kind, dev_command, dev_url, test_command, lint_command, target_branch, auto_commit, auto_push, open_pr, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        [
+            val_text(repo.id),
+            val_text(repo.name),
+            val_text(repo.root_path),
+            val_text(repo.default_branch),
+            val_text(domain.repo_kind_to_wire(repo.repo_kind)),
+            val_opt_text(repo.dev_command),
+            val_opt_text(repo.dev_url),
+            val_opt_text(repo.test_command),
+            val_opt_text(repo.lint_command),
+            val_text(repo.delivery_policy.target_branch),
+            val_bool(repo.delivery_policy.auto_commit),
+            val_bool(repo.delivery_policy.auto_push),
+            val_bool(repo.delivery_policy.open_pr),
+            .Int(repo.created_at),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+fn read_repo_row(rows: bsqlite.RowSet, i: u64) -> domain.Repo {
+    domain.Repo {
+        id: cell_str(rows, i, 0),
+        name: cell_str(rows, i, 1),
+        root_path: cell_str(rows, i, 2),
+        default_branch: cell_str(rows, i, 3),
+        repo_kind: domain.repo_kind_from_wire(cell_str(rows, i, 4)),
+        dev_command: cell_opt_str(rows, i, 5),
+        dev_url: cell_opt_str(rows, i, 6),
+        test_command: cell_opt_str(rows, i, 7),
+        lint_command: cell_opt_str(rows, i, 8),
+        delivery_policy: domain.DeliveryPolicy {
+            target_branch: cell_str(rows, i, 9),
+            auto_commit: cell_bool(rows, i, 10),
+            auto_push: cell_bool(rows, i, 11),
+            open_pr: cell_bool(rows, i, 12),
+        },
+        created_at: cell_i64(rows, i, 13),
+    }
+}
+
+pub fn list_repos(mut store: FactoryStore) -> Vec<domain.Repo> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT id, name, root_path, default_branch, repo_kind, dev_command, dev_url, test_command, lint_command, target_branch, auto_commit, auto_push, open_pr, created_at FROM repos ORDER BY created_at DESC",
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.Repo> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_repo_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn get_repo(mut store: FactoryStore, id: str) -> Option<domain.Repo> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, name, root_path, default_branch, repo_kind, dev_command, dev_url, test_command, lint_command, target_branch, auto_commit, auto_push, open_pr, created_at FROM repos WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_repo_row(rows, 0)) }
+}
+
+pub fn delete_repo(mut store: FactoryStore, id: str) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params("DELETE FROM repos WHERE id = ?1", [val_text(id)]) catch { e => fail map_bsqlite_err(e) }
+}
+
+// --- Factories ---
+
+pub fn upsert_factory(mut store: FactoryStore, f: domain.Factory) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO factories (id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        [
+            val_text(f.id),
+            val_text(f.repo_id),
+            val_text(f.name),
+            val_text(domain.factory_preset_to_wire(f.preset)),
+            val_text(f.lead_name),
+            val_text(f.lead_avatar),
+            val_text(f.lead_role),
+            val_text(f.goal),
+            val_text(domain.factory_status_to_wire(f.status)),
+            val_text(domain.approval_mode_to_wire(f.approval_mode)),
+            .Int(f.max_concurrency.to_i64()),
+            val_text(encode_compiled_spec(f.spec)),
+            val_text(f.active_activity),
+            .Int(f.created_at),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+fn read_factory_row(rows: bsqlite.RowSet, i: u64) -> domain.Factory {
+    domain.Factory {
+        id: cell_str(rows, i, 0),
+        repo_id: cell_str(rows, i, 1),
+        name: cell_str(rows, i, 2),
+        preset: domain.factory_preset_from_wire(cell_str(rows, i, 3)),
+        lead_name: cell_str(rows, i, 4),
+        lead_avatar: cell_str(rows, i, 5),
+        lead_role: cell_str(rows, i, 6),
+        goal: cell_str(rows, i, 7),
+        status: domain.factory_status_from_wire(cell_str(rows, i, 8)),
+        approval_mode: domain.approval_mode_from_wire(cell_str(rows, i, 9)),
+        max_concurrency: cell_u64(rows, i, 10),
+        spec: decode_compiled_spec(cell_str(rows, i, 11)),
+        working_count: 0,
+        needs_you_count: 0,
+        redline_count: 0,
+        merged_today: 0,
+        active_activity: cell_str(rows, i, 12),
+        created_at: cell_i64(rows, i, 13),
+    }
+}
+
+pub fn hydrate_factory_counts(mut store: FactoryStore, f: domain.Factory) -> domain.Factory needs { std.sys.Fs } fails { DbError } {
+    let cards = list_cards_for_factory(mut store, f.id)?
+    let working: u64 = 0
+    let needs_you: u64 = 0
+    let redlines: u64 = 0
+    let merged: u64 = 0
+    for c in cards {
+        match c.column_state {
+            .Building | .Proving => working += 1
+            .NeedsYou => {
+                needs_you += 1
+                if c.risk_level == .HighRedline {
+                    redlines += 1
+                }
+            }
+            .Merged => {
+                if !c.reverted {
+                    merged += 1
+                }
+            }
+            _ => {}
+        }
+    }
+    domain.Factory {
+        id: f.id.clone(),
+        repo_id: f.repo_id.clone(),
+        name: f.name.clone(),
+        preset: f.preset,
+        lead_name: f.lead_name.clone(),
+        lead_avatar: f.lead_avatar.clone(),
+        lead_role: f.lead_role.clone(),
+        goal: f.goal.clone(),
+        status: f.status,
+        approval_mode: f.approval_mode,
+        max_concurrency: f.max_concurrency,
+        spec: f.spec.clone(),
+        working_count: working,
+        needs_you_count: needs_you,
+        redline_count: redlines,
+        merged_today: merged,
+        active_activity: f.active_activity.clone(),
+        created_at: f.created_at,
+    }
+}
+
+pub fn list_factories(mut store: FactoryStore, repo_id: Option<str>) -> Vec<domain.Factory> needs { std.sys.Fs } fails { DbError } {
+    let rows = match repo_id {
+        .Some(rid) => store.db.query_params(
+            "SELECT id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at FROM factories WHERE repo_id = ?1 ORDER BY created_at DESC",
+            [val_text(rid)],
+        ) catch { e => fail map_bsqlite_err(e) }
+        .None => store.db.query(
+            "SELECT id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at FROM factories ORDER BY created_at DESC",
+        ) catch { e => fail map_bsqlite_err(e) }
+    }
+    let out: Vec<domain.Factory> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        let base = read_factory_row(rows, i)
+        out.push(hydrate_factory_counts(mut store, base)?)
+        i += 1
+    }
+    out
+}
+
+pub fn get_factory(mut store: FactoryStore, id: str) -> Option<domain.Factory> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at FROM factories WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() {
+        .None
+    } else {
+        let base = read_factory_row(rows, 0)
+        .Some(hydrate_factory_counts(mut store, base)?)
+    }
+}
+
+// --- Cards ---
+
+pub fn next_card_seq(mut store: FactoryStore, factory_id: str) -> u64 needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT COALESCE(MAX(seq_number), 0) FROM cards WHERE factory_id = ?1",
+        [val_text(factory_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { 1 } else { cell_u64(rows, 0, 0) + 1 }
+}
+
+pub fn upsert_card(mut store: FactoryStore, c: domain.Card) needs { std.sys.Fs } fails { DbError } {
+    let gk: bsqlite.OwnedVal = match c.gatekeeper_status {
+        .Some(s) => val_text(domain.gatekeeper_status_to_wire(s))
+        .None => bsqlite.OwnedVal.Null
+    }
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO cards (id, factory_id, repo_id, seq_number, title, description, column_state, assigned_role, worktree_path, branch_name, risk_level, risk_reasons, retry_count, base_sha, merge_sha, pr_url, gatekeeper_status, gatekeeper_notes, explicit_human_approved, reverted, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+        [
+            val_text(c.id),
+            val_text(c.factory_id),
+            val_text(c.repo_id),
+            .Int(c.seq_number.to_i64()),
+            val_text(c.title),
+            val_text(c.description),
+            val_text(domain.column_state_to_wire(c.column_state)),
+            val_opt_text(c.assigned_role),
+            val_opt_text(c.worktree_path),
+            val_opt_text(c.branch_name),
+            val_text(domain.risk_level_to_wire(c.risk_level)),
+            val_text(encode_str_list(c.risk_reasons.view_of())),
+            .Int(c.retry_count.to_i64()),
+            val_opt_text(c.base_sha),
+            val_opt_text(c.merge_sha),
+            val_opt_text(c.pr_url),
+            move gk,
+            val_opt_text(c.gatekeeper_notes),
+            val_bool(c.explicit_human_approved),
+            val_bool(c.reverted),
+            .Int(c.created_at),
+            .Int(c.updated_at),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+fn read_card_row(rows: bsqlite.RowSet, i: u64) -> domain.Card {
+    let gk_opt: Option<domain.GatekeeperStatus> = match cell_opt_str(rows, i, 16) {
+        .Some(s) => domain.gatekeeper_status_from_wire(s)
+        .None => Option.None
+    }
+    domain.Card {
+        id: cell_str(rows, i, 0),
+        factory_id: cell_str(rows, i, 1),
+        repo_id: cell_str(rows, i, 2),
+        seq_number: cell_u64(rows, i, 3),
+        title: cell_str(rows, i, 4),
+        description: cell_str(rows, i, 5),
+        column_state: domain.column_state_from_wire(cell_str(rows, i, 6)),
+        assigned_role: cell_opt_str(rows, i, 7),
+        worktree_path: cell_opt_str(rows, i, 8),
+        branch_name: cell_opt_str(rows, i, 9),
+        risk_level: domain.risk_level_from_wire(cell_str(rows, i, 10)),
+        risk_reasons: decode_str_list(cell_str(rows, i, 11)),
+        retry_count: cell_u64(rows, i, 12),
+        base_sha: cell_opt_str(rows, i, 13),
+        merge_sha: cell_opt_str(rows, i, 14),
+        pr_url: cell_opt_str(rows, i, 15),
+        gatekeeper_status: gk_opt,
+        gatekeeper_notes: cell_opt_str(rows, i, 17),
+        explicit_human_approved: cell_bool(rows, i, 18),
+        reverted: cell_bool(rows, i, 19),
+        created_at: cell_i64(rows, i, 20),
+        updated_at: cell_i64(rows, i, 21),
+    }
+}
+
+pub fn list_cards_for_factory(mut store: FactoryStore, factory_id: str) -> Vec<domain.Card> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, repo_id, seq_number, title, description, column_state, assigned_role, worktree_path, branch_name, risk_level, risk_reasons, retry_count, base_sha, merge_sha, pr_url, gatekeeper_status, gatekeeper_notes, explicit_human_approved, reverted, created_at, updated_at FROM cards WHERE factory_id = ?1 ORDER BY seq_number ASC",
+        [val_text(factory_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.Card> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_card_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_all_cards(mut store: FactoryStore) -> Vec<domain.Card> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT id, factory_id, repo_id, seq_number, title, description, column_state, assigned_role, worktree_path, branch_name, risk_level, risk_reasons, retry_count, base_sha, merge_sha, pr_url, gatekeeper_status, gatekeeper_notes, explicit_human_approved, reverted, created_at, updated_at FROM cards ORDER BY updated_at DESC",
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.Card> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_card_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn get_card(mut store: FactoryStore, id: str) -> Option<domain.Card> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, repo_id, seq_number, title, description, column_state, assigned_role, worktree_path, branch_name, risk_level, risk_reasons, retry_count, base_sha, merge_sha, pr_url, gatekeeper_status, gatekeeper_notes, explicit_human_approved, reverted, created_at, updated_at FROM cards WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_card_row(rows, 0)) }
+}
+
+// --- Agent Runs ---
+
+pub fn upsert_run(mut store: FactoryStore, r: domain.AgentRun) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO agent_runs (id, factory_id, card_id, role_name, engine, model, effort, status, session_ref, pane_kind, activity, started_at, ended_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        [
+            val_text(r.id),
+            val_text(r.factory_id),
+            val_opt_text(r.card_id),
+            val_text(r.role_name),
+            val_text(r.engine),
+            val_opt_text(r.model),
+            val_opt_text(r.effort),
+            val_text(domain.run_status_to_wire(r.status)),
+            val_opt_text(r.session_ref),
+            val_text(domain.pane_kind_to_wire(r.pane_kind)),
+            val_text(r.activity),
+            .Int(r.started_at),
+            val_opt_i64(r.ended_at),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+fn read_run_row(rows: bsqlite.RowSet, i: u64) -> domain.AgentRun {
+    domain.AgentRun {
+        id: cell_str(rows, i, 0),
+        factory_id: cell_str(rows, i, 1),
+        card_id: cell_opt_str(rows, i, 2),
+        role_name: cell_str(rows, i, 3),
+        engine: cell_str(rows, i, 4),
+        model: cell_opt_str(rows, i, 5),
+        effort: cell_opt_str(rows, i, 6),
+        status: domain.run_status_from_wire(cell_str(rows, i, 7)),
+        session_ref: cell_opt_str(rows, i, 8),
+        pane_kind: domain.pane_kind_from_wire(cell_str(rows, i, 9)),
+        activity: cell_str(rows, i, 10),
+        started_at: cell_i64(rows, i, 11),
+        ended_at: cell_opt_i64(rows, i, 12),
+    }
+}
+
+pub fn list_runs(mut store: FactoryStore, factory_id: Option<str>, active_only: bool) -> Vec<domain.AgentRun> needs { std.sys.Fs } fails { DbError } {
+    let rows = match factory_id {
+        .Some(fid) => {
+            if active_only {
+                store.db.query_params(
+                    "SELECT id, factory_id, card_id, role_name, engine, model, effort, status, session_ref, pane_kind, activity, started_at, ended_at FROM agent_runs WHERE factory_id = ?1 AND status IN ('starting', 'running', 'waiting_human') ORDER BY started_at DESC",
+                    [val_text(fid)],
+                ) catch { e => fail map_bsqlite_err(e) }
+            } else {
+                store.db.query_params(
+                    "SELECT id, factory_id, card_id, role_name, engine, model, effort, status, session_ref, pane_kind, activity, started_at, ended_at FROM agent_runs WHERE factory_id = ?1 ORDER BY started_at DESC",
+                    [val_text(fid)],
+                ) catch { e => fail map_bsqlite_err(e) }
+            }
+        }
+        .None => {
+            if active_only {
+                store.db.query(
+                    "SELECT id, factory_id, card_id, role_name, engine, model, effort, status, session_ref, pane_kind, activity, started_at, ended_at FROM agent_runs WHERE status IN ('starting', 'running', 'waiting_human') ORDER BY started_at DESC",
+                ) catch { e => fail map_bsqlite_err(e) }
+            } else {
+                store.db.query(
+                    "SELECT id, factory_id, card_id, role_name, engine, model, effort, status, session_ref, pane_kind, activity, started_at, ended_at FROM agent_runs ORDER BY started_at DESC",
+                ) catch { e => fail map_bsqlite_err(e) }
+            }
+        }
+    }
+    let out: Vec<domain.AgentRun> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_run_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_runs_for_card(mut store: FactoryStore, card_id: str) -> Vec<domain.AgentRun> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, card_id, role_name, engine, model, effort, status, session_ref, pane_kind, activity, started_at, ended_at FROM agent_runs WHERE card_id = ?1 ORDER BY started_at DESC",
+        [val_text(card_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.AgentRun> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_run_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn get_run(mut store: FactoryStore, id: str) -> Option<domain.AgentRun> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, card_id, role_name, engine, model, effort, status, session_ref, pane_kind, activity, started_at, ended_at FROM agent_runs WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_run_row(rows, 0)) }
+}
+
+// --- Proof Artifacts ---
+
+pub fn upsert_artifact(mut store: FactoryStore, a: domain.ProofArtifact) needs { std.sys.Fs } fails { DbError } {
+    let gk: bsqlite.OwnedVal = match a.gatekeeper_status {
+        .Some(s) => val_text(domain.gatekeeper_status_to_wire(s))
+        .None => bsqlite.OwnedVal.Null
+    }
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO proof_artifacts (id, card_id, run_id, kind, file_path, mime_type, byte_size, duration_ms, gatekeeper_status, gatekeeper_notes, stream_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        [
+            val_text(a.id),
+            val_text(a.card_id),
+            val_text(a.run_id),
+            val_text(domain.artifact_kind_to_wire(a.kind)),
+            val_text(a.file_path),
+            val_text(a.mime_type),
+            .Int(a.byte_size.to_i64()),
+            val_opt_u64(a.duration_ms),
+            move gk,
+            val_opt_text(a.gatekeeper_notes),
+            val_text(a.stream_url),
+            .Int(a.created_at),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+fn read_artifact_row(rows: bsqlite.RowSet, i: u64) -> domain.ProofArtifact {
+    let gk_opt: Option<domain.GatekeeperStatus> = match cell_opt_str(rows, i, 8) {
+        .Some(s) => domain.gatekeeper_status_from_wire(s)
+        .None => Option.None
+    }
+    domain.ProofArtifact {
+        id: cell_str(rows, i, 0),
+        card_id: cell_str(rows, i, 1),
+        run_id: cell_str(rows, i, 2),
+        kind: domain.artifact_kind_from_wire(cell_str(rows, i, 3)),
+        file_path: cell_str(rows, i, 4),
+        mime_type: cell_str(rows, i, 5),
+        byte_size: cell_u64(rows, i, 6),
+        duration_ms: cell_opt_u64(rows, i, 7),
+        gatekeeper_status: gk_opt,
+        gatekeeper_notes: cell_opt_str(rows, i, 9),
+        stream_url: cell_str(rows, i, 10),
+        created_at: cell_i64(rows, i, 11),
+    }
+}
+
+pub fn list_artifacts_for_card(mut store: FactoryStore, card_id: str) -> Vec<domain.ProofArtifact> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, card_id, run_id, kind, file_path, mime_type, byte_size, duration_ms, gatekeeper_status, gatekeeper_notes, stream_url, created_at FROM proof_artifacts WHERE card_id = ?1 ORDER BY created_at DESC",
+        [val_text(card_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.ProofArtifact> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_artifact_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn get_artifact(mut store: FactoryStore, id: str) -> Option<domain.ProofArtifact> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, card_id, run_id, kind, file_path, mime_type, byte_size, duration_ms, gatekeeper_status, gatekeeper_notes, stream_url, created_at FROM proof_artifacts WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_artifact_row(rows, 0)) }
+}
+
+// --- Merge Queue ---
+
+pub struct MergeQueueItem {
+    pub id: str
+    pub card_id: str
+    pub factory_id: str
+    pub repo_id: str
+    pub status: str
+    pub base_sha: Option<str>
+    pub merge_sha: Option<str>
+    pub error_detail: Option<str>
+    pub created_at: i64
+    pub updated_at: i64
+}
+
+pub fn enqueue_merge_item(mut store: FactoryStore, item: MergeQueueItem) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO merge_queue (id, card_id, factory_id, repo_id, status, base_sha, merge_sha, error_detail, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        [
+            val_text(item.id),
+            val_text(item.card_id),
+            val_text(item.factory_id),
+            val_text(item.repo_id),
+            val_text(item.status),
+            val_opt_text(item.base_sha),
+            val_opt_text(item.merge_sha),
+            val_opt_text(item.error_detail),
+            .Int(item.created_at),
+            .Int(item.updated_at),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+pub fn list_merge_queue(mut store: FactoryStore, status_filter: Option<str>) -> Vec<MergeQueueItem> needs { std.sys.Fs } fails { DbError } {
+    let rows = match status_filter {
+        .Some(st) => store.db.query_params(
+            "SELECT id, card_id, factory_id, repo_id, status, base_sha, merge_sha, error_detail, created_at, updated_at FROM merge_queue WHERE status = ?1 ORDER BY created_at ASC",
+            [val_text(st)],
+        ) catch { e => fail map_bsqlite_err(e) }
+        .None => store.db.query(
+            "SELECT id, card_id, factory_id, repo_id, status, base_sha, merge_sha, error_detail, created_at, updated_at FROM merge_queue ORDER BY created_at ASC",
+        ) catch { e => fail map_bsqlite_err(e) }
+    }
+    let out: Vec<MergeQueueItem> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(MergeQueueItem {
+            id: cell_str(rows, i, 0),
+            card_id: cell_str(rows, i, 1),
+            factory_id: cell_str(rows, i, 2),
+            repo_id: cell_str(rows, i, 3),
+            status: cell_str(rows, i, 4),
+            base_sha: cell_opt_str(rows, i, 5),
+            merge_sha: cell_opt_str(rows, i, 6),
+            error_detail: cell_opt_str(rows, i, 7),
+            created_at: cell_i64(rows, i, 8),
+            updated_at: cell_i64(rows, i, 9),
+        })
+        i += 1
+    }
+    out
+}
+
+// --- Memory Rules ---
+
+pub fn upsert_rule(mut store: FactoryStore, r: domain.MemoryRule) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO memory_rules (id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        [
+            val_text(r.id),
+            val_opt_text(r.repo_id),
+            val_opt_text(r.factory_id),
+            val_opt_text(r.source_card_id),
+            val_text(r.rule_text),
+            val_opt_text(r.target_file),
+            val_text(domain.rule_verdict_to_wire(r.verdict)),
+            val_text(r.reason),
+            val_text(domain.rule_status_to_wire(r.status)),
+            val_opt_text(r.applied_patch),
+            .Int(r.created_at),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+fn read_rule_row(rows: bsqlite.RowSet, i: u64) -> domain.MemoryRule {
+    domain.MemoryRule {
+        id: cell_str(rows, i, 0),
+        repo_id: cell_opt_str(rows, i, 1),
+        factory_id: cell_opt_str(rows, i, 2),
+        source_card_id: cell_opt_str(rows, i, 3),
+        rule_text: cell_str(rows, i, 4),
+        target_file: cell_opt_str(rows, i, 5),
+        verdict: domain.rule_verdict_from_wire(cell_str(rows, i, 6)),
+        reason: cell_str(rows, i, 7),
+        status: domain.rule_status_from_wire(cell_str(rows, i, 8)),
+        applied_patch: cell_opt_str(rows, i, 9),
+        created_at: cell_i64(rows, i, 10),
+    }
+}
+
+pub fn list_rules(mut store: FactoryStore, repo_id: Option<str>, factory_id: Option<str>) -> Vec<domain.MemoryRule> needs { std.sys.Fs } fails { DbError } {
+    let rows = match factory_id {
+        .Some(fid) => store.db.query_params(
+            "SELECT id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at FROM memory_rules WHERE factory_id = ?1 ORDER BY created_at DESC",
+            [val_text(fid)],
+        ) catch { e => fail map_bsqlite_err(e) }
+        .None => match repo_id {
+            .Some(rid) => store.db.query_params(
+                "SELECT id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at FROM memory_rules WHERE repo_id = ?1 ORDER BY created_at DESC",
+                [val_text(rid)],
+            ) catch { e => fail map_bsqlite_err(e) }
+            .None => store.db.query(
+                "SELECT id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at FROM memory_rules ORDER BY created_at DESC",
+            ) catch { e => fail map_bsqlite_err(e) }
+        }
+    }
+    let out: Vec<domain.MemoryRule> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_rule_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn get_rule(mut store: FactoryStore, id: str) -> Option<domain.MemoryRule> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at FROM memory_rules WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_rule_row(rows, 0)) }
+}
+
+// --- Lead Messages ---
+
+pub fn insert_lead_message(mut store: FactoryStore, msg: domain.LeadMessage) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO lead_messages (id, factory_id, role, text, ts) VALUES (?1, ?2, ?3, ?4, ?5)",
+        [val_text(msg.id), val_text(msg.factory_id), val_text(msg.role), val_text(msg.text), .Int(msg.ts)],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+pub fn list_lead_messages(mut store: FactoryStore, factory_id: str) -> Vec<domain.LeadMessage> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, role, text, ts FROM lead_messages WHERE factory_id = ?1 ORDER BY ts ASC",
+        [val_text(factory_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.LeadMessage> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(domain.LeadMessage {
+            id: cell_str(rows, i, 0),
+            factory_id: cell_str(rows, i, 1),
+            role: cell_str(rows, i, 2),
+            text: cell_str(rows, i, 3),
+            ts: cell_i64(rows, i, 4),
+        })
+        i += 1
+    }
+    out
+}
+
+// --- Audit Events ---
+
+pub fn insert_audit_event(mut store: FactoryStore, ev: domain.AuditEvent) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO audit_events (id, entity_type, entity_id, action, actor, detail, ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        [
+            val_text(ev.id),
+            val_text(ev.entity_type),
+            val_text(ev.entity_id),
+            val_text(ev.action),
+            val_text(ev.actor),
+            val_text(ev.detail),
+            .Int(ev.ts),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+fn read_audit_row(rows: bsqlite.RowSet, i: u64) -> domain.AuditEvent {
+    domain.AuditEvent {
+        id: cell_str(rows, i, 0),
+        entity_type: cell_str(rows, i, 1),
+        entity_id: cell_str(rows, i, 2),
+        action: cell_str(rows, i, 3),
+        actor: cell_str(rows, i, 4),
+        detail: cell_str(rows, i, 5),
+        ts: cell_i64(rows, i, 6),
+    }
+}
+
+pub fn list_audit_events_for_entity(mut store: FactoryStore, entity_type: str, entity_id: str) -> Vec<domain.AuditEvent> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, entity_type, entity_id, action, actor, detail, ts FROM audit_events WHERE entity_type = ?1 AND entity_id = ?2 ORDER BY ts DESC",
+        [val_text(entity_type), val_text(entity_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.AuditEvent> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_audit_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_recent_audit_events(mut store: FactoryStore, limit: u64) -> Vec<domain.AuditEvent> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, entity_type, entity_id, action, actor, detail, ts FROM audit_events ORDER BY ts DESC LIMIT ?1",
+        [.Int(limit.to_i64())],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.AuditEvent> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_audit_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+// --- Settings ---
+
+pub fn get_setting(mut store: FactoryStore, key: str) -> Option<str> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT value FROM settings WHERE key = ?1",
+        [val_text(key)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { .None } else { .Some(cell_str(rows, 0, 0)) }
+}
+
+pub fn put_setting(mut store: FactoryStore, key: str, value: str, now_ms: i64) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+        [val_text(key), val_text(value), .Int(now_ms)],
+    ) catch { e => fail map_bsqlite_err(e) }
+}

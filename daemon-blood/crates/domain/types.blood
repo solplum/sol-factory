@@ -1,0 +1,572 @@
+namespace domain
+
+@derive(Copy, Eq, Hash, Show)
+pub enum EngineId {
+    AgyAcp
+    AgyHeadless
+    Codex
+    Claude
+    Zcode
+}
+
+pub fn engine_id_to_wire(e: EngineId) -> str {
+    match e {
+        .AgyAcp => "agy_acp"
+        .AgyHeadless => "agy_headless"
+        .Codex => "codex"
+        .Claude => "claude"
+        .Zcode => "zcode"
+    }
+}
+
+pub fn engine_id_from_wire(s: str) -> EngineId {
+    match s {
+        "agy_acp" => .AgyAcp
+        "agy_headless" => .AgyHeadless
+        "codex" => .Codex
+        "claude" => .Claude
+        "zcode" => .Zcode
+        _ => .Codex
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RepoKind {
+    Web
+    Cli
+    Library
+    Fullstack
+}
+
+pub fn repo_kind_to_wire(k: RepoKind) -> str {
+    match k {
+        .Web => "web"
+        .Cli => "cli"
+        .Library => "library"
+        .Fullstack => "fullstack"
+    }
+}
+
+pub fn repo_kind_from_wire(s: str) -> RepoKind {
+    match s {
+        "web" => .Web
+        "cli" => .Cli
+        "library" => .Library
+        "fullstack" => .Fullstack
+        _ => .Web
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum FactoryPreset {
+    BuildLoop
+    ProofLab
+    SlopPatrol
+    NightShift
+    OuterLoop
+    Custom
+}
+
+pub fn factory_preset_to_wire(p: FactoryPreset) -> str {
+    match p {
+        .BuildLoop => "build_loop"
+        .ProofLab => "proof_lab"
+        .SlopPatrol => "slop_patrol"
+        .NightShift => "night_shift"
+        .OuterLoop => "outer_loop"
+        .Custom => "custom"
+    }
+}
+
+pub fn factory_preset_from_wire(s: str) -> FactoryPreset {
+    match s {
+        "build_loop" => .BuildLoop
+        "proof_lab" => .ProofLab
+        "slop_patrol" => .SlopPatrol
+        "night_shift" => .NightShift
+        "outer_loop" => .OuterLoop
+        _ => .Custom
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum FactoryStatus {
+    Idle
+    Running
+    Paused
+}
+
+pub fn factory_status_to_wire(s: FactoryStatus) -> str {
+    match s {
+        .Idle => "idle"
+        .Running => "running"
+        .Paused => "paused"
+    }
+}
+
+pub fn factory_status_from_wire(s: str) -> FactoryStatus {
+    match s {
+        "running" => .Running
+        "paused" => .Paused
+        _ => .Idle
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ApprovalMode {
+    HumanGate
+    AiGatekeeperLowRisk
+}
+
+pub fn approval_mode_to_wire(m: ApprovalMode) -> str {
+    match m {
+        .HumanGate => "human_gate"
+        .AiGatekeeperLowRisk => "ai_gatekeeper_low_risk"
+    }
+}
+
+pub fn approval_mode_from_wire(s: str) -> ApprovalMode {
+    match s {
+        "ai_gatekeeper_low_risk" => .AiGatekeeperLowRisk
+        _ => .HumanGate
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ColumnState {
+    Planned
+    Building
+    Proving
+    NeedsYou
+    Merged
+    Cancelled
+}
+
+pub fn column_state_to_wire(c: ColumnState) -> str {
+    match c {
+        .Planned => "planned"
+        .Building => "building"
+        .Proving => "proving"
+        .NeedsYou => "needs_you"
+        .Merged => "merged"
+        .Cancelled => "cancelled"
+    }
+}
+
+pub fn column_state_from_wire(s: str) -> ColumnState {
+    match s {
+        "building" => .Building
+        "proving" => .Proving
+        "needs_you" => .NeedsYou
+        "merged" => .Merged
+        "cancelled" => .Cancelled
+        _ => .Planned
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RiskLevel {
+    Low
+    HighRedline
+}
+
+pub fn risk_level_to_wire(r: RiskLevel) -> str {
+    match r {
+        .Low => "low"
+        .HighRedline => "high_redline"
+    }
+}
+
+pub fn risk_level_from_wire(s: str) -> RiskLevel {
+    match s {
+        "high_redline" => .HighRedline
+        _ => .Low
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum GatekeeperStatus {
+    Pass
+    Fail
+    Risk
+}
+
+pub fn gatekeeper_status_to_wire(g: GatekeeperStatus) -> str {
+    match g {
+        .Pass => "PASS"
+        .Fail => "FAIL"
+        .Risk => "RISK"
+    }
+}
+
+pub fn gatekeeper_status_from_wire(s: str) -> Option<GatekeeperStatus> {
+    match s {
+        "PASS" => .Some(.Pass)
+        "FAIL" => .Some(.Fail)
+        "RISK" => .Some(.Risk)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RuleVerdict {
+    AutoApply
+    NeedsYou
+    Reject
+}
+
+pub fn rule_verdict_to_wire(v: RuleVerdict) -> str {
+    match v {
+        .AutoApply => "AUTO_APPLY"
+        .NeedsYou => "NEEDS_YOU"
+        .Reject => "REJECT"
+    }
+}
+
+pub fn rule_verdict_from_wire(s: str) -> RuleVerdict {
+    match s {
+        "AUTO_APPLY" => .AutoApply
+        "NEEDS_YOU" => .NeedsYou
+        _ => .Reject
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RuleStatus {
+    Pending
+    Active
+    Reverted
+    Rejected
+}
+
+pub fn rule_status_to_wire(s: RuleStatus) -> str {
+    match s {
+        .Pending => "pending"
+        .Active => "active"
+        .Reverted => "reverted"
+        .Rejected => "rejected"
+    }
+}
+
+pub fn rule_status_from_wire(s: str) -> RuleStatus {
+    match s {
+        "active" => .Active
+        "reverted" => .Reverted
+        "rejected" => .Rejected
+        _ => .Pending
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RunStatus {
+    Starting
+    Running
+    WaitingHuman
+    Done
+    Failed
+    Killed
+}
+
+pub fn run_status_to_wire(s: RunStatus) -> str {
+    match s {
+        .Starting => "starting"
+        .Running => "running"
+        .WaitingHuman => "waiting_human"
+        .Done => "done"
+        .Failed => "failed"
+        .Killed => "killed"
+    }
+}
+
+pub fn run_status_from_wire(s: str) -> RunStatus {
+    match s {
+        "running" => .Running
+        "waiting_human" => .WaitingHuman
+        "done" => .Done
+        "failed" => .Failed
+        "killed" => .Killed
+        _ => .Starting
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum PaneKind {
+    Browser
+    Terminal
+    Recorder
+    Lead
+}
+
+pub fn pane_kind_to_wire(p: PaneKind) -> str {
+    match p {
+        .Browser => "browser"
+        .Terminal => "terminal"
+        .Recorder => "recorder"
+        .Lead => "lead"
+    }
+}
+
+pub fn pane_kind_from_wire(s: str) -> PaneKind {
+    match s {
+        "terminal" => .Terminal
+        "recorder" => .Recorder
+        "lead" => .Lead
+        _ => .Browser
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ArtifactKind {
+    VideoMp4
+    BeforeMp4
+    AfterMp4
+    ScreenshotBefore
+    ScreenshotAfter
+    BreakerJson
+    TerminalLog
+    DiffPatch
+}
+
+pub fn artifact_kind_to_wire(k: ArtifactKind) -> str {
+    match k {
+        .VideoMp4 => "video_mp4"
+        .BeforeMp4 => "before_mp4"
+        .AfterMp4 => "after_mp4"
+        .ScreenshotBefore => "screenshot_before"
+        .ScreenshotAfter => "screenshot_after"
+        .BreakerJson => "breaker_json"
+        .TerminalLog => "terminal_log"
+        .DiffPatch => "diff_patch"
+    }
+}
+
+pub fn artifact_kind_from_wire(s: str) -> ArtifactKind {
+    match s {
+        "before_mp4" => .BeforeMp4
+        "after_mp4" => .AfterMp4
+        "screenshot_before" => .ScreenshotBefore
+        "screenshot_after" => .ScreenshotAfter
+        "breaker_json" => .BreakerJson
+        "terminal_log" => .TerminalLog
+        "diff_patch" => .DiffPatch
+        _ => .VideoMp4
+    }
+}
+
+@derive(Eq, Show)
+pub struct EngineStatus {
+    pub id: str
+    pub label: str
+    pub binary_path: Option<str>
+    pub version: Option<str>
+    pub available: bool
+    pub auth_mode: str
+    pub night_shift_allowed: bool
+    pub compliance_note: str
+}
+
+@derive(Eq, Show)
+pub struct DeliveryPolicy {
+    pub target_branch: str
+    pub auto_commit: bool
+    pub auto_push: bool
+    pub open_pr: bool
+}
+
+@derive(Eq, Show)
+pub struct Repo {
+    pub id: str
+    pub name: str
+    pub root_path: str
+    pub default_branch: str
+    pub repo_kind: RepoKind
+    pub dev_command: Option<str>
+    pub dev_url: Option<str>
+    pub test_command: Option<str>
+    pub lint_command: Option<str>
+    pub delivery_policy: DeliveryPolicy
+    pub created_at: i64
+}
+
+@derive(Eq, Show)
+pub struct CompiledRole {
+    pub role_name: str
+    pub engine: str
+    pub model: str
+    pub effort: str
+    pub read_only: bool
+    pub responsibility: str
+}
+
+@derive(Eq, Show)
+pub struct CompiledFactorySpec {
+    pub goal: str
+    pub roles: Vec<CompiledRole>
+    pub workflow: Vec<str>
+    pub checks: Vec<str>
+    pub limits: Vec<str>
+    pub brain: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct Factory {
+    pub id: str
+    pub repo_id: str
+    pub name: str
+    pub preset: FactoryPreset
+    pub lead_name: str
+    pub lead_avatar: str
+    pub lead_role: str
+    pub goal: str
+    pub status: FactoryStatus
+    pub approval_mode: ApprovalMode
+    pub max_concurrency: u64
+    pub spec: CompiledFactorySpec
+    pub working_count: u64
+    pub needs_you_count: u64
+    pub redline_count: u64
+    pub merged_today: u64
+    pub active_activity: str
+    pub created_at: i64
+}
+
+@derive(Eq, Show)
+pub struct Card {
+    pub id: str
+    pub factory_id: str
+    pub repo_id: str
+    pub seq_number: u64
+    pub title: str
+    pub description: str
+    pub column_state: ColumnState
+    pub assigned_role: Option<str>
+    pub worktree_path: Option<str>
+    pub branch_name: Option<str>
+    pub risk_level: RiskLevel
+    pub risk_reasons: Vec<str>
+    pub retry_count: u64
+    pub base_sha: Option<str>
+    pub merge_sha: Option<str>
+    pub pr_url: Option<str>
+    pub gatekeeper_status: Option<GatekeeperStatus>
+    pub gatekeeper_notes: Option<str>
+    pub explicit_human_approved: bool
+    pub reverted: bool
+    pub created_at: i64
+    pub updated_at: i64
+}
+
+@derive(Eq, Show)
+pub struct AgentRun {
+    pub id: str
+    pub factory_id: str
+    pub card_id: Option<str>
+    pub role_name: str
+    pub engine: str
+    pub model: Option<str>
+    pub effort: Option<str>
+    pub status: RunStatus
+    pub session_ref: Option<str>
+    pub pane_kind: PaneKind
+    pub activity: str
+    pub started_at: i64
+    pub ended_at: Option<i64>
+}
+
+@derive(Eq, Show)
+pub struct ProofArtifact {
+    pub id: str
+    pub card_id: str
+    pub run_id: str
+    pub kind: ArtifactKind
+    pub file_path: str
+    pub mime_type: str
+    pub byte_size: u64
+    pub duration_ms: Option<u64>
+    pub gatekeeper_status: Option<GatekeeperStatus>
+    pub gatekeeper_notes: Option<str>
+    pub stream_url: str
+    pub created_at: i64
+}
+
+@derive(Eq, Show)
+pub struct BreakerFinding {
+    pub check: str
+    pub status: str
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct BreakerReport {
+    pub url: str
+    pub console_errors: Vec<str>
+    pub page_errors: Vec<str>
+    pub failed_requests: Vec<str>
+    pub checks: Vec<BreakerFinding>
+    pub passed: bool
+    pub captured_at: i64
+}
+
+@derive(Eq, Show)
+pub struct MemoryRule {
+    pub id: str
+    pub repo_id: Option<str>
+    pub factory_id: Option<str>
+    pub source_card_id: Option<str>
+    pub rule_text: str
+    pub target_file: Option<str>
+    pub verdict: RuleVerdict
+    pub reason: str
+    pub status: RuleStatus
+    pub applied_patch: Option<str>
+    pub created_at: i64
+}
+
+@derive(Eq, Show)
+pub struct LeadMessage {
+    pub id: str
+    pub factory_id: str
+    pub role: str
+    pub text: str
+    pub ts: i64
+}
+
+@derive(Eq, Show)
+pub struct AuditEvent {
+    pub id: str
+    pub entity_type: str
+    pub entity_id: str
+    pub action: str
+    pub actor: str
+    pub detail: str
+    pub ts: i64
+}
+
+@derive(Eq, Show)
+pub struct RedlineConfig {
+    pub path_patterns: Vec<str>
+    pub content_patterns: Vec<str>
+    pub max_files: u64
+    pub max_changed_lines: u64
+}
+
+@derive(Eq, Show)
+pub struct RoleRouteEntry {
+    pub role: str
+    pub engine: str
+    pub model: str
+    pub effort: str
+}
+
+@derive(Eq, Show)
+pub struct RoleRoutingConfig {
+    pub routes: Vec<RoleRouteEntry>
+}
+
+@derive(Eq, Show)
+pub struct WsEnvelope {
+    pub seq: u64
+    pub ts: i64
+    pub event_type: str
+    pub payload_json: str
+}

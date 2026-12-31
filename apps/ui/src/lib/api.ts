@@ -1,0 +1,399 @@
+import type {
+  AgentRun,
+  ApproveAllPlan,
+  ApproveAllResponse,
+  Card,
+  CardDetailResponse,
+  CompiledFactorySpec,
+  CreateCardRequest,
+  CreateFactoryRequest,
+  CreateRepoRequest,
+  DaemonConnection,
+  DashboardResponse,
+  EvaluateRuleRequest,
+  Factory,
+  FactoryDetailResponse,
+  HealthResponse,
+  LeadMessage,
+  LogsResponse,
+  MemoryRule,
+  MorningBriefingResponse,
+  RedlineConfig,
+  Repo,
+  RoleRoutingConfig,
+  RuntimeSecretsResponse,
+} from '@/types';
+
+export class ApiError extends Error {
+  status: number;
+  path: string;
+  detail: string;
+
+  constructor(status: number, path: string, detail: string) {
+    super(`API ${status} on ${path}: ${detail}`);
+    this.name = 'ApiError';
+    this.status = status;
+    this.path = path;
+    this.detail = detail;
+  }
+}
+
+export function buildStreamUrl(
+  conn: DaemonConnection,
+  streamUrlOrArtifactId: string,
+): string {
+  const base = conn.baseUrl.replace(/\/+$/, '');
+  const raw = streamUrlOrArtifactId.startsWith('http://') || streamUrlOrArtifactId.startsWith('https://')
+    ? streamUrlOrArtifactId
+    : streamUrlOrArtifactId.startsWith('/')
+      ? `${base}${streamUrlOrArtifactId}`
+      : `${base}/v1/artifacts/${encodeURIComponent(streamUrlOrArtifactId)}/stream`;
+  const url = new URL(raw);
+  if (!url.searchParams.has('token')) {
+    url.searchParams.set('token', conn.token);
+  }
+  return url.toString();
+}
+
+export function computeApproveAllPlan(cards: Card[]): ApproveAllPlan {
+  const needsYou = cards.filter((c) => c.columnState === 'needs_you');
+  const eligibleIds: string[] = [];
+  const skippedRedlineIds: string[] = [];
+  for (const card of needsYou) {
+    if (card.riskLevel === 'high_redline') {
+      skippedRedlineIds.push(card.id);
+    } else {
+      eligibleIds.push(card.id);
+    }
+  }
+  return {
+    eligibleIds,
+    skippedRedlineIds,
+    eligibleCount: eligibleIds.length,
+    skippedRedlineCount: skippedRedlineIds.length,
+  };
+}
+
+export class SolFactoryApi {
+  readonly conn: DaemonConnection;
+
+  constructor(conn: DaemonConnection) {
+    this.conn = conn;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const url = `${this.conn.baseUrl}${path}`;
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${this.conn.token}`);
+    if (init.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const res = await fetch(url, { ...init, headers });
+    if (!res.ok) {
+      let detail = res.statusText || 'Request failed';
+      try {
+        const text = await res.text();
+        if (text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: string; message?: string };
+            detail = parsed.error ?? parsed.message ?? text;
+          } catch {
+            detail = text;
+          }
+        }
+      } catch {
+        // Keep statusText
+      }
+      throw new ApiError(res.status, path, detail);
+    }
+    if (res.status === 204) {
+      return undefined as T;
+    }
+    return (await res.json()) as T;
+  }
+
+  // Health
+  getHealth(): Promise<HealthResponse> {
+    return this.request<HealthResponse>('/v1/health');
+  }
+
+  // Dashboard
+  getDashboard(repoId?: string): Promise<DashboardResponse> {
+    const q = repoId ? `?repoId=${encodeURIComponent(repoId)}` : '';
+    return this.request<DashboardResponse>(`/v1/dashboard${q}`);
+  }
+
+  // Repos
+  listRepos(): Promise<Repo[]> {
+    return this.request<Repo[]>('/v1/repos');
+  }
+
+  createRepo(body: CreateRepoRequest): Promise<Repo> {
+    return this.request<Repo>('/v1/repos', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateRepo(id: string, body: Partial<CreateRepoRequest>): Promise<Repo> {
+    return this.request<Repo>(`/v1/repos/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteRepo(id: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/v1/repos/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // Factories
+  listFactories(repoId?: string): Promise<Factory[]> {
+    const q = repoId ? `?repoId=${encodeURIComponent(repoId)}` : '';
+    return this.request<Factory[]>(`/v1/factories${q}`);
+  }
+
+  createFactory(body: CreateFactoryRequest): Promise<Factory> {
+    return this.request<Factory>('/v1/factories', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  getFactory(id: string): Promise<FactoryDetailResponse> {
+    return this.request<FactoryDetailResponse>(`/v1/factories/${encodeURIComponent(id)}`);
+  }
+
+  updateFactory(id: string, body: Partial<Factory>): Promise<Factory> {
+    return this.request<Factory>(`/v1/factories/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  compileFactory(prompt: string, repoId: string): Promise<CompiledFactorySpec> {
+    return this.request<CompiledFactorySpec>('/v1/factories/compile', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, repoId }),
+    });
+  }
+
+  startFactory(id: string): Promise<Factory> {
+    return this.request<Factory>(`/v1/factories/${encodeURIComponent(id)}/start`, {
+      method: 'POST',
+    });
+  }
+
+  pauseFactory(id: string): Promise<Factory> {
+    return this.request<Factory>(`/v1/factories/${encodeURIComponent(id)}/pause`, {
+      method: 'POST',
+    });
+  }
+
+  resumeFactory(id: string): Promise<Factory> {
+    return this.request<Factory>(`/v1/factories/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
+    });
+  }
+
+  sendLeadMessage(id: string, text: string): Promise<{ ok: boolean; message: LeadMessage }> {
+    return this.request<{ ok: boolean; message: LeadMessage }>(
+      `/v1/factories/${encodeURIComponent(id)}/lead-message`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      },
+    );
+  }
+
+  // Cards & Approval Gates
+  listFactoryCards(factoryId: string): Promise<Card[]> {
+    return this.request<Card[]>(`/v1/factories/${encodeURIComponent(factoryId)}/cards`);
+  }
+
+  createCard(factoryId: string, body: CreateCardRequest): Promise<Card> {
+    return this.request<Card>(`/v1/factories/${encodeURIComponent(factoryId)}/cards`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  getCard(cardId: string): Promise<CardDetailResponse> {
+    return this.request<CardDetailResponse>(`/v1/cards/${encodeURIComponent(cardId)}`);
+  }
+
+  approveCard(cardId: string, explicitRedlineConfirm = false): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ explicitRedlineConfirm }),
+    });
+  }
+
+  rejectCard(cardId: string, feedback: string): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ feedback }),
+    });
+  }
+
+  rollbackCard(cardId: string): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/rollback`, {
+      method: 'POST',
+    });
+  }
+
+  approveAllFactory(factoryId: string): Promise<ApproveAllResponse> {
+    return this.request<ApproveAllResponse>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/approve-all`,
+      { method: 'POST' },
+    );
+  }
+
+  approveAllGlobal(): Promise<ApproveAllResponse> {
+    return this.request<ApproveAllResponse>('/v1/approvals/approve-all', {
+      method: 'POST',
+    });
+  }
+
+  // Intake
+  quickDrop(repoId: string, text: string, factoryId?: string): Promise<{ cards: Card[] }> {
+    return this.request<{ cards: Card[] }>('/v1/intake/quick-drop', {
+      method: 'POST',
+      body: JSON.stringify({ repoId, factoryId, text }),
+    });
+  }
+
+  syncGithub(repoId: string, factoryId?: string): Promise<{ syncedCount: number; cards: Card[] }> {
+    return this.request<{ syncedCount: number; cards: Card[] }>('/v1/intake/sync-github', {
+      method: 'POST',
+      body: JSON.stringify({ repoId, factoryId }),
+    });
+  }
+
+  // Runs & Takeover
+  listRuns(factoryId?: string, activeOnly?: boolean): Promise<AgentRun[]> {
+    const params = new URLSearchParams();
+    if (factoryId) params.set('factoryId', factoryId);
+    if (activeOnly !== undefined) params.set('activeOnly', String(activeOnly));
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return this.request<AgentRun[]>(`/v1/runs${q}`);
+  }
+
+  getRunLogs(runId: string, offset = 0, limit = 200): Promise<LogsResponse> {
+    return this.request<LogsResponse>(
+      `/v1/runs/${encodeURIComponent(runId)}/logs?offset=${offset}&limit=${limit}`,
+    );
+  }
+
+  sendPtyInput(runId: string, data: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/v1/runs/${encodeURIComponent(runId)}/pty-input`, {
+      method: 'POST',
+      body: JSON.stringify({ data }),
+    });
+  }
+
+  sendPtyResize(runId: string, rows: number, cols: number): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/v1/runs/${encodeURIComponent(runId)}/pty-resize`, {
+      method: 'POST',
+      body: JSON.stringify({ rows, cols }),
+    });
+  }
+
+  browserTakeover(
+    runId: string,
+    body: {
+      action: 'pause' | 'resume' | 'click' | 'type' | 'scroll';
+      x?: number;
+      y?: number;
+      text?: string;
+      dy?: number;
+    },
+  ): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/v1/runs/${encodeURIComponent(runId)}/browser-takeover`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  cancelRun(runId: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+    });
+  }
+
+  // Morning Briefing & Rule Steward
+  getMorningBriefing(): Promise<MorningBriefingResponse> {
+    return this.request<MorningBriefingResponse>('/v1/morning-briefing');
+  }
+
+  listRules(repoId?: string, factoryId?: string): Promise<MemoryRule[]> {
+    const params = new URLSearchParams();
+    if (repoId) params.set('repoId', repoId);
+    if (factoryId) params.set('factoryId', factoryId);
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return this.request<MemoryRule[]>(`/v1/rules${q}`);
+  }
+
+  evaluateRule(body: EvaluateRuleRequest): Promise<MemoryRule> {
+    return this.request<MemoryRule>('/v1/rules/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  approveRule(id: string): Promise<MemoryRule> {
+    return this.request<MemoryRule>(`/v1/rules/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+    });
+  }
+
+  ignoreRule(id: string): Promise<MemoryRule> {
+    return this.request<MemoryRule>(`/v1/rules/${encodeURIComponent(id)}/ignore`, {
+      method: 'POST',
+    });
+  }
+
+  undoRule(id: string): Promise<MemoryRule> {
+    return this.request<MemoryRule>(`/v1/rules/${encodeURIComponent(id)}/undo`, {
+      method: 'POST',
+    });
+  }
+
+  // Settings
+  getRedlines(): Promise<RedlineConfig> {
+    return this.request<RedlineConfig>('/v1/settings/redlines');
+  }
+
+  putRedlines(body: RedlineConfig): Promise<RedlineConfig> {
+    return this.request<RedlineConfig>('/v1/settings/redlines', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  }
+
+  getRouting(): Promise<RoleRoutingConfig> {
+    return this.request<RoleRoutingConfig>('/v1/settings/routing');
+  }
+
+  putRouting(body: RoleRoutingConfig): Promise<RoleRoutingConfig> {
+    return this.request<RoleRoutingConfig>('/v1/settings/routing', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  }
+
+  setRuntimeSecrets(body: {
+    anthropicApiKey?: string | null;
+    openaiApiKey?: string | null;
+  }): Promise<RuntimeSecretsResponse> {
+    return this.request<RuntimeSecretsResponse>('/v1/settings/runtime-secrets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  artifactStreamUrl(streamUrlOrArtifactId: string): string {
+    return buildStreamUrl(this.conn, streamUrlOrArtifactId);
+  }
+}

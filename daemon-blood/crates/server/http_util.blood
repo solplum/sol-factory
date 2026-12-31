@@ -1,0 +1,217 @@
+namespace server
+
+pub fn split_target(target: str) -> (str, str) {
+    if (try target.find("?")) is .Ok(idx) {
+        (target[0..idx].clone(), target[idx + 1..target.len()].clone())
+    } else {
+        (target.clone(), "")
+    }
+}
+
+pub fn parse_query_param(query: str, name: str) -> Option<str> {
+    if query.is_empty() {
+        return .None
+    }
+    for pair in query.split("&") {
+        if (try pair.find("=")) is .Ok(eq_idx) {
+            let k = pair[0..eq_idx]
+            if k == name {
+                let raw_v = pair[eq_idx + 1..pair.len()]
+                let out = ""
+                std.enc.push_percent_decode_form_lossy(mut out, raw_v)
+                return .Some(out)
+            }
+        }
+    }
+    .None
+}
+
+pub fn split_path_segments(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for seg in path.split("/") {
+        if !seg.is_empty() {
+            out.push(seg.clone())
+        }
+    }
+    out
+}
+
+pub fn constant_time_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < a.len() {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+        i += 1
+    }
+    diff == 0
+}
+
+pub fn is_stream_or_ws_path(path: str) -> bool {
+    if path == "/v1/ws" {
+        return true
+    }
+    path.starts_with("/v1/artifacts/") && path.ends_with("/stream")
+}
+
+pub fn check_bearer_auth(
+    path: str,
+    query: str,
+    auth_header: Option<str>,
+    expected_token: str,
+) -> bool {
+    if expected_token.is_empty() {
+        return false
+    }
+    if auth_header is .Some(hdr) {
+        let trimmed = hdr.trim()
+        if trimmed.len() > 7 {
+            let prefix = std.text.ascii_lower_str(trimmed[0..7].clone())
+            if prefix == "bearer " {
+                let tok = trimmed[7..trimmed.len()].trim()
+                if constant_time_eq(tok, expected_token) {
+                    return true
+                }
+            }
+        }
+    }
+    // WKWebView <video> and WebSocket cannot attach custom Authorization headers.
+    if is_stream_or_ws_path(path) {
+        if parse_query_param(query, "token") is .Some(qtok) {
+            if constant_time_eq(qtok, expected_token) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn with_cors(move resp: http.Response) -> http.Response {
+    resp
+        .with_header("Access-Control-Allow-Origin", "*")
+        .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+        .with_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Range")
+        .with_header("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length")
+}
+
+pub fn json_ok(body: str) -> http.Response {
+    with_cors(
+        http.Response.text(200, body.clone())
+            .with_content_type("application/json; charset=utf-8"),
+    )
+}
+
+pub fn json_status(status: u16, body: str) -> http.Response {
+    with_cors(
+        http.Response.text(status, body.clone())
+            .with_content_type("application/json; charset=utf-8"),
+    )
+}
+
+pub fn json_err(status: u16, code: str, message: str) -> http.Response {
+    let body = "{\"error\":${j_str(code)},\"message\":${j_str(message)}}"
+    json_status(status, body)
+}
+
+pub fn mime_for_artifact(kind: domain.ArtifactKind, file_path: str) -> str {
+    let lower = std.text.ascii_lower_str(file_path)
+    if lower.ends_with(".mp4") { return "video/mp4" }
+    if lower.ends_with(".png") { return "image/png" }
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return "image/jpeg" }
+    if lower.ends_with(".json") { return "application/json" }
+    if lower.ends_with(".log") || lower.ends_with(".txt") || lower.ends_with(".patch") || lower.ends_with(".diff") {
+        return "text/plain; charset=utf-8"
+    }
+    match kind {
+        .VideoMp4 | .BeforeMp4 | .AfterMp4 => "video/mp4"
+        .ScreenshotBefore | .ScreenshotAfter => "image/png"
+        .BreakerJson => "application/json"
+        .TerminalLog | .DiffPatch => "text/plain; charset=utf-8"
+    }
+}
+
+/// Real HTTP 206 Range streaming for WKWebView VideoToolbox playback.
+/// Uses pkg/http `http.parse_byte_range` directly!
+pub fn build_artifact_stream_response(
+    file_path: str,
+    content_type: str,
+    range_header: Option<str>,
+) -> http.Response needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(file_path) catch {
+        std.sys.IoError { path, .. } => return json_err(404, "artifact_missing", "Artifact file not found on disk: $path")
+    }
+    let total = bytes.len()
+    match range_header {
+        .Some(rh) => {
+            match http.parse_byte_range(rh, total) {
+                .Satisfied(br) => {
+                    // http.ByteRange is half-open [start, end)
+                    let start = br.start
+                    let end_excl = if br.end > total { total } else { br.end }
+                    let last_incl = if end_excl > start { end_excl - 1 } else { start }
+                    let slice = bytes.slice(start, end_excl)
+                    let content_range = "bytes $start-$last_incl/$total"
+                    with_cors(
+                        http.Response.bytes(206, move slice)
+                            .with_content_type(content_type)
+                            .with_header("Accept-Ranges", "bytes")
+                            .with_header("Content-Range", content_range),
+                    )
+                }
+                .Unsatisfiable => {
+                    with_cors(
+                        http.Response.empty(416)
+                            .with_header("Accept-Ranges", "bytes")
+                            .with_header("Content-Range", "bytes */$total"),
+                    )
+                }
+                .None | .Ignore => {
+                    with_cors(
+                        http.Response.bytes(200, move bytes)
+                            .with_content_type(content_type)
+                            .with_header("Accept-Ranges", "bytes"),
+                    )
+                }
+            }
+        }
+        .None => {
+            with_cors(
+                http.Response.bytes(200, move bytes)
+                    .with_content_type(content_type)
+                    .with_header("Accept-Ranges", "bytes"),
+            )
+        }
+    }
+}
+
+pub fn span_text(rx: [u8], sp: std.bytes.Span) -> str {
+    let start = sp.off.to_u64()
+    let end = start + sp.len.to_u64()
+    if end > rx.len() || start > end {
+        return ""
+    }
+    std.text.from_utf8_slice(rx[start..end]) ?? ""
+}
+
+pub fn method_name(m: http.Method) -> str {
+    match m {
+        .Get => "GET"
+        .Head => "HEAD"
+        .Post => "POST"
+        .Put => "PUT"
+        .Patch => "PATCH"
+        .Delete => "DELETE"
+        .Options => "OPTIONS"
+        _ => "OTHER"
+    }
+}
+
+pub fn header_opt_from_head(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
+    if (try http.header(rx, head, name)) is .Ok(sp) {
+        .Some(span_text(rx, sp))
+    } else {
+        .None
+    }
+}

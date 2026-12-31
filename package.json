@@ -1,0 +1,17 @@
+{
+  "name": "sol-factory",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.11.2",
+  "scripts": {
+    "dev:ui": "pnpm --filter @sol-factory/ui dev",
+    "build:ui": "pnpm --filter @sol-factory/ui build",
+    "typecheck": "pnpm --filter @sol-factory/ui typecheck",
+    "test": "pnpm --filter @sol-factory/ui test",
+    "tauri": "tauri",
+    "tauri:build": "tauri build --bundles app"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

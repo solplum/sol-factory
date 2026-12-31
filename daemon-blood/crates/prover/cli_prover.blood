@@ -1,0 +1,104 @@
+namespace prover
+
+pub struct CommandRunResult {
+    pub command: str
+    pub exit_code: i64
+    pub stdout: str
+    pub stderr: str
+    pub passed: bool
+    pub elapsed_ms: u64
+}
+
+pub struct CliProofResult {
+    pub lint_result: Option<CommandRunResult>
+    pub test_result: Option<CommandRunResult>
+    pub diff_patch_path: str
+    pub log_path: str
+    pub passed: bool
+}
+
+priv fn exit_to_i64(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code { code } => code.to_i64()
+        .Signal { number } => 128i64 + number.to_i64()
+        .Unknown => -1i64
+    }
+}
+
+pub fn run_shell_command(cwd: str, command_line: str, timeout_ms: u64) -> CommandRunResult needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    cmd.args.push(command_line.clone())
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = timeout_ms * 1_000_000u64
+
+    let out = std.sys.Process.run_status(cmd)?
+    let code = exit_to_i64(out.status)
+    CommandRunResult {
+        command: command_line.clone()
+        exit_code: code
+        stdout: out.stdout
+        stderr: out.stderr
+        passed: code == 0i64 && !out.timed_out
+        elapsed_ms: out.elapsed_ms
+    }
+}
+
+pub fn run_cli_proof(
+    cwd: str,
+    output_dir: str,
+    lint_command: Option<str>,
+    test_command: Option<str>,
+    timeout_ms: u64
+) -> CliProofResult needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(output_dir)?
+
+    let log_buf = ""
+    let all_passed = true
+    let lint_res_opt: Option<CommandRunResult> = .None
+    let test_res_opt: Option<CommandRunResult> = .None
+
+    if lint_command is .Some(l_cmd) {
+        if !l_cmd.trim().is_empty() {
+            let r = run_shell_command(cwd, l_cmd, timeout_ms)?
+            log_buf.push("=== LINT: $l_cmd (exit=${r.exit_code}, ${r.elapsed_ms}ms) ===\n${r.stdout}\n${r.stderr}\n")
+            if !r.passed {
+                all_passed = false
+            }
+            lint_res_opt = .Some(r)
+        }
+    }
+
+    if test_command is .Some(t_cmd) {
+        if !t_cmd.trim().is_empty() {
+            let r = run_shell_command(cwd, t_cmd, timeout_ms)?
+            log_buf.push("=== TEST: $t_cmd (exit=${r.exit_code}, ${r.elapsed_ms}ms) ===\n${r.stdout}\n${r.stderr}\n")
+            if !r.passed {
+                all_passed = false
+            }
+            test_res_opt = .Some(r)
+        }
+    }
+
+    let git_cmd = std.sys.command("git")
+    git_cmd.args.push("diff")
+    git_cmd.cwd = cwd.clone()
+    git_cmd.timeout_ns = 15_000_000_000u64
+    let diff_out = std.sys.Process.run_status(git_cmd) catch {
+        std.sys.IoError { .. } => std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+    }
+
+    let diff_patch_path = "$output_dir/diff.patch"
+    std.sys.write_text(diff_patch_path, diff_out.stdout)?
+
+    let log_path = "$output_dir/terminal.log"
+    std.sys.write_text(log_path, log_buf)?
+
+    CliProofResult {
+        lint_result: lint_res_opt
+        test_result: test_res_opt
+        diff_patch_path
+        log_path
+        passed: all_passed
+    }
+}

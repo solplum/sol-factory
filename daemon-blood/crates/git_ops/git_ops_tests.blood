@@ -1,0 +1,106 @@
+namespace git_ops
+
+test "redline scanner detects paths, content, limits, and force push ban" {
+    let cfg = domain.default_redline_config()
+    assert is_forbidden_git_command(["push", "--force", "origin", "main"])
+    assert is_forbidden_git_command(["push", "-f", "origin", "main"])
+    assert is_forbidden_git_command(["push", "--force-with-lease"])
+    assert !is_forbidden_git_command(["push", "origin", "main"])
+
+    let low = scan_diff_for_redlines(["src/ui/counter.js"], "+const draft = localStorage.getItem('d')\n", cfg)
+    assert low.risk_level == .Low
+    assert low.reasons.is_empty()
+
+    let auth = scan_diff_for_redlines(["src/auth/login.js"], "+export function login() {}\n", cfg)
+    assert auth.risk_level == .HighRedline
+    assert !auth.reasons.is_empty()
+
+    let sql = scan_diff_for_redlines(["src/db.js"], "+db.exec('DROP TABLE users')\n", cfg)
+    assert sql.risk_level == .HighRedline
+
+    let many_files: Vec<str> = []
+    let i: u64 = 0
+    while i < 16 {
+        many_files.push("src/file_$i.js")
+        i += 1
+    }
+    let over_files = scan_diff_for_redlines(many_files.view_of(), "+ok\n", cfg)
+    assert over_files.risk_level == .HighRedline
+
+    let big_diff = ""
+    let j: u64 = 0
+    while j < 801 {
+        big_diff.push("+line $j\n")
+        j += 1
+    }
+    let over_lines = scan_diff_for_redlines(["src/a.js"], big_diff, cfg)
+    assert over_lines.risk_level == .HighRedline
+}
+
+test "real git worktree, merge queue, conflict detection, and revert rollback" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-git-test")?
+    let repo = dir.path()
+    let wt1 = std.path.join(repo, ".wt/card-1")
+    let wt2 = std.path.join(repo, ".wt/card-2")
+
+    let res = try {
+        let _init = run_git_ok(repo, ["init", "-b", "main"])?
+        let _u1 = run_git_ok(repo, ["config", "user.name", "Sol Test"])?
+        let _u2 = run_git_ok(repo, ["config", "user.email", "test@sol.local"])?
+        std.sys.write_text(std.path.join(repo, "app.txt"), "hello v1\n") catch { _ => fail GitError { command: "write", message: "app.txt" } }
+        let _c0 = git_commit_all(repo, "initial")?
+
+        git_create_worktree(repo, wt1, "sol/card-1", "main")?
+        git_create_worktree(repo, wt2, "sol/card-2", "main")?
+
+        std.sys.write_text(std.path.join(wt1, "app.txt"), "hello v2\n") catch { _ => fail GitError { command: "write", message: "wt1" } }
+        let scan1 = git_scan_worktree_redlines(wt1, "main", domain.default_redline_config())?
+        assert scan1.risk_level == .Low
+
+        std.sys.write_text(std.path.join(wt2, "app.txt"), "hello conflict\n") catch { _ => fail GitError { command: "write", message: "wt2" } }
+
+        let m1 = git_merge_card(repo, wt1, "sol/card-1", "main", "feat: card 1", false, false)
+        let merge_sha = match m1 {
+            .Merged { base_sha, merge_sha, .. } => {
+                assert !base_sha.is_empty()
+                assert !merge_sha.is_empty()
+                merge_sha
+            }
+            _ => fail GitError { command: "merge", message: "expected card 1 merge to succeed" }
+        }
+        let after_m1 = std.sys.Fs.read_text(std.path.join(repo, "app.txt")) catch { _ => fail GitError { command: "read", message: "after m1" } }
+        assert after_m1 == "hello v2\n"
+
+        let m2 = git_merge_card(repo, wt2, "sol/card-2", "main", "feat: card 2", false, false)
+        match m2 {
+            .Conflict { .. } => {}
+            _ => fail GitError { command: "merge", message: "expected card 2 to hit Conflict" }
+        }
+
+        let revert_sha = git_revert_merge(repo, merge_sha, "main")?
+        assert !revert_sha.is_empty()
+        let after_revert = std.sys.Fs.read_text(std.path.join(repo, "app.txt")) catch { _ => fail GitError { command: "read", message: "after revert" } }
+        assert after_revert == "hello v1\n"
+
+        let patch = apply_rule_to_file(repo, "AGENTS.md", "rule_1", "Always persist draft before reload")?
+        let agents_after = std.sys.Fs.read_text(std.path.join(repo, "AGENTS.md")) catch { _ => fail GitError { command: "read", message: "agents" } }
+        assert agents_after.contains("Always persist draft before reload")
+        undo_rule_from_file(repo, "AGENTS.md", patch)?
+        let agents_undone = std.sys.Fs.read_text(std.path.join(repo, "AGENTS.md")) catch { _ => fail GitError { command: "read", message: "agents undone" } }
+        assert !agents_undone.contains("Always persist draft before reload")
+
+        git_remove_worktree(repo, wt1)?
+        git_remove_worktree(repo, wt2)?
+        true
+    }
+    let _ = try dir.close()
+    match res {
+        .Ok(ok) => assert ok
+        .Err(e) => {
+            dbg("git test failed (${e.command}): ${e.message}")
+            assert false
+        }
+    }
+    }
+}

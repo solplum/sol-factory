@@ -1,0 +1,336 @@
+namespace server
+
+// JSON encoding helpers (exact camelCase keys matching contracts/types.ts)
+
+pub fn j_escape_into(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34) // '"'
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push_str("\\\"")
+        } else if b == 92 {
+            out.push_str("\\\\")
+        } else if b == 10 {
+            out.push_str("\\n")
+        } else if b == 13 {
+            out.push_str("\\r")
+        } else if b == 9 {
+            out.push_str("\\t")
+        } else if b == 8 {
+            out.push_str("\\b")
+        } else if b == 12 {
+            out.push_str("\\f")
+        } else if b < 32 {
+            let hi = std.enc.hex_digit_lower((b.to_u64() / 16))
+            let lo = std.enc.hex_digit_lower((b.to_u64() % 16))
+            out.push_str("\\u00")
+            out.push_byte(hi)
+            out.push_byte(lo)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.push_byte(34) // '"'
+}
+
+pub fn j_str(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 8)
+    j_escape_into(mut b, s)
+    b.to_str() ?? "\"\""
+}
+
+pub fn j_opt_str(o: Option<str>) -> str {
+    match o {
+        .Some(s) => j_str(s)
+        .None => "null"
+    }
+}
+
+pub fn j_bool(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+pub fn j_opt_u64(o: Option<u64>) -> str {
+    match o {
+        .Some(v) => "$v"
+        .None => "null"
+    }
+}
+
+pub fn j_opt_i64(o: Option<i64>) -> str {
+    match o {
+        .Some(v) => "$v"
+        .None => "null"
+    }
+}
+
+pub fn j_str_array(xs: [str]) -> str {
+    let out = "["
+    let first = true
+    for x in xs {
+        if !first { out.push(",") }
+        out.push(j_str(x))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn encode_engine_status(e: domain.EngineStatus) -> str {
+    let parts = ""
+    parts.push("{")
+    parts.push("\"id\":${j_str(e.id)},")
+    parts.push("\"label\":${j_str(e.label)},")
+    parts.push("\"binaryPath\":${j_opt_str(e.binary_path)},")
+    parts.push("\"version\":${j_opt_str(e.version)},")
+    parts.push("\"available\":${j_bool(e.available)},")
+    parts.push("\"authMode\":${j_str(e.auth_mode)},")
+    parts.push("\"nightShiftAllowed\":${j_bool(e.night_shift_allowed)},")
+    parts.push("\"complianceNote\":${j_str(e.compliance_note)}")
+    parts.push("}")
+    parts
+}
+
+pub fn encode_delivery_policy(p: domain.DeliveryPolicy) -> str {
+    "{\"targetBranch\":${j_str(p.target_branch)},\"autoCommit\":${j_bool(p.auto_commit)},\"autoPush\":${j_bool(p.auto_push)},\"openPr\":${j_bool(p.open_pr)}}"
+}
+
+pub fn encode_repo(r: domain.Repo) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(r.id)},")
+    out.push("\"name\":${j_str(r.name)},")
+    out.push("\"rootPath\":${j_str(r.root_path)},")
+    out.push("\"defaultBranch\":${j_str(r.default_branch)},")
+    out.push("\"repoKind\":${j_str(domain.repo_kind_to_wire(r.repo_kind))},")
+    out.push("\"devCommand\":${j_opt_str(r.dev_command)},")
+    out.push("\"devUrl\":${j_opt_str(r.dev_url)},")
+    out.push("\"testCommand\":${j_opt_str(r.test_command)},")
+    out.push("\"lintCommand\":${j_opt_str(r.lint_command)},")
+    out.push("\"deliveryPolicy\":${encode_delivery_policy(r.delivery_policy)},")
+    out.push("\"createdAt\":${r.created_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_compiled_role(r: domain.CompiledRole) -> str {
+    "{\"roleName\":${j_str(r.role_name)},\"engine\":${j_str(r.engine)},\"model\":${j_str(r.model)},\"effort\":${j_str(r.effort)},\"readOnly\":${j_bool(r.read_only)},\"responsibility\":${j_str(r.responsibility)}}"
+}
+
+pub fn encode_compiled_spec(spec: domain.CompiledFactorySpec) -> str {
+    let roles_json = "["
+    let first = true
+    for r in spec.roles {
+        if !first { roles_json.push(",") }
+        roles_json.push(encode_compiled_role(r))
+        first = false
+    }
+    roles_json.push("]")
+    let out = "{"
+    out.push("\"goal\":${j_str(spec.goal)},")
+    out.push("\"roles\":$roles_json,")
+    out.push("\"workflow\":${j_str_array(spec.workflow.view_of())},")
+    out.push("\"checks\":${j_str_array(spec.checks.view_of())},")
+    out.push("\"limits\":${j_str_array(spec.limits.view_of())},")
+    out.push("\"brain\":${j_str_array(spec.brain.view_of())}")
+    out.push("}")
+    out
+}
+
+pub fn encode_factory(f: domain.Factory) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(f.id)},")
+    out.push("\"repoId\":${j_str(f.repo_id)},")
+    out.push("\"name\":${j_str(f.name)},")
+    out.push("\"preset\":${j_str(domain.factory_preset_to_wire(f.preset))},")
+    out.push("\"leadName\":${j_str(f.lead_name)},")
+    out.push("\"leadAvatar\":${j_str(f.lead_avatar)},")
+    out.push("\"leadRole\":${j_str(f.lead_role)},")
+    out.push("\"goal\":${j_str(f.goal)},")
+    out.push("\"status\":${j_str(domain.factory_status_to_wire(f.status))},")
+    out.push("\"approvalMode\":${j_str(domain.approval_mode_to_wire(f.approval_mode))},")
+    out.push("\"maxConcurrency\":${f.max_concurrency},")
+    out.push("\"spec\":${encode_compiled_spec(f.spec)},")
+    out.push("\"workingCount\":${f.working_count},")
+    out.push("\"needsYouCount\":${f.needs_you_count},")
+    out.push("\"redlineCount\":${f.redline_count},")
+    out.push("\"mergedToday\":${f.merged_today},")
+    out.push("\"activeActivity\":${j_str(f.active_activity)},")
+    out.push("\"createdAt\":${f.created_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_card(c: domain.Card) -> str {
+    let gk = match c.gatekeeper_status {
+        .Some(s) => j_str(domain.gatekeeper_status_to_wire(s))
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"id\":${j_str(c.id)},")
+    out.push("\"factoryId\":${j_str(c.factory_id)},")
+    out.push("\"repoId\":${j_str(c.repo_id)},")
+    out.push("\"seqNumber\":${c.seq_number},")
+    out.push("\"title\":${j_str(c.title)},")
+    out.push("\"description\":${j_str(c.description)},")
+    out.push("\"columnState\":${j_str(domain.column_state_to_wire(c.column_state))},")
+    out.push("\"assignedRole\":${j_opt_str(c.assigned_role)},")
+    out.push("\"worktreePath\":${j_opt_str(c.worktree_path)},")
+    out.push("\"branchName\":${j_opt_str(c.branch_name)},")
+    out.push("\"riskLevel\":${j_str(domain.risk_level_to_wire(c.risk_level))},")
+    out.push("\"riskReasons\":${j_str_array(c.risk_reasons.view_of())},")
+    out.push("\"retryCount\":${c.retry_count},")
+    out.push("\"baseSha\":${j_opt_str(c.base_sha)},")
+    out.push("\"mergeSha\":${j_opt_str(c.merge_sha)},")
+    out.push("\"prUrl\":${j_opt_str(c.pr_url)},")
+    out.push("\"gatekeeperStatus\":$gk,")
+    out.push("\"gatekeeperNotes\":${j_opt_str(c.gatekeeper_notes)},")
+    out.push("\"explicitHumanApproved\":${j_bool(c.explicit_human_approved)},")
+    out.push("\"reverted\":${j_bool(c.reverted)},")
+    out.push("\"createdAt\":${c.created_at},")
+    out.push("\"updatedAt\":${c.updated_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_run(r: domain.AgentRun) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(r.id)},")
+    out.push("\"factoryId\":${j_str(r.factory_id)},")
+    out.push("\"cardId\":${j_opt_str(r.card_id)},")
+    out.push("\"roleName\":${j_str(r.role_name)},")
+    out.push("\"engine\":${j_str(r.engine)},")
+    out.push("\"model\":${j_opt_str(r.model)},")
+    out.push("\"effort\":${j_opt_str(r.effort)},")
+    out.push("\"status\":${j_str(domain.run_status_to_wire(r.status))},")
+    out.push("\"sessionRef\":${j_opt_str(r.session_ref)},")
+    out.push("\"paneKind\":${j_str(domain.pane_kind_to_wire(r.pane_kind))},")
+    out.push("\"activity\":${j_str(r.activity)},")
+    out.push("\"startedAt\":${r.started_at},")
+    out.push("\"endedAt\":${j_opt_i64(r.ended_at)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_artifact(a: domain.ProofArtifact) -> str {
+    let gk = match a.gatekeeper_status {
+        .Some(s) => j_str(domain.gatekeeper_status_to_wire(s))
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"id\":${j_str(a.id)},")
+    out.push("\"cardId\":${j_str(a.card_id)},")
+    out.push("\"runId\":${j_str(a.run_id)},")
+    out.push("\"kind\":${j_str(domain.artifact_kind_to_wire(a.kind))},")
+    out.push("\"filePath\":${j_str(a.file_path)},")
+    out.push("\"mimeType\":${j_str(a.mime_type)},")
+    out.push("\"byteSize\":${a.byte_size},")
+    out.push("\"durationMs\":${j_opt_u64(a.duration_ms)},")
+    out.push("\"gatekeeperStatus\":$gk,")
+    out.push("\"gatekeeperNotes\":${j_opt_str(a.gatekeeper_notes)},")
+    out.push("\"streamUrl\":${j_str(a.stream_url)},")
+    out.push("\"createdAt\":${a.created_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_rule(r: domain.MemoryRule) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(r.id)},")
+    out.push("\"repoId\":${j_opt_str(r.repo_id)},")
+    out.push("\"factoryId\":${j_opt_str(r.factory_id)},")
+    out.push("\"sourceCardId\":${j_opt_str(r.source_card_id)},")
+    out.push("\"ruleText\":${j_str(r.rule_text)},")
+    out.push("\"targetFile\":${j_opt_str(r.target_file)},")
+    out.push("\"verdict\":${j_str(domain.rule_verdict_to_wire(r.verdict))},")
+    out.push("\"reason\":${j_str(r.reason)},")
+    out.push("\"status\":${j_str(domain.rule_status_to_wire(r.status))},")
+    out.push("\"appliedPatch\":${j_opt_str(r.applied_patch)},")
+    out.push("\"createdAt\":${r.created_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_lead_message(m: domain.LeadMessage) -> str {
+    "{\"id\":${j_str(m.id)},\"factoryId\":${j_str(m.factory_id)},\"role\":${j_str(m.role)},\"text\":${j_str(m.text)},\"ts\":${m.ts}}"
+}
+
+pub fn encode_audit_event(e: domain.AuditEvent) -> str {
+    "{\"id\":${j_str(e.id)},\"entityType\":${j_str(e.entity_type)},\"entityId\":${j_str(e.entity_id)},\"action\":${j_str(e.action)},\"actor\":${j_str(e.actor)},\"detail\":${j_str(e.detail)},\"ts\":${e.ts}}"
+}
+
+pub fn encode_redline_config(c: domain.RedlineConfig) -> str {
+    "{\"pathPatterns\":${j_str_array(c.path_patterns.view_of())},\"contentPatterns\":${j_str_array(c.content_patterns.view_of())},\"maxFiles\":${c.max_files},\"maxChangedLines\":${c.max_changed_lines}}"
+}
+
+pub fn encode_routing_config(c: domain.RoleRoutingConfig) -> str {
+    let arr = "["
+    let first = true
+    for r in c.routes {
+        if !first { arr.push(",") }
+        arr.push("{\"role\":${j_str(r.role)},\"engine\":${j_str(r.engine)},\"model\":${j_str(r.model)},\"effort\":${j_str(r.effort)}}")
+        first = false
+    }
+    arr.push("]")
+    "{\"routes\":$arr}"
+}
+
+pub fn encode_ws_envelope(seq: u64, ts: i64, event_type: str, payload_json: str) -> str {
+    "{\"seq\":$seq,\"ts\":$ts,\"type\":${j_str(event_type)},\"payload\":$payload_json}"
+}
+
+// JSON request parsing helpers using std.json.Cursor
+
+pub fn json_str_or(body: [u8], key: str, fallback: str) -> str {
+    let c = std.json.Cursor.new(body)
+    c.str_or(key, fallback) ?? fallback.clone()
+}
+
+pub fn json_opt_str(body: [u8], key: str) -> Option<str> {
+    let c = std.json.Cursor.new(body)
+    c.opt_str(key) ?? .None
+}
+
+pub fn json_bool_or(body: [u8], key: str, fallback: bool) -> bool {
+    let c = std.json.Cursor.new(body)
+    c.bool_or(key, fallback) ?? fallback
+}
+
+pub fn json_opt_bool(body: [u8], key: str) -> Option<bool> {
+    let c = std.json.Cursor.new(body)
+    c.opt_bool(key) ?? .None
+}
+
+pub fn json_u64_or(body: [u8], key: str, fallback: u64) -> u64 {
+    let c = std.json.Cursor.new(body)
+    c.u64_or(key, fallback) ?? fallback
+}
+
+pub fn json_opt_u64(body: [u8], key: str) -> Option<u64> {
+    let c = std.json.Cursor.new(body)
+    c.opt_u64(key) ?? .None
+}
+
+pub fn json_str_vec(body: [u8], key: str) -> Option<Vec<str>> {
+    let c = std.json.Cursor.new(body)
+    let opt = c.opt_field(key) ?? .None
+    if opt is .Some(arr_c) {
+        let out: Vec<str> = []
+        let cur = arr_c
+        while true {
+            let next_opt = cur.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                if (try el.as_str()) is .Ok(s) {
+                    out.push(s)
+                }
+            } else {
+                break
+            }
+        }
+        .Some(out)
+    } else {
+        .None
+    }
+}

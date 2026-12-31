@@ -1,0 +1,194 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+:root {
+  /* Default obsidian-forge-dark seeds (overridden dynamically by Tauri LoadedTheme) */
+  --bg-canvas: #0b0c0f;
+  --text-primary: #f2f3f5;
+  --text-secondary: #a1a7b3;
+  --text-muted: #6c7382;
+  --accent-primary: #f97316;
+  --accent-primary-fg: #0b0c0f;
+  --bg-sidebar: #0e1015;
+  --bg-card: #13161d;
+  --bg-card-hover: #181c25;
+  --bg-elevated: #171a22;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-card: rgba(255, 255, 255, 0.1);
+  --needs-you-bg: rgba(249, 115, 22, 0.08);
+  --needs-you-border: rgba(249, 115, 22, 0.36);
+  --color-redline: #ef4444;
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-link: #38bdf8;
+  --bg-terminal: #090b0e;
+  --color-glow: rgba(249, 115, 22, 0.28);
+
+  /* Syntax highlighting tokens */
+  --syntax-comment: #6c7382;
+  --syntax-keyword: #fb923c;
+  --syntax-string: #4ade80;
+  --syntax-function: #60a5fa;
+  --syntax-number: #c084fc;
+  --syntax-deleted: #f87171;
+  --syntax-inserted: #4ade80;
+
+  /* Theme wallpaper layers */
+  --wallpaper-factory-map: none;
+  --wallpaper-factory-map-opacity: 0;
+  --wallpaper-board: none;
+  --wallpaper-board-opacity: 0;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family:
+      -apple-system,
+      BlinkMacSystemFont,
+      "SF Pro Display",
+      "SF Pro Text",
+      "Inter",
+      "Helvetica Neue",
+      sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family:
+      "SF Mono",
+      "JetBrains Mono",
+      "Fira Code",
+      ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Monaco,
+      Consolas,
+      monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native macOS overlay drag region */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] input,
+[data-tauri-drag-region] a,
+[data-tauri-drag-region] [data-no-drag] {
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle glass surface for cinema cards */
+.forge-surface {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-card) 96%, white 4%) 0%,
+    var(--bg-card) 100%
+  );
+  border: 1px solid var(--border-card);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 14px 40px -24px rgba(0, 0, 0, 0.8);
+}
+
+.needs-you-column {
+  background: linear-gradient(
+    180deg,
+    var(--needs-you-bg) 0%,
+    color-mix(in srgb, var(--needs-you-bg) 45%, transparent) 100%
+  );
+  border: 1px solid var(--needs-you-border);
+  box-shadow:
+    0 0 40px -16px var(--color-glow),
+    0 1px 0 rgba(255, 255, 255, 0.04) inset;
+}
+
+.forge-wallpaper-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-size: cover;
+  background-position: center;
+  mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, black 20%, transparent 92%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, black 20%, transparent 92%);
+}
+
+/* Animated connector pulse */
+@keyframes connectorFlow {
+  0% {
+    stroke-dashoffset: 32;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.connector-animated {
+  stroke-dasharray: 5 11;
+  animation: connectorFlow 2.2s linear infinite;
+}
+
+/* Sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.34);
+}
+
+/* Light theme refinements */
+html[data-theme-mode="light"] .forge-surface {
+  background: var(--bg-card);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 10px 26px -18px rgba(15, 23, 42, 0.18);
+}
+
+html[data-theme-mode="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.18);
+}
+
+html[data-theme-mode="light"] {
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --bg-card-hover: color-mix(in srgb, var(--bg-card) 94%, black 6%);
+  --bg-elevated: color-mix(in srgb, var(--bg-card) 96%, white 4%);
+}
+
+/* xterm adjustments */
+.xterm {
+  height: 100%;
+  padding: 6px 8px;
+  background-color: var(--bg-terminal) !important;
+}
+
+.xterm .xterm-viewport {
+  background-color: var(--bg-terminal) !important;
+}

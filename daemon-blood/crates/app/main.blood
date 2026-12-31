@@ -1,0 +1,72 @@
+namespace app
+
+fn parse_port(s: str) -> u16 {
+    let v = std.num.parse_u64(s) ?? 0
+    if v > 65535 { 0 } else { v.to_u16() }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let host = "127.0.0.1"
+        let port: u16 = 0
+        let home = std.sys.Env.var("HOME") ?? "/tmp"
+        let data_dir = std.path.join(home, ".sol-factory")
+        let token_stdin = false
+
+        let i: u64 = 0
+        while i < args.len() {
+            let a = args[i]
+            if a == "--host" && i + 1 < args.len() {
+                host = args[i + 1].clone()
+                i += 2
+            } else if a == "--port" && i + 1 < args.len() {
+                port = parse_port(args[i + 1])
+                i += 2
+            } else if a == "--data-dir" && i + 1 < args.len() {
+                data_dir = args[i + 1].clone()
+                i += 2
+            } else if a == "--token-stdin" {
+                token_stdin = true
+                i += 1
+            } else {
+                i += 1
+            }
+        }
+
+        if !token_stdin {
+            std.sys.Stdio.eprintln("sol-factory-daemon: --token-stdin is required (token is never accepted via CLI args)")
+            return 2
+        }
+
+        let token_bytes = std.sys.Stdio.read_all_bytes(4096) catch {
+            e => {
+                std.sys.Stdio.eprintln("sol-factory-daemon: failed reading bearer token from stdin: ${e.path}")
+                return 2
+            }
+        }
+        let token_str = token_bytes.to_str() catch {
+            _ => {
+                std.sys.Stdio.eprintln("sol-factory-daemon: bearer token from stdin is not valid UTF-8")
+                return 2
+            }
+        }
+        let token = token_str.trim().clone()
+        if token.len() < 16 {
+            std.sys.Stdio.eprintln("sol-factory-daemon: bearer token from stdin is missing or too short")
+            return 2
+        }
+
+        server.run_daemon_server(host, port, data_dir, token) catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("sol-factory-daemon: IO error: $path")
+                return 1
+            }
+            db.DbError { message } => {
+                std.sys.Stdio.eprintln("sol-factory-daemon: DB error: $message")
+                return 1
+            }
+        }
+        0
+    }
+}

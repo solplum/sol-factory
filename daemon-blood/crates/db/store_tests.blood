@@ -1,0 +1,177 @@
+namespace db
+
+test "db memory crud and crash recovery" {
+    provide { std.sys.Host } {
+        let store = open_memory()?
+        let res = try {
+            let repo = domain.Repo {
+                id: "repo_1",
+                name: "demo-web",
+                root_path: "/tmp/demo-web",
+                default_branch: "main",
+                repo_kind: .Web,
+                dev_command: .Some("npm run dev"),
+                dev_url: .Some("http://127.0.0.1:4173"),
+                test_command: .Some("npm test"),
+                lint_command: .Some("npm run lint"),
+                delivery_policy: domain.DeliveryPolicy {
+                    target_branch: "main",
+                    auto_commit: true,
+                    auto_push: false,
+                    open_pr: false,
+                },
+                created_at: 1000,
+            }
+            upsert_repo(mut store, repo)?
+            let loaded_repo = get_repo(mut store, "repo_1")?
+            assert loaded_repo.is_some()
+            let routing = domain.default_role_routing_config()
+            let spec = domain.compile_spec_from_prompt("Ship bugfixes with proof", .Web, routing)
+            let factory = domain.Factory {
+                id: "fac_1",
+                repo_id: "repo_1",
+                name: "Bug Squashers",
+                preset: .BuildLoop,
+                lead_name: "Daifuku",
+                lead_avatar: "daifuku",
+                lead_role: "Lead",
+                goal: "Ship bugfixes with proof",
+                status: .Running,
+                approval_mode: .AiGatekeeperLowRisk,
+                max_concurrency: 2,
+                spec,
+                working_count: 0,
+                needs_you_count: 0,
+                redline_count: 0,
+                merged_today: 0,
+                active_activity: "Watching queue",
+                created_at: 1001,
+            }
+            upsert_factory(mut store, factory)?
+            let seq1 = next_card_seq(mut store, "fac_1")?
+            assert seq1 == 1
+            let card = domain.Card {
+                id: "card_1",
+                factory_id: "fac_1",
+                repo_id: "repo_1",
+                seq_number: seq1,
+                title: "Fix reload draft loss",
+                description: "Persist draft to localStorage",
+                column_state: .NeedsYou,
+                assigned_role: .Some("Builder"),
+                worktree_path: .Some("/tmp/wt1"),
+                branch_name: .Some("sol/card-1"),
+                risk_level: .HighRedline,
+                risk_reasons: ["path matched redline pattern: auth", "content matched: DROP TABLE"],
+                retry_count: 0,
+                base_sha: .Some("aaa111"),
+                merge_sha: .None,
+                pr_url: .None,
+                gatekeeper_status: .Some(.Risk),
+                gatekeeper_notes: .Some("touches auth"),
+                explicit_human_approved: false,
+                reverted: false,
+                created_at: 1002,
+                updated_at: 1003,
+            }
+            upsert_card(mut store, card)?
+            let loaded_card = get_card(mut store, "card_1")?
+            if loaded_card is .Some(c) {
+                assert c.risk_level == .HighRedline
+                assert c.risk_reasons.len() == 2
+                assert c.gatekeeper_status == .Some(.Risk)
+            } else {
+                assert false
+            }
+            let loaded_fac = get_factory(mut store, "fac_1")?
+            if loaded_fac is .Some(f) {
+                assert f.needs_you_count == 1
+                assert f.redline_count == 1
+                assert f.spec.roles.len() == 4
+            } else {
+                assert false
+            }
+            let run = domain.AgentRun {
+                id: "run_orphan",
+                factory_id: "fac_1",
+                card_id: .Some("card_1"),
+                role_name: "Builder",
+                engine: "codex",
+                model: .Some("codex-default"),
+                effort: .Some("high"),
+                status: .Running,
+                session_ref: .None,
+                pane_kind: .Terminal,
+                activity: "Building",
+                started_at: 1005,
+                ended_at: .None,
+            }
+            upsert_run(mut store, run)?
+            let recovered = recover_orphaned_runs(mut store, 2000)?
+            assert recovered == 1
+            let run_after = get_run(mut store, "run_orphan")?
+            if run_after is .Some(r) {
+                assert r.status == .Failed
+                assert r.ended_at == .Some(2000)
+            } else {
+                assert false
+            }
+            put_setting(mut store, "test_key", "test_val", 2001)?
+            assert get_setting(mut store, "test_key")? == .Some("test_val")
+            true
+        }
+        close_store(move store)
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("db test failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "db file persistence across reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-db-test")?
+        let db_path = std.path.join(dir.path(), "factory.db")
+        let s1_res = try open_file(db_path)
+        let s1 = match s1_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("db open 1 failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let r1 = try put_setting(mut s1, "persist", "yes-123", 500)
+        close_store(move s1)
+        if r1 is .Err(e) {
+            let _ = try dir.close()
+            dbg("db write failed: ${e.message}")
+            assert false
+            return
+        }
+        let s2_res = try open_file(db_path)
+        let s2 = match s2_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("db open 2 failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let r2 = try get_setting(mut s2, "persist")
+        close_store(move s2)
+        let _ = try dir.close()
+        match r2 {
+            .Ok(v) => assert v == .Some("yes-123")
+            .Err(e) => {
+                dbg("db read failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}

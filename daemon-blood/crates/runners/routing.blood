@@ -1,0 +1,156 @@
+namespace runners
+
+pub fn default_role_routing() -> domain.RoleRoutingConfig {
+    let routes: Vec<domain.RoleRouteEntry> = []
+    routes.push(domain.RoleRouteEntry {
+        role: "lead"
+        engine: "agy_acp"
+        model: "gemini-2.5-pro"
+        effort: "high"
+    })
+    routes.push(domain.RoleRouteEntry {
+        role: "builder"
+        engine: "codex"
+        model: "gpt-5.4"
+        effort: "high"
+    })
+    routes.push(domain.RoleRouteEntry {
+        role: "prover"
+        engine: "agy_headless"
+        model: "gemini-2.5-flash"
+        effort: "medium"
+    })
+    routes.push(domain.RoleRouteEntry {
+        role: "gatekeeper"
+        engine: "claude"
+        model: "claude-sonnet-4"
+        effort: "high"
+    })
+    routes.push(domain.RoleRouteEntry {
+        role: "breaker"
+        engine: "zcode"
+        model: "default"
+        effort: "medium"
+    })
+    routes.push(domain.RoleRouteEntry {
+        role: "steward"
+        engine: "codex"
+        model: "gpt-5.4-mini"
+        effort: "medium"
+    })
+    domain.RoleRoutingConfig { routes }
+}
+
+priv fn is_valid_engine_name(s: str) -> bool {
+    match s {
+        "agy_acp" | "agy_headless" | "codex" | "claude" | "zcode" => true
+        _ => false
+    }
+}
+
+priv fn is_valid_effort(s: str) -> bool {
+    match s {
+        "low" | "medium" | "high" | "xhigh" => true
+        _ => false
+    }
+}
+
+priv fn upsert_route(mut routes: Vec<domain.RoleRouteEntry>, move entry: domain.RoleRouteEntry) {
+    for i in 0..routes.len() {
+        if routes[i].role == entry.role {
+            routes[i] = move entry
+            return
+        }
+    }
+    routes.push(move entry)
+}
+
+// Pure read-only parser for optional `~/.agents/pstack-models.md` overrides.
+// Accepts markdown table rows like:
+//   | builder | codex | gpt-5.4 | high |
+// Never mutates any file.
+pub fn parse_pstack_overrides(markdown: str, base: domain.RoleRoutingConfig) -> domain.RoleRoutingConfig {
+    let routes: Vec<domain.RoleRouteEntry> = []
+    for i in 0..base.routes.len() {
+        let r = base.routes[i]
+        routes.push(domain.RoleRouteEntry {
+            role: r.role.clone()
+            engine: r.engine.clone()
+            model: r.model.clone()
+            effort: r.effort.clone()
+        })
+    }
+
+    let lines = markdown.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if !line.starts_with("|") {
+            continue
+        }
+        let cols = line.split("|")
+        if cols.len() < 5u64 {
+            continue
+        }
+        let role = std.text.ascii_lower_str(cols[1].trim())
+        let engine = std.text.ascii_lower_str(cols[2].trim())
+        let model = cols[3].trim()
+        let effort = std.text.ascii_lower_str(cols[4].trim())
+        if role.is_empty() || role == "role" || role.starts_with("-") {
+            continue
+        }
+        if !is_valid_engine_name(engine) {
+            continue
+        }
+        let clean_effort = if is_valid_effort(effort) { effort } else { "medium" }
+        let clean_model = if model.is_empty() { "default" } else { model }
+        upsert_route(mut routes, move domain.RoleRouteEntry {
+            role
+            engine
+            model: clean_model
+            effort: clean_effort
+        })
+    }
+
+    domain.RoleRoutingConfig { routes }
+}
+
+// Optionally reads `~/.agents/pstack-models.md` read-only if present.
+pub fn load_role_routing_with_overrides(move base: domain.RoleRoutingConfig) -> domain.RoleRoutingConfig needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return base }
+    let path = "$home/.agents/pstack-models.md"
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return base
+    }
+    let content_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+    match content_opt {
+        .Some(text) => parse_pstack_overrides(text, base)
+        .None => base
+    }
+}
+
+pub fn resolve_route(cfg: domain.RoleRoutingConfig, role_name: str) -> domain.RoleRouteEntry {
+    let target = std.text.ascii_lower_str(role_name.trim())
+    for i in 0..cfg.routes.len() {
+        if std.text.ascii_lower_str(cfg.routes[i].role) == target {
+            let r = cfg.routes[i]
+            return domain.RoleRouteEntry {
+                role: r.role.clone()
+                engine: r.engine.clone()
+                model: r.model.clone()
+                effort: r.effort.clone()
+            }
+        }
+    }
+    domain.RoleRouteEntry {
+        role: role_name.clone()
+        engine: "codex"
+        model: "gpt-5.4"
+        effort: "medium"
+    }
+}

@@ -1,0 +1,295 @@
+namespace runners
+
+pub struct AdapterSpec {
+    pub engine: domain.EngineId
+    pub program: str
+    pub args: Vec<str>
+    pub cwd: str
+    pub env_set: Vec<(str, str)>
+    pub env_unset: Vec<str>
+    pub transport: str
+}
+
+// 1a. Antigravity CLI — ACP stdio JSON-RPC server (unmodified official binary)
+pub fn build_agy_acp_spec(binary: str, cwd: str, add_dirs: Vec<str>) -> AdapterSpec {
+    let args: Vec<str> = []
+    args.push("acp")
+    args.push("--stdio")
+    args.push("--process-per-session")
+    for i in 0..add_dirs.len() {
+        args.push("--add-dir")
+        args.push(add_dirs[i].clone())
+    }
+    AdapterSpec {
+        engine: .AgyAcp
+        program: binary.clone()
+        args
+        cwd: cwd.clone()
+        env_set: []
+        env_unset: []
+        transport: "jsonrpc_stdio"
+    }
+}
+
+// 1b. Antigravity CLI — headless stream-json mode (unmodified official binary)
+pub fn build_agy_headless_spec(binary: str, cwd: str, prompt: str) -> AdapterSpec {
+    let args: Vec<str> = []
+    args.push("-p")
+    args.push(prompt.clone())
+    args.push("--output-format")
+    args.push("stream-json")
+    AdapterSpec {
+        engine: .AgyHeadless
+        program: binary.clone()
+        args
+        cwd: cwd.clone()
+        env_set: []
+        env_unset: []
+        transport: "stream_json"
+    }
+}
+
+// 2a. OpenAI Codex CLI — exec JSON stream mode
+pub fn build_codex_exec_spec(binary: str, cwd: str, prompt: str, model: Option<str>, openai_api_key: Option<str>) -> AdapterSpec {
+    let args: Vec<str> = []
+    args.push("exec")
+    args.push("--json")
+    args.push("--cd")
+    args.push(cwd.clone())
+    if model is .Some(m) {
+        if !m.trim().is_empty() && m != "default" {
+            args.push("--model")
+            args.push(m.clone())
+        }
+    }
+    args.push(prompt.clone())
+    let env_set: Vec<(str, str)> = []
+    if openai_api_key is .Some(k) {
+        if !k.trim().is_empty() {
+            env_set.push(("OPENAI_API_KEY", k.clone()))
+        }
+    }
+    AdapterSpec {
+        engine: .Codex
+        program: binary.clone()
+        args
+        cwd: cwd.clone()
+        env_set
+        env_unset: []
+        transport: "jsonl"
+    }
+}
+
+// 2b. OpenAI Codex CLI — review mode
+pub fn build_codex_review_spec(binary: str, cwd: str, base_branch: Option<str>, openai_api_key: Option<str>) -> AdapterSpec {
+    let args: Vec<str> = []
+    args.push("exec")
+    args.push("review")
+    args.push("--json")
+    if base_branch is .Some(b) {
+        if !b.trim().is_empty() {
+            args.push("--base")
+            args.push(b.clone())
+        }
+    }
+    let env_set: Vec<(str, str)> = []
+    if openai_api_key is .Some(k) {
+        if !k.trim().is_empty() {
+            env_set.push(("OPENAI_API_KEY", k.clone()))
+        }
+    }
+    AdapterSpec {
+        engine: .Codex
+        program: binary.clone()
+        args
+        cwd: cwd.clone()
+        env_set
+        env_unset: []
+        transport: "jsonl"
+    }
+}
+
+// 3. Claude Code CLI — headless stream-json with strict budget cap and in-memory API key overlay.
+// Compliance guardrail: blocks unattended night shift when running on consumer login without ANTHROPIC_API_KEY.
+pub fn build_claude_spec(
+    binary: str,
+    cwd: str,
+    prompt: str,
+    max_budget_usd: str,
+    anthropic_api_key: Option<str>,
+    night_shift: bool
+) -> AdapterSpec fails { RunnerError } {
+    let key_present = match anthropic_api_key {
+        .Some(k) => !k.trim().is_empty()
+        .None => false
+    }
+    if night_shift && !key_present {
+        fail make_error("Claude unattended Night Shift blocked: consumer CLI login without in-memory ANTHROPIC_API_KEY is not allowed. Configure an API key in Runtime Secrets.")
+    }
+    let budget = if max_budget_usd.trim().is_empty() { "2.00" } else { max_budget_usd.trim() }
+    let args: Vec<str> = []
+    args.push("-p")
+    args.push("--output-format")
+    args.push("stream-json")
+    args.push("--verbose")
+    args.push("--max-budget-usd")
+    args.push(budget)
+    args.push(prompt.clone())
+
+    let env_set: Vec<(str, str)> = []
+    if anthropic_api_key is .Some(k) {
+        if !k.trim().is_empty() {
+            env_set.push(("ANTHROPIC_API_KEY", k.clone()))
+        }
+    }
+    AdapterSpec {
+        engine: .Claude
+        program: binary.clone()
+        args
+        cwd: cwd.clone()
+        env_set
+        env_unset: []
+        transport: "stream_json"
+    }
+}
+
+// 4a. ZCode CLI — stdio app-server protocol
+pub fn build_zcode_app_server_spec(binary: str, cwd: str) -> AdapterSpec {
+    let args: Vec<str> = []
+    args.push("app-server")
+    args.push("--cwd")
+    args.push(cwd.clone())
+    AdapterSpec {
+        engine: .Zcode
+        program: binary.clone()
+        args
+        cwd: cwd.clone()
+        env_set: []
+        env_unset: []
+        transport: "jsonrpc_stdio"
+    }
+}
+
+// 4b. ZCode CLI — single prompt headless execution
+pub fn build_zcode_prompt_spec(binary: str, cwd: str, prompt: str) -> AdapterSpec {
+    let args: Vec<str> = []
+    args.push("-p")
+    args.push(prompt.clone())
+    args.push("--cwd")
+    args.push(cwd.clone())
+    AdapterSpec {
+        engine: .Zcode
+        program: binary.clone()
+        args
+        cwd: cwd.clone()
+        env_set: []
+        env_unset: []
+        transport: "text"
+    }
+}
+
+pub fn build_adapter_for_engine(
+    engine: domain.EngineId,
+    cwd: str,
+    prompt: str,
+    model: Option<str>,
+    max_budget_usd: str,
+    anthropic_api_key: Option<str>,
+    openai_api_key: Option<str>,
+    night_shift: bool
+) -> AdapterSpec needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunnerError } {
+    let bin_name = match engine {
+        .AgyAcp | .AgyHeadless => "agy"
+        .Codex => "codex"
+        .Claude => "claude"
+        .Zcode => "zcode"
+    }
+    let .Some(bin_path) = find_binary(bin_name) else {
+        fail make_error("Required official CLI binary not found on PATH: $bin_name")
+    }
+    match engine {
+        .AgyAcp => {
+            let dirs: Vec<str> = []
+            dirs.push(cwd.clone())
+            build_agy_acp_spec(bin_path, cwd, dirs)
+        }
+        .AgyHeadless => build_agy_headless_spec(bin_path, cwd, prompt)
+        .Codex => build_codex_exec_spec(bin_path, cwd, prompt, model, openai_api_key)
+        .Claude => {
+            let effective_key: Option<str> = match anthropic_api_key {
+                .Some(k) => Option.Some(k.clone())
+                .None => std.sys.Env.var_non_empty("ANTHROPIC_API_KEY")
+            }
+            build_claude_spec(bin_path, cwd, prompt, max_budget_usd, effective_key, night_shift)?
+        }
+        .Zcode => build_zcode_prompt_spec(bin_path, cwd, prompt)
+    }
+}
+
+pub fn build_env_policy(spec: AdapterSpec) -> pty.EnvPolicy {
+    if spec.env_set.is_empty() && spec.env_unset.is_empty() {
+        return .Inherit
+    }
+    let set_copy: Vec<(str, str)> = []
+    for i in 0..spec.env_set.len() {
+        let pair = spec.env_set[i]
+        set_copy.push((pair.0.clone(), pair.1.clone()))
+    }
+    let unset_copy: Vec<str> = []
+    for i in 0..spec.env_unset.len() {
+        unset_copy.push(spec.env_unset[i].clone())
+    }
+    .Overlay { set: set_copy, unset: unset_copy }
+}
+
+// JSON-RPC helpers using official pkg/jsonrpc for `agy acp` and `zcode app-server`.
+pub fn build_acp_initialize_request(mut client: jsonrpc.Client) -> (jsonrpc.Id, str) fails { jsonrpc.Error, std.Malformed } {
+    let params = "{\"protocolVersion\":1,\"clientInfo\":{\"name\":\"sol-factory-daemon\",\"version\":\"1.0.0\"}}"
+    let out = std.bytes.Bytes.new()
+    let id = client.call_raw_into("initialize", .Some(params), mut out)?
+    let text = out.to_str()?
+    (id, text)
+}
+
+pub fn build_acp_session_new_request(mut client: jsonrpc.Client, cwd: str) -> (jsonrpc.Id, str) fails { jsonrpc.Error, std.Malformed } {
+    let escaped_cwd = std.json.encode(cwd)
+    let params = "{\"cwd\":$escaped_cwd,\"mcpServers\":[]}"
+    let out = std.bytes.Bytes.new()
+    let id = client.call_raw_into("session/new", .Some(params), mut out)?
+    let text = out.to_str()?
+    (id, text)
+}
+
+pub fn run_headless(spec: AdapterSpec, timeout_ms: u64) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(spec.program)
+    for i in 0..spec.args.len() {
+        cmd.args.push(spec.args[i].clone())
+    }
+    cmd.cwd = spec.cwd.clone()
+    cmd.timeout_ns = timeout_ms * 1_000_000u64
+
+    if !spec.env_set.is_empty() {
+        let env_list: Vec<str> = []
+        let base_vars = std.sys.Env.vars()
+        for i in 0..base_vars.len() {
+            let k = base_vars[i].0
+            let v = base_vars[i].1
+            let overridden = false
+            for j in 0..spec.env_set.len() {
+                if spec.env_set[j].0 == k {
+                    overridden = true
+                }
+            }
+            if !overridden {
+                env_list.push("$k=$v")
+            }
+        }
+        for j in 0..spec.env_set.len() {
+            let pair = spec.env_set[j]
+            env_list.push("${pair.0}=${pair.1}")
+        }
+        cmd.env = .Some(env_list)
+    }
+
+    std.sys.Process.run_status(cmd)?
+}

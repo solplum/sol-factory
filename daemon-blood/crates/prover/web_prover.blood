@@ -1,0 +1,427 @@
+namespace prover
+
+pub struct ProverError {
+    pub message: str
+}
+
+pub fn make_error(msg: str) -> ProverError {
+    ProverError { message: msg.clone() }
+}
+
+pub struct WebProofConfig {
+    pub before_url: Option<str>
+    pub after_url: str
+    pub output_dir: str
+    pub helper_dir: str
+    pub cursor_label: str
+    pub width: u64
+    pub height: u64
+    pub target_selector: Option<str>
+}
+
+pub struct WebProofResult {
+    pub before_mp4: Option<str>
+    pub after_mp4: str
+    pub proof_mp4: Option<str>
+    pub screenshot_before: Option<str>
+    pub screenshot_after: str
+    pub breaker_json_path: str
+    pub breaker_report: domain.BreakerReport
+    pub duration_ms: u64
+    pub raw_stdout: str
+}
+
+pub fn default_helper_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("SOL_FACTORY_HELPERS_DIR") is .Some(d) {
+        return d
+    }
+    let rel = "helpers/ego-prover"
+    let rel_exists = std.sys.Fs.exists("$rel/ego-driver.mjs") catch { std.sys.IoError { .. } => false }
+    if rel_exists {
+        return rel
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let home_candidate = "$home/.sol-factory/helpers/ego-prover"
+        let home_exists = std.sys.Fs.exists("$home_candidate/ego-driver.mjs") catch { std.sys.IoError { .. } => false }
+        if home_exists {
+            return home_candidate
+        }
+    }
+    rel
+}
+
+pub fn parse_breaker_report(json_text: str) -> domain.BreakerReport fails { ProverError } {
+    let trimmed = json_text.trim()
+    if trimmed.is_empty() {
+        fail make_error("Breaker report JSON is empty")
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    let url = cur.str_or("url", "") catch {
+        std.json.Bad { .. } => fail make_error("Failed to parse breaker report JSON url field")
+    }
+    let passed = cur.bool_or("passed", false) catch {
+        std.json.Bad { .. } => fail make_error("Failed to parse breaker report JSON passed field")
+    }
+    let captured_at = cur.i64_or("capturedAt", 0i64) catch {
+        std.json.Bad { .. } => 0i64
+    }
+
+    let console_errors = read_str_array(cur, "consoleErrors")?
+    let page_errors = read_str_array(cur, "pageErrors")?
+    let failed_requests = read_str_array(cur, "failedRequests")?
+
+    let checks: Vec<domain.BreakerFinding> = []
+    let checks_opt = cur.opt_field("checks") catch { std.json.Bad { .. } => .None }
+    if checks_opt is .Some(arr) {
+        let i: u64 = 0u64
+        while i < 64u64 {
+            let item_opt: Option<std.json.Cursor> = try {
+                .Some(arr.index(i)?)
+            } catch {
+                std.json.Bad { .. } => .None
+            }
+            if item_opt is .Some(item) {
+                let c_name = item.str_or("check", "") catch {
+                    std.json.Bad { .. } => fail make_error("Malformed breaker check.check field")
+                }
+                let c_status = item.str_or("status", "pass") catch {
+                    std.json.Bad { .. } => fail make_error("Malformed breaker check.status field")
+                }
+                let c_detail = item.str_or("detail", "") catch {
+                    std.json.Bad { .. } => fail make_error("Malformed breaker check.detail field")
+                }
+                checks.push(domain.BreakerFinding {
+                    check: c_name
+                    status: c_status
+                    detail: c_detail
+                })
+                i += 1u64
+            } else {
+                i = 64u64
+            }
+        }
+    }
+
+    domain.BreakerReport {
+        url
+        console_errors
+        page_errors
+        failed_requests
+        checks
+        passed
+        captured_at
+    }
+}
+
+priv fn read_str_array(root: std.json.Cursor, key: str) -> Vec<str> fails { ProverError } {
+    let out: Vec<str> = []
+    let arr_opt = root.opt_field(key) catch { std.json.Bad { .. } => .None }
+    if arr_opt is .Some(arr) {
+        let i: u64 = 0u64
+        while i < 128u64 {
+            let item_opt: Option<std.json.Cursor> = try {
+                .Some(arr.index(i)?)
+            } catch {
+                std.json.Bad { .. } => .None
+            }
+            if item_opt is .Some(item) {
+                let s = item.as_str() catch {
+                    std.json.Bad { .. } => fail make_error("Expected string element in breaker field '$key'")
+                }
+                if !s.is_empty() {
+                    out.push(s)
+                }
+                i += 1u64
+            } else {
+                i = 128u64
+            }
+        }
+    }
+    out
+}
+
+priv fn last_json_line(stdout: str) -> str {
+    let lines = stdout.lines()
+    let i: u64 = lines.len()
+    while i > 0u64 {
+        i -= 1u64
+        let t = lines[i].trim()
+        if t.starts_with("{") && t.ends_with("}") {
+            return t
+        }
+    }
+    stdout.trim()
+}
+
+pub fn run_ego_driver(
+    ego_bin: str,
+    helper_dir: str,
+    config_json_path: str
+) -> std.sys.Output needs { std.sys.Process } fails { ProverError, std.sys.IoError } {
+    let driver_path = "$helper_dir/ego-driver.mjs"
+    let esc_cfg = std.json.encode(config_json_path)
+    let esc_drv = std.json.encode(driver_path)
+    let script = "globalThis.__SOL_CONFIG_PATH = $esc_cfg; await import($esc_drv);"
+
+    let cmd = std.sys.command(ego_bin)
+    cmd.args.push("nodejs")
+    cmd.args.push("-e")
+    cmd.args.push(script)
+    cmd.timeout_ns = 90_000_000_000u64
+
+    let out = std.sys.Process.run_status(cmd)?
+    match out.status {
+        .Code { code: 0u8 } => out
+        _ => fail make_error("ego-driver failed: ${out.stderr}\n${out.stdout}")
+    }
+}
+
+pub fn run_breaker(
+    ego_bin: str,
+    helper_dir: str,
+    target_url: str,
+    output_json_path: str,
+    target_selector: Option<str>
+) -> domain.BreakerReport needs { std.sys.Fs, std.sys.Process } fails { ProverError, std.sys.IoError } {
+    let cfg_path = "${output_json_path}.cfg.json"
+    let esc_url = std.json.encode(target_url)
+    let esc_out = std.json.encode(output_json_path)
+    let sel_json = match target_selector {
+        .Some(s) => std.json.encode(s)
+        .None => "null"
+    }
+    let cfg_json = "{\"url\":$esc_url,\"outputPath\":$esc_out,\"viewport\":{\"width\":1280,\"height\":800},\"targetSelector\":$sel_json}"
+    std.sys.write_text(cfg_path, cfg_json)?
+
+    let breaker_path = "$helper_dir/breaker.mjs"
+    let esc_cfg = std.json.encode(cfg_path)
+    let esc_brk = std.json.encode(breaker_path)
+    let script = "globalThis.__SOL_CONFIG_PATH = $esc_cfg; await import($esc_brk);"
+
+    let cmd = std.sys.command(ego_bin)
+    cmd.args.push("nodejs")
+    cmd.args.push("-e")
+    cmd.args.push(script)
+    cmd.timeout_ns = 90_000_000_000u64
+
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0u8 }) {
+        fail make_error("breaker failed: ${out.stderr}\n${out.stdout}")
+    }
+    let report_json = std.sys.Fs.read_text(output_json_path) catch {
+        std.sys.IoError { .. } => last_json_line(out.stdout)
+        std.Malformed { .. } => last_json_line(out.stdout)
+    }
+    parse_breaker_report(report_json)?
+}
+
+pub fn compose_mp4_from_frames(
+    ffmpeg_bin: str,
+    frames_dir: str,
+    output_mp4: str,
+    width: u64,
+    height: u64,
+    duration_ms: u64,
+    accent_hex: str
+) needs { std.sys.Fs, std.sys.Process } fails { ProverError, std.sys.IoError } {
+    let entries = std.sys.Fs.list(frames_dir)?
+    let jpgs: Vec<str> = []
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name.starts_with("frame_") && name.ends_with(".jpg") {
+            jpgs.push("$frames_dir/$name")
+        }
+    }
+    if jpgs.is_empty() {
+        fail make_error("No frame_*.jpg files found in $frames_dir")
+    }
+    jpgs.sort()
+
+    let target_ms = if duration_ms < 2000u64 { 2000u64 } else { duration_ms }
+    let per_ms = target_ms / jpgs.len()
+    let clamped_ms = if per_ms < 200u64 { 200u64 } else if per_ms > 1500u64 { 1500u64 } else { per_ms }
+    let sec_whole = clamped_ms / 1000u64
+    let sec_frac = clamped_ms % 1000u64
+    let frac_str = if sec_frac < 10u64 {
+        "00$sec_frac"
+    } else if sec_frac < 100u64 {
+        "0$sec_frac"
+    } else {
+        "$sec_frac"
+    }
+    let dur_str = "${sec_whole}.${frac_str}"
+
+    let concat = ""
+    for i in 0..jpgs.len() {
+        let p = jpgs[i].replace("'", "'\\''")
+        concat.push("file '$p'\nduration $dur_str\n")
+    }
+    let last_p = jpgs[jpgs.len() - 1u64].replace("'", "'\\''")
+    concat.push("file '$last_p'\n")
+
+    let list_path = "$frames_dir/concat.txt"
+    std.sys.write_text(list_path, concat)?
+
+    let even_w = (width / 2u64) * 2u64
+    let even_h = (height / 2u64) * 2u64
+    let bar = if accent_hex.is_empty() {
+        ""
+    } else {
+        ",drawbox=x=0:y=0:w=iw:h=4:color=${accent_hex}@1.0:t=fill"
+    }
+    let vf = "scale=${even_w}:${even_h}:force_original_aspect_ratio=decrease:in_range=full:out_range=tv,pad=${even_w}:${even_h}:(ow-iw)/2:(oh-ih)/2:color=0x0b0b0d,fps=24,format=yuv420p$bar"
+
+    let cmd = std.sys.command(ffmpeg_bin)
+    cmd.args.push("-y")
+    cmd.args.push("-f")
+    cmd.args.push("concat")
+    cmd.args.push("-safe")
+    cmd.args.push("0")
+    cmd.args.push("-i")
+    cmd.args.push(list_path)
+    cmd.args.push("-vf")
+    cmd.args.push(vf)
+    cmd.args.push("-c:v")
+    cmd.args.push("libx264")
+    cmd.args.push("-preset")
+    cmd.args.push("fast")
+    cmd.args.push("-crf")
+    cmd.args.push("22")
+    cmd.args.push("-color_range")
+    cmd.args.push("tv")
+    cmd.args.push("-pix_fmt")
+    cmd.args.push("yuv420p")
+    cmd.args.push("-movflags")
+    cmd.args.push("+faststart")
+    cmd.args.push(output_mp4.clone())
+    cmd.timeout_ns = 60_000_000_000u64
+
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0u8 }) {
+        fail make_error("ffmpeg encode failed: ${out.stderr}")
+    }
+}
+
+pub fn compose_side_by_side_mp4(
+    ffmpeg_bin: str,
+    before_mp4: str,
+    after_mp4: str,
+    proof_mp4: str,
+    panel_width: u64,
+    panel_height: u64
+) needs { std.sys.Process } fails { ProverError, std.sys.IoError } {
+    let w = (panel_width / 2u64) * 2u64
+    let h = (panel_height / 2u64) * 2u64
+    let filter = "[0:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:in_range=full:out_range=tv,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0x0b0b0d,fps=24,setsar=1,drawbox=x=0:y=0:w=iw:h=4:color=0x6b7280@1.0:t=fill[left];[1:v]scale=${w}:${h}:force_original_aspect_ratio=decrease:in_range=full:out_range=tv,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0x0b0b0d,fps=24,setsar=1,drawbox=x=0:y=0:w=iw:h=4:color=0x22c55e@1.0:t=fill[right];[left][right]hstack=inputs=2:shortest=0,drawbox=x=iw/2-1:y=0:w=2:h=ih:color=0x27272a@1.0:t=fill,format=yuv420p[out]"
+
+    let cmd = std.sys.command(ffmpeg_bin)
+    cmd.args.push("-y")
+    cmd.args.push("-i")
+    cmd.args.push(before_mp4.clone())
+    cmd.args.push("-i")
+    cmd.args.push(after_mp4.clone())
+    cmd.args.push("-filter_complex")
+    cmd.args.push(filter)
+    cmd.args.push("-map")
+    cmd.args.push("[out]")
+    cmd.args.push("-c:v")
+    cmd.args.push("libx264")
+    cmd.args.push("-preset")
+    cmd.args.push("fast")
+    cmd.args.push("-crf")
+    cmd.args.push("22")
+    cmd.args.push("-color_range")
+    cmd.args.push("tv")
+    cmd.args.push("-pix_fmt")
+    cmd.args.push("yuv420p")
+    cmd.args.push("-movflags")
+    cmd.args.push("+faststart")
+    cmd.args.push(proof_mp4.clone())
+    cmd.timeout_ns = 60_000_000_000u64
+
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0u8 }) {
+        fail make_error("ffmpeg side-by-side compose failed: ${out.stderr}")
+    }
+}
+
+pub fn run_web_proof(cfg: WebProofConfig) -> WebProofResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { ProverError, std.sys.IoError } {
+    let .Some(ego_bin) = runners.find_binary("ego-browser") else {
+        fail make_error("ego-browser binary not found on PATH")
+    }
+    let .Some(ffmpeg_bin) = runners.find_binary("ffmpeg") else {
+        fail make_error("ffmpeg binary not found on PATH")
+    }
+
+    std.sys.Fs.make_dir_all(cfg.output_dir)?
+
+    let combined_stdout = ""
+    let before_mp4_opt: Option<str> = .None
+    let screenshot_before_opt: Option<str> = .None
+    let total_duration_ms: u64 = 0u64
+
+    // Optional BEFORE pass
+    if cfg.before_url is .Some(b_url) {
+        if !b_url.trim().is_empty() {
+            let b_frames = "${cfg.output_dir}/frames_before"
+            let b_cfg_path = "${cfg.output_dir}/cfg_before.json"
+            let esc_url = std.json.encode(b_url)
+            let esc_out = std.json.encode(cfg.output_dir)
+            let esc_frames = std.json.encode(b_frames)
+            let esc_lbl = std.json.encode("${cfg.cursor_label} (Before)")
+            let b_cfg = "{\"mode\":\"before\",\"url\":$esc_url,\"outputDir\":$esc_out,\"framesDir\":$esc_frames,\"screenshotName\":\"screenshot_before.png\",\"viewport\":{\"width\":${cfg.width},\"height\":${cfg.height}},\"cursorLabel\":$esc_lbl,\"emitFrames\":true}"
+            std.sys.write_text(b_cfg_path, b_cfg)?
+            let b_out = run_ego_driver(ego_bin, cfg.helper_dir, b_cfg_path)?
+            combined_stdout.push(b_out.stdout)
+            total_duration_ms += b_out.elapsed_ms
+
+            let b_mp4 = "${cfg.output_dir}/before.mp4"
+            compose_mp4_from_frames(ffmpeg_bin, b_frames, b_mp4, cfg.width, cfg.height, 2400u64, "0x6b7280")?
+            before_mp4_opt = .Some(b_mp4)
+            screenshot_before_opt = .Some("${cfg.output_dir}/screenshot_before.png")
+        }
+    }
+
+    // Mandatory AFTER pass
+    let a_frames = "${cfg.output_dir}/frames_after"
+    let a_cfg_path = "${cfg.output_dir}/cfg_after.json"
+    let esc_a_url = std.json.encode(cfg.after_url)
+    let esc_a_out = std.json.encode(cfg.output_dir)
+    let esc_a_frames = std.json.encode(a_frames)
+    let esc_a_lbl = std.json.encode("${cfg.cursor_label} (After)")
+    let a_cfg = "{\"mode\":\"after\",\"url\":$esc_a_url,\"outputDir\":$esc_a_out,\"framesDir\":$esc_a_frames,\"screenshotName\":\"screenshot_after.png\",\"viewport\":{\"width\":${cfg.width},\"height\":${cfg.height}},\"cursorLabel\":$esc_a_lbl,\"emitFrames\":true}"
+    std.sys.write_text(a_cfg_path, a_cfg)?
+    let a_out = run_ego_driver(ego_bin, cfg.helper_dir, a_cfg_path)?
+    combined_stdout.push(a_out.stdout)
+    total_duration_ms += a_out.elapsed_ms
+
+    let after_mp4 = "${cfg.output_dir}/after.mp4"
+    compose_mp4_from_frames(ffmpeg_bin, a_frames, after_mp4, cfg.width, cfg.height, 2400u64, "0x22c55e")?
+
+    let proof_mp4_opt: Option<str> = match before_mp4_opt {
+        .Some(b_mp4) => {
+            let p_mp4 = "${cfg.output_dir}/proof.mp4"
+            compose_side_by_side_mp4(ffmpeg_bin, b_mp4, after_mp4, p_mp4, cfg.width / 2u64, cfg.height / 2u64)?
+            .Some(p_mp4)
+        }
+        .None => .None
+    }
+
+    // Adversarial Breaker pass
+    let breaker_json_path = "${cfg.output_dir}/breaker.json"
+    let breaker_report = run_breaker(ego_bin, cfg.helper_dir, cfg.after_url, breaker_json_path, cfg.target_selector)?
+
+    WebProofResult {
+        before_mp4: before_mp4_opt
+        after_mp4
+        proof_mp4: proof_mp4_opt
+        screenshot_before: screenshot_before_opt
+        screenshot_after: "${cfg.output_dir}/screenshot_after.png"
+        breaker_json_path
+        breaker_report
+        duration_ms: total_duration_ms
+        raw_stdout: combined_stdout
+    }
+}

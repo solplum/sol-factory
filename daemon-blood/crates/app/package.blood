@@ -1,0 +1,14 @@
+Package {
+    name: "app"
+    entry: "app.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    deps: [
+        Dep { name: "domain", caps: [] }
+        Dep { name: "db", caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "git_ops", caps: [.Clock, .Env, .Fs, .Process, .Stdio] }
+        Dep { name: "runners", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio, .Tty] }
+        Dep { name: "prover", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio, .Tty] }
+        Dep { name: "server", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

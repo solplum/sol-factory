@@ -1,0 +1,175 @@
+namespace runners
+
+pub struct RunnerError {
+    pub message: str
+}
+
+pub fn make_error(msg: str) -> RunnerError {
+    RunnerError { message: msg.clone() }
+}
+
+pub fn find_binary(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // 1. Prefer real `which <name>` on current PATH.
+    let cmd = std.sys.command("which")
+    cmd.args.push(name.clone())
+    cmd.timeout_ns = 3_000_000_000u64
+    let out_opt: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run_status(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if out_opt is .Some(out) {
+        if out.status is .Code { code: 0u8 } {
+            let trimmed = out.stdout.trim()
+            if !trimmed.is_empty() {
+                let exists = std.sys.Fs.exists(trimmed) catch { std.sys.IoError { .. } => false }
+                if exists {
+                    return .Some(trimmed)
+                }
+            }
+        }
+    }
+
+    // 2. Check standard macOS CLI installation directories for GUI-launched sidecars with minimal PATH.
+    let candidates: Vec<str> = []
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        candidates.push("$home/.local/bin/$name")
+        candidates.push("$home/.cargo/bin/$name")
+    }
+    candidates.push("/opt/homebrew/bin/$name")
+    candidates.push("/usr/local/bin/$name")
+    candidates.push("/usr/bin/$name")
+
+    for i in 0..candidates.len() {
+        let p = candidates[i]
+        let exists = std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false }
+        if exists {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+pub fn run_version(binary_path: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(binary_path)
+    cmd.args.push("--version")
+    cmd.timeout_ns = 5_000_000_000u64
+    let out_opt: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run_status(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if out_opt is .Some(out) {
+        let first_src = if !out.stdout.trim().is_empty() { out.stdout } else { out.stderr }
+        let lines = first_src.lines()
+        if lines.len() > 0u64 {
+            let line = lines[0].trim()
+            if !line.is_empty() {
+                return .Some(line)
+            }
+        }
+    }
+    .None
+}
+
+pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key: Option<str>) -> Vec<domain.EngineStatus> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let has_anthropic = match anthropic_api_key {
+        .Some(k) => !k.trim().is_empty()
+        .None => std.sys.Env.var_non_empty("ANTHROPIC_API_KEY").is_some()
+    }
+    let has_openai = match openai_api_key {
+        .Some(k) => !k.trim().is_empty()
+        .None => std.sys.Env.var_non_empty("OPENAI_API_KEY").is_some()
+    }
+
+    let agy_bin = find_binary("agy")
+    let agy_ver: Option<str> = match agy_bin {
+        .Some(p) => run_version(p)
+        .None => Option.None
+    }
+
+    let codex_bin = find_binary("codex")
+    let codex_ver: Option<str> = match codex_bin {
+        .Some(p) => run_version(p)
+        .None => Option.None
+    }
+
+    let claude_bin = find_binary("claude")
+    let claude_ver: Option<str> = match claude_bin {
+        .Some(p) => run_version(p)
+        .None => Option.None
+    }
+
+    let zcode_bin = find_binary("zcode")
+    let zcode_ver: Option<str> = match zcode_bin {
+        .Some(p) => run_version(p)
+        .None => Option.None
+    }
+
+    let res: Vec<domain.EngineStatus> = []
+
+    res.push(domain.EngineStatus {
+        id: "agy_acp"
+        label: "Antigravity CLI (ACP)"
+        binary_path: agy_bin.clone()
+        version: agy_ver.clone()
+        available: agy_bin.is_some()
+        auth_mode: if agy_bin.is_some() { "acp_session" } else { "missing" }
+        night_shift_allowed: agy_bin.is_some()
+        compliance_note: "Official unmodified `agy acp --stdio --process-per-session` JSON-RPC protocol."
+    })
+
+    res.push(domain.EngineStatus {
+        id: "agy_headless"
+        label: "Antigravity CLI (Headless)"
+        binary_path: agy_bin
+        version: agy_ver
+        available: agy_bin.is_some()
+        auth_mode: if agy_bin.is_some() { "cli_login" } else { "missing" }
+        night_shift_allowed: agy_bin.is_some()
+        compliance_note: "Official unmodified `agy -p --output-format stream-json` headless execution."
+    })
+
+    res.push(domain.EngineStatus {
+        id: "codex"
+        label: "OpenAI Codex CLI"
+        binary_path: codex_bin
+        version: codex_ver
+        available: codex_bin.is_some()
+        auth_mode: if !codex_bin.is_some() { "missing" } else if has_openai { "api_key" } else { "cli_login" }
+        night_shift_allowed: codex_bin.is_some()
+        compliance_note: "Official unmodified `codex exec --json --cd <worktree>` and `codex exec review`."
+    })
+
+    res.push(domain.EngineStatus {
+        id: "claude"
+        label: "Claude Code CLI"
+        binary_path: claude_bin
+        version: claude_ver
+        available: claude_bin.is_some()
+        auth_mode: if !claude_bin.is_some() { "missing" } else if has_anthropic { "api_key" } else { "cli_login" }
+        night_shift_allowed: claude_bin.is_some() && has_anthropic
+        compliance_note: if has_anthropic {
+            "API key configured in memory; allowed for unattended Night Shift with --max-budget-usd."
+        } else {
+            "Consumer CLI login detected (no ANTHROPIC_API_KEY in memory). Unattended Night Shift blocked until API key is set."
+        }
+    })
+
+    res.push(domain.EngineStatus {
+        id: "zcode"
+        label: "ZCode CLI"
+        binary_path: zcode_bin
+        version: zcode_ver
+        available: zcode_bin.is_some()
+        auth_mode: if zcode_bin.is_some() { "cli_login" } else { "missing" }
+        night_shift_allowed: zcode_bin.is_some()
+        compliance_note: "Official unmodified `zcode app-server` and `zcode -p <prompt> --cwd <worktree>`."
+    })
+
+    res
+}
+
+pub fn discover_engines() -> Vec<domain.EngineStatus> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    discover_engines_with_keys(.None, .None)
+}

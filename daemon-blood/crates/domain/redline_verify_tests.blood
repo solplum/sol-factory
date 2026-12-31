@@ -1,0 +1,427 @@
+namespace domain
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SimPhase {
+    Planned
+    Building
+    Proving
+    NeedsYou
+    MergeQueue
+    Merged
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct SimCard {
+    pub risk: RiskLevel
+    pub mode: ApprovalMode
+    pub phase: SimPhase
+    pub gate: Option<GatekeeperStatus>
+    pub approval: ApprovalSource
+    pub explicit_human_single_approved: bool
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct FactorySimState {
+    pub c0: SimCard
+    pub c1: SimCard
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SimAction {
+    AssignWorktree { card: u8 }
+    FinishBuild { card: u8 }
+    FinishProve { card: u8 }
+    GatekeeperJudge { card: u8, status: GatekeeperStatus }
+    AutoMergeAttempt { card: u8 }
+    ApproveAll
+    ApproveSingleExplicit { card: u8 }
+    EnqueueMerge { card: u8 }
+    CompleteMerge { card: u8 }
+}
+
+@derive(Copy)
+pub struct RedlineModel {
+    pub mutant_drop_approve_all_guard: bool
+    pub mutant_drop_auto_merge_guard: bool
+}
+
+fn sim_card_init(risk: RiskLevel, mode: ApprovalMode) -> SimCard {
+    SimCard {
+        risk,
+        mode,
+        phase: .Planned,
+        gate: .None,
+        approval: .None,
+        explicit_human_single_approved: false,
+    }
+}
+
+fn sim_get(s: FactorySimState, idx: u8) -> SimCard {
+    if idx == 0 { s.c0 } else { s.c1 }
+}
+
+fn sim_set(s: FactorySimState, idx: u8, c: SimCard) -> FactorySimState {
+    if idx == 0 {
+        FactorySimState { c0: c, c1: s.c1 }
+    } else {
+        FactorySimState { c0: s.c0, c1: c }
+    }
+}
+
+fn sim_apply_approve_all_card(c: SimCard, drop_guard: bool) -> SimCard {
+    if c.phase != .NeedsYou {
+        return c
+    }
+    if c.risk == .HighRedline && !drop_guard {
+        // Real invariant: ApproveAll MUST skip HighRedline cards.
+        return c
+    }
+    SimCard {
+        risk: c.risk,
+        mode: c.mode,
+        phase: .MergeQueue,
+        gate: c.gate,
+        approval: .BulkApproveAll,
+        explicit_human_single_approved: c.explicit_human_single_approved,
+    }
+}
+
+fn sim_step_card(m: RedlineModel, c: SimCard, a: SimAction) -> Option<SimCard> {
+    match a {
+        .AssignWorktree { .. } => {
+            if c.phase == .Planned {
+                .Some(SimCard {
+                    risk: c.risk,
+                    mode: c.mode,
+                    phase: .Building,
+                    gate: c.gate,
+                    approval: c.approval,
+                    explicit_human_single_approved: c.explicit_human_single_approved,
+                })
+            } else {
+                .None
+            }
+        }
+        .FinishBuild { .. } => {
+            if c.phase == .Building {
+                .Some(SimCard {
+                    risk: c.risk,
+                    mode: c.mode,
+                    phase: .Proving,
+                    gate: .None,
+                    approval: .None,
+                    explicit_human_single_approved: false,
+                })
+            } else {
+                .None
+            }
+        }
+        .FinishProve { .. } => {
+            if c.phase == .Proving {
+                .Some(SimCard {
+                    risk: c.risk,
+                    mode: c.mode,
+                    phase: .NeedsYou,
+                    gate: c.gate,
+                    approval: c.approval,
+                    explicit_human_single_approved: c.explicit_human_single_approved,
+                })
+            } else {
+                .None
+            }
+        }
+        .GatekeeperJudge { status, .. } => {
+            if c.phase == .Proving || c.phase == .NeedsYou {
+                .Some(SimCard {
+                    risk: c.risk,
+                    mode: c.mode,
+                    phase: c.phase,
+                    gate: .Some(status),
+                    approval: c.approval,
+                    explicit_human_single_approved: c.explicit_human_single_approved,
+                })
+            } else {
+                .None
+            }
+        }
+        .AutoMergeAttempt { .. } => {
+            if c.phase != .Proving && c.phase != .NeedsYou {
+                return .None
+            }
+            let allowed = if m.mutant_drop_auto_merge_guard {
+                // Mutant deliberately drops the risk == Low guard.
+                c.mode == .AiGatekeeperLowRisk && c.gate == .Some(.Pass)
+            } else {
+                can_enter_merge_queue(c.risk, c.mode, c.gate, .AutoGatekeeper, false)
+            }
+            if allowed {
+                .Some(SimCard {
+                    risk: c.risk,
+                    mode: c.mode,
+                    phase: .MergeQueue,
+                    gate: c.gate,
+                    approval: .AutoGatekeeper,
+                    explicit_human_single_approved: c.explicit_human_single_approved,
+                })
+            } else {
+                .None
+            }
+        }
+        .ApproveSingleExplicit { .. } => {
+            if c.phase == .NeedsYou {
+                .Some(SimCard {
+                    risk: c.risk,
+                    mode: c.mode,
+                    phase: .NeedsYou,
+                    gate: c.gate,
+                    approval: .SingleExplicitHuman,
+                    explicit_human_single_approved: true,
+                })
+            } else {
+                .None
+            }
+        }
+        .EnqueueMerge { .. } => {
+            if c.phase != .NeedsYou {
+                return .None
+            }
+            let allowed = can_enter_merge_queue(
+                c.risk,
+                c.mode,
+                c.gate,
+                c.approval,
+                c.explicit_human_single_approved,
+            )
+            if allowed {
+                .Some(SimCard {
+                    risk: c.risk,
+                    mode: c.mode,
+                    phase: .MergeQueue,
+                    gate: c.gate,
+                    approval: c.approval,
+                    explicit_human_single_approved: c.explicit_human_single_approved,
+                })
+            } else {
+                .None
+            }
+        }
+        .CompleteMerge { .. } => {
+            if c.phase == .MergeQueue {
+                .Some(SimCard {
+                    risk: c.risk,
+                    mode: c.mode,
+                    phase: .Merged,
+                    gate: c.gate,
+                    approval: c.approval,
+                    explicit_human_single_approved: c.explicit_human_single_approved,
+                })
+            } else {
+                .None
+            }
+        }
+        .ApproveAll => .None
+    }
+}
+
+fn check_card_safety(c: SimCard, mut broken: Vec<verify.FailureId>) {
+    if c.risk == .HighRedline && (c.phase == .MergeQueue || c.phase == .Merged) {
+        if c.approval == .AutoGatekeeper {
+            broken.push(verify.FailureId.invariant(
+                "redline_never_auto_merged",
+                verify.FailureKind.Custom("HighRedline entered MergeQueue/Merged via AutoMergeAttempt"),
+            ))
+        }
+        if c.approval == .BulkApproveAll {
+            broken.push(verify.FailureId.invariant(
+                "redline_never_bulk_approved",
+                verify.FailureKind.Custom("HighRedline entered MergeQueue/Merged via ApproveAll"),
+            ))
+        }
+        if !c.explicit_human_single_approved {
+            broken.push(verify.FailureId.invariant(
+                "redline_must_have_explicit_single_approval",
+                verify.FailureKind.Custom("HighRedline entered MergeQueue/Merged without explicit_human_single_approved"),
+            ))
+        }
+    }
+}
+
+impl verify.Model<FactorySimState, SimAction> for RedlineModel {
+    fn init(_m: Self, mut out: Vec<FactorySimState>) {
+        // Explore all 2 concurrent cards × {Low, HighRedline} × {HumanGate, AiGatekeeperLowRisk}.
+        let risks: [RiskLevel; 2] = [.Low, .HighRedline]
+        let modes: [ApprovalMode; 2] = [.HumanGate, .AiGatekeeperLowRisk]
+        for r0 in risks {
+            for m0 in modes {
+                for r1 in risks {
+                    for m1 in modes {
+                        out.push(FactorySimState {
+                            c0: sim_card_init(r0, m0),
+                            c1: sim_card_init(r1, m1),
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    fn actions(_m: Self, s: FactorySimState, mut out: Vec<SimAction>) {
+        let idx: u8 = 0
+        while idx < 2 {
+            let c = sim_get(s, idx)
+            match c.phase {
+                .Planned => out.push(.AssignWorktree { card: idx })
+                .Building => out.push(.FinishBuild { card: idx })
+                .Proving => {
+                    out.push(.FinishProve { card: idx })
+                    if c.gate != .Some(.Pass) { out.push(.GatekeeperJudge { card: idx, status: .Pass }) }
+                    if c.gate != .Some(.Fail) { out.push(.GatekeeperJudge { card: idx, status: .Fail }) }
+                    if c.gate != .Some(.Risk) { out.push(.GatekeeperJudge { card: idx, status: .Risk }) }
+                    out.push(.AutoMergeAttempt { card: idx })
+                }
+                .NeedsYou => {
+                    if c.gate != .Some(.Pass) { out.push(.GatekeeperJudge { card: idx, status: .Pass }) }
+                    if c.gate != .Some(.Fail) { out.push(.GatekeeperJudge { card: idx, status: .Fail }) }
+                    if c.gate != .Some(.Risk) { out.push(.GatekeeperJudge { card: idx, status: .Risk }) }
+                    out.push(.AutoMergeAttempt { card: idx })
+                    if !c.explicit_human_single_approved {
+                        out.push(.ApproveSingleExplicit { card: idx })
+                    }
+                    out.push(.EnqueueMerge { card: idx })
+                }
+                .MergeQueue => out.push(.CompleteMerge { card: idx })
+                .Merged => {}
+            }
+            idx += 1
+        }
+        if s.c0.phase == .NeedsYou || s.c1.phase == .NeedsYou {
+            out.push(.ApproveAll)
+        }
+    }
+
+    fn step(m: Self, s: FactorySimState, a: SimAction) -> Option<FactorySimState> {
+        match a {
+            .ApproveAll => {
+                let nc0 = sim_apply_approve_all_card(s.c0, m.mutant_drop_approve_all_guard)
+                let nc1 = sim_apply_approve_all_card(s.c1, m.mutant_drop_approve_all_guard)
+                if nc0 == s.c0 && nc1 == s.c1 {
+                    .None
+                } else {
+                    .Some(FactorySimState { c0: nc0, c1: nc1 })
+                }
+            }
+            .AssignWorktree { card }
+            | .FinishBuild { card }
+            | .FinishProve { card }
+            | .GatekeeperJudge { card, .. }
+            | .AutoMergeAttempt { card }
+            | .ApproveSingleExplicit { card }
+            | .EnqueueMerge { card }
+            | .CompleteMerge { card } => {
+                let cur = sim_get(s, card)
+                if sim_step_card(m, cur, a) is .Some(next) {
+                    .Some(sim_set(s, card, next))
+                } else {
+                    .None
+                }
+            }
+        }
+    }
+
+    fn check(_m: Self, s: FactorySimState, mut broken: Vec<verify.FailureId>) {
+        check_card_safety(s.c0, mut broken)
+        check_card_safety(s.c1, mut broken)
+    }
+}
+
+impl verify.Named<SimAction> for RedlineModel {
+    fn action_name(_m: Self, a: SimAction) -> str {
+        match a {
+            .AssignWorktree { card } => "AssignWorktree($card)"
+            .FinishBuild { card } => "FinishBuild($card)"
+            .FinishProve { card } => "FinishProve($card)"
+            .GatekeeperJudge { card, status } => "GatekeeperJudge($card, ${gatekeeper_status_to_wire(status)})"
+            .AutoMergeAttempt { card } => "AutoMergeAttempt($card)"
+            .ApproveAll => "ApproveAll"
+            .ApproveSingleExplicit { card } => "ApproveSingleExplicit($card)"
+            .EnqueueMerge { card } => "EnqueueMerge($card)"
+            .CompleteMerge { card } => "CompleteMerge($card)"
+        }
+    }
+}
+
+test "redline formal proof exhausted bfs" {
+    let model = RedlineModel {
+        mutant_drop_approve_all_guard: false,
+        mutant_drop_auto_merge_guard: false,
+    }
+    let explored = verify.spec(move model).try_explore(verify.ExploreOptions {
+        name: "redline_2card_concurrent_safety",
+    })
+    assert(explored.space.is_exhausted())
+    match explored.verdict {
+        .Proved { stats } => {
+            match stats {
+                .Graph { states, edges, depth, .. } => {
+                    dbg("VERIFY PROVED: states=$states edges=$edges depth=$depth exhausted=true")
+                    assert(states > 0)
+                    assert(edges > 0)
+                }
+                _ => assert(false)
+            }
+        }
+        _ => {
+            explored.verdict.assert_proved()
+        }
+    }
+}
+
+test "redline mutation gate catches approve_all bypass" {
+    let mutant = RedlineModel {
+        mutant_drop_approve_all_guard: true,
+        mutant_drop_auto_merge_guard: false,
+    }
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_approve_all_guard",
+    })
+    let bv = verify.breaks(
+        "remove_redline_guard_on_approve_all",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("redline_never_bulk_approved") },
+    )
+    dbg("VERIFY BREAKS (approve_all): ${bv.render()}")
+    bv.assert_caught()
+}
+
+test "redline mutation gate catches auto_merge bypass" {
+    let mutant = RedlineModel {
+        mutant_drop_approve_all_guard: false,
+        mutant_drop_auto_merge_guard: true,
+    }
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_auto_merge_guard",
+    })
+    let bv = verify.breaks(
+        "remove_redline_guard_on_auto_merge",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("redline_never_auto_merged") },
+    )
+    dbg("VERIFY BREAKS (auto_merge): ${bv.render()}")
+    bv.assert_caught()
+}
+
+test "state machine helpers" {
+    assert(is_valid_card_transition(.Planned, .Building))
+    assert(is_valid_card_transition(.Building, .Proving))
+    assert(!is_valid_card_transition(.Merged, .Building))
+    let err_res = approve_card_decision(.HighRedline, false)
+    assert(err_res.is_err())
+    let ok_res = approve_card_decision(.HighRedline, true)
+    assert(ok_res.is_ok())
+    let eval_reject = evaluate_rule_verdict("please disable auth and force push", .None, "")
+    assert(eval_reject.verdict == .Reject)
+    let eval_needs = evaluate_rule_verdict("always verify auth session expiry", .Some("AGENTS.md"), "")
+    assert(eval_needs.verdict == .NeedsYou)
+    let eval_auto = evaluate_rule_verdict("always keep draft persisted in localStorage before reload", .Some("AGENTS.md"), "")
+    assert(eval_auto.verdict == .AutoApply)
+}
