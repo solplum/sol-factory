@@ -9,6 +9,7 @@ import {
   Sunrise,
 } from 'lucide-react';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
+import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
 import { DecisionForkCard } from '@/components/v2/DecisionForkCard';
 import { NightShiftTrailPanel } from '@/components/v2/NightShiftTrailPanel';
 import { localizeRiskReason, localizeRuleReason, localizeVerdict } from '@/i18n';
@@ -172,9 +173,14 @@ export function MorningBriefing() {
                         {rule.targetFile ?? 'AGENTS.md'}
                       </span>
                     </div>
-                    <p className="mt-2 text-xs leading-relaxed text-[var(--text-primary)]">
-                      {rule.ruleText}
-                    </p>
+                    <div className="mt-2">
+                      <BilingualTextBlock
+                        canonicalEn={rule.canonicalEn ?? rule.ruleText}
+                        displayZh={rule.displayZh}
+                        canonicalMode="agents_md"
+                        textClassName="text-xs leading-relaxed text-[var(--text-primary)]"
+                      />
+                    </div>
                     <p className="mt-1 text-[11px] text-[var(--text-muted)]">
                       {localizeRuleReason(locale, rule.reason)}
                     </p>

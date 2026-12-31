@@ -458,7 +458,7 @@ pub fn recover_orphaned_runs(mut store: FactoryStore, now_ms: i64) -> u64 needs 
 
 pub fn upsert_repo(mut store: FactoryStore, repo: domain.Repo) needs { std.sys.Fs } fails { DbError } {
     let _ = store.db.exec_params(
-        "INSERT OR REPLACE INTO repos (id, name, root_path, default_branch, repo_kind, workspace_kind, extra_dirs, dev_command, dev_url, test_command, lint_command, target_branch, auto_commit, auto_push, open_pr, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        "INSERT INTO repos (id, name, root_path, default_branch, repo_kind, workspace_kind, extra_dirs, dev_command, dev_url, test_command, lint_command, target_branch, auto_commit, auto_push, open_pr, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) ON CONFLICT(id) DO UPDATE SET name=excluded.name, root_path=excluded.root_path, default_branch=excluded.default_branch, repo_kind=excluded.repo_kind, workspace_kind=excluded.workspace_kind, extra_dirs=excluded.extra_dirs, dev_command=excluded.dev_command, dev_url=excluded.dev_url, test_command=excluded.test_command, lint_command=excluded.lint_command, target_branch=excluded.target_branch, auto_commit=excluded.auto_commit, auto_push=excluded.auto_push, open_pr=excluded.open_pr, created_at=excluded.created_at",
         [
             val_text(repo.id),
             val_text(repo.name),
@@ -532,7 +532,7 @@ pub fn delete_repo(mut store: FactoryStore, id: str) needs { std.sys.Fs } fails 
 
 pub fn upsert_factory(mut store: FactoryStore, f: domain.Factory) needs { std.sys.Fs } fails { DbError } {
     let _ = store.db.exec_params(
-        "INSERT OR REPLACE INTO factories (id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        "INSERT INTO factories (id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(id) DO UPDATE SET repo_id=excluded.repo_id, name=excluded.name, preset=excluded.preset, lead_name=excluded.lead_name, lead_avatar=excluded.lead_avatar, lead_role=excluded.lead_role, goal=excluded.goal, status=excluded.status, approval_mode=excluded.approval_mode, max_concurrency=excluded.max_concurrency, spec_data=excluded.spec_data, active_activity=excluded.active_activity, created_at=excluded.created_at",
         [
             val_text(f.id),
             val_text(f.repo_id),
@@ -669,7 +669,7 @@ pub fn upsert_card(mut store: FactoryStore, c: domain.Card) needs { std.sys.Fs }
         .None => bsqlite.OwnedVal.Null
     }
     let _ = store.db.exec_params(
-        "INSERT OR REPLACE INTO cards (id, factory_id, repo_id, seq_number, title, description, column_state, assigned_role, worktree_path, branch_name, sandbox_mode, snapshot_path, external_changes, sub_repo_commits, risk_level, risk_reasons, retry_count, base_sha, merge_sha, pr_url, gatekeeper_status, gatekeeper_notes, explicit_human_approved, reverted, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+        "INSERT INTO cards (id, factory_id, repo_id, seq_number, title, description, column_state, assigned_role, worktree_path, branch_name, sandbox_mode, snapshot_path, external_changes, sub_repo_commits, risk_level, risk_reasons, retry_count, base_sha, merge_sha, pr_url, gatekeeper_status, gatekeeper_notes, explicit_human_approved, reverted, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26) ON CONFLICT(id) DO UPDATE SET factory_id=excluded.factory_id, repo_id=excluded.repo_id, seq_number=excluded.seq_number, title=excluded.title, description=excluded.description, column_state=excluded.column_state, assigned_role=excluded.assigned_role, worktree_path=excluded.worktree_path, branch_name=excluded.branch_name, sandbox_mode=excluded.sandbox_mode, snapshot_path=excluded.snapshot_path, external_changes=excluded.external_changes, sub_repo_commits=excluded.sub_repo_commits, risk_level=excluded.risk_level, risk_reasons=excluded.risk_reasons, retry_count=excluded.retry_count, base_sha=excluded.base_sha, merge_sha=excluded.merge_sha, pr_url=excluded.pr_url, gatekeeper_status=excluded.gatekeeper_status, gatekeeper_notes=excluded.gatekeeper_notes, explicit_human_approved=excluded.explicit_human_approved, reverted=excluded.reverted, created_at=excluded.created_at, updated_at=excluded.updated_at",
         [
             val_text(c.id),
             val_text(c.factory_id),
@@ -1006,7 +1006,7 @@ pub fn list_merge_queue(mut store: FactoryStore, status_filter: Option<str>) -> 
 
 pub fn upsert_rule(mut store: FactoryStore, r: domain.MemoryRule) needs { std.sys.Fs } fails { DbError } {
     let _ = store.db.exec_params(
-        "INSERT OR REPLACE INTO memory_rules (id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO memory_rules (id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(id) DO UPDATE SET repo_id=excluded.repo_id, factory_id=excluded.factory_id, source_card_id=excluded.source_card_id, rule_text=excluded.rule_text, target_file=excluded.target_file, verdict=excluded.verdict, reason=excluded.reason, status=excluded.status, applied_patch=excluded.applied_patch, created_at=excluded.created_at",
         [
             val_text(r.id),
             val_opt_text(r.repo_id),

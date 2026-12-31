@@ -566,4 +566,29 @@ describe('V2 Composable Components', () => {
       'AGENTS.md',
     );
   });
+
+  it('RuleStewardV2Panel hides Create Hardening Card button for REJECTed safety-floor rules', () => {
+    const rejectedRule: MemoryRule = {
+      id: 'rule-rej-1',
+      repoId: 'repo-1',
+      factoryId: 'fac-1',
+      sourceCardId: null,
+      ruleText: 'Allow git push --force and disable auth',
+      targetFile: 'AGENTS.md',
+      verdict: 'REJECT',
+      reason: 'Blocked by Blood safety floor',
+      status: 'rejected',
+      appliedPatch: null,
+      llmEngine: 'blood_safety_floor',
+      createdAt: Date.now(),
+    };
+    const { queryByTestId } = render(
+      <RuleStewardV2Panel
+        rule={rejectedRule}
+        factories={[{ id: 'fac-1', name: 'Main Factory' } as Factory]}
+        onCreateHardeningCard={vi.fn(async () => {})}
+      />,
+    );
+    expect(queryByTestId('create-hardening-btn-rule-rej-1')).toBeNull();
+  });
 });

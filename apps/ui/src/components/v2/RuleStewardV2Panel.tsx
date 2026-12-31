@@ -115,7 +115,9 @@ export function RuleStewardV2Panel({
         textClassName="text-sm font-medium text-[var(--text-primary)]"
       />
 
-      {(rule.hardeningProposal || onCreateHardeningCard) && (
+      {rule.verdict !== 'REJECT' &&
+        rule.status !== 'rejected' &&
+        (rule.hardeningProposal || onCreateHardeningCard) && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           {hardeningCreatedId ? (
             <span

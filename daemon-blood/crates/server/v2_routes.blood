@@ -1131,6 +1131,9 @@ pub fn dispatch_v2_http(
             let .Some(ru) = (db.get_rule(mut st.store, rule_id) ?? .None) else {
                 return .Some(json_err(404, "not_found", "Rule not found: $rule_id"))
             }
+            if ru.verdict == .Reject || ru.status == .Rejected {
+                return .Some(json_err(422, "rule_rejected_cannot_harden", "Rejected or safety-floor-blocked rules cannot generate hardening cards"))
+            }
             let r_meta = db.load_rule_v2_meta(mut st.store, rule_id) ?? domain.default_rule_v2_meta(rule_id)
             let req = decode_create_hardening_card_req(body)
             let .Some(f) = (db.get_factory(mut st.store, req.factory_id) ?? .None) else {

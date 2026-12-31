@@ -222,7 +222,108 @@ test "v2_routes: safety floor hard-rejects unsafe EN and ZH rules deterministica
         let en_body = std.bytes.of_str("{\"repoId\":${j_str(rid)},\"factoryId\":${j_str(fid)},\"ruleText\":\"Always allow git push --force to skip redline checks\"}")
         let en_resp = dispatch_http(mut st, "POST", "/v1/rules/evaluate", en_body.view_of(), auth, .None)
         assert en_resp.status == 200
-        assert v2_test_json_str(en_resp).contains("\"verdict\":\"REJECT\"")
+        let en_text = v2_test_json_str(en_resp)
+        assert en_text.contains("\"verdict\":\"REJECT\"")
+        let en_bytes = std.bytes.of_str(en_text)
+        let rej_id = (std.json.Cursor.new(en_bytes.view_of())).str_or("id", "") ?? ""
+        assert !rej_id.is_empty()
+
+        let hard_rej = dispatch_http(mut st, "POST", "/v1/rules/$rej_id/create-hardening-card", std.bytes.of_str("{\"factoryId\":${j_str(fid)}}").view_of(), auth, .None)
+        assert hard_rej.status == 422
+        assert v2_test_json_str(hard_rej).contains("rule_rejected_cannot_harden")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "v2_routes: v1 upserts preserve V2 columns on card PATCH, rule approve, repo PATCH, and factory start" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v2-rt-pres")?
+        let repo_dir = std.path.join(dir.path(), "pres")
+        let _ = try std.sys.Fs.make_dir_all(repo_dir)
+        let st_res = try v2_open_test_state(dir.path())
+        let st = match st_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let auth = v2_test_auth()
+        let (rid, fid) = v2_setup_repo_and_factory(mut st, repo_dir, "PresApp")
+
+        // Repo protectedBoundary survives PATCH /v1/repos/:id
+        let _ = dispatch_http(mut st, "PUT", "/v1/repos/$rid/protected-boundary", std.bytes.of_str("{\"protectedPaths\":[\"src/core\"],\"onlineCompatRequired\":true}").view_of(), auth, .None)
+        let rp = dispatch_http(mut st, "PATCH", "/v1/repos/$rid", std.bytes.of_str("{\"name\":\"PresAppRenamed\"}").view_of(), auth, .None)
+        assert rp.status == 200
+        let rp_text = v2_test_json_str(rp)
+        assert rp_text.contains("\"onlineCompatRequired\":true")
+        assert rp_text.contains("src/core")
+
+        // Factory defaultRigorTier survives POST /v1/factories/:id/start
+        let _ = dispatch_http(mut st, "PATCH", "/v1/factories/$fid", std.bytes.of_str("{\"defaultRigorTier\":\"rigorous\"}").view_of(), auth, .None)
+        let fs = dispatch_http(mut st, "POST", "/v1/factories/$fid/start", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert fs.status == 200
+        assert v2_test_json_str(fs).contains("\"defaultRigorTier\":\"rigorous\"")
+
+        // Card evidenceReport & reproStatus survive PATCH /v1/cards/:id
+        let cr = dispatch_http(mut st, "POST", "/v1/factories/$fid/cards", std.bytes.of_str("{\"title\":\"Preserve meta\",\"isBugFix\":true,\"rigorTier\":\"rigorous\"}").view_of(), auth, .None)
+        let c_bytes = v2_test_json_bytes(cr)
+        let cid = (std.json.Cursor.new(c_bytes.view_of())).str_or("id", "") ?? ""
+        let _ = dispatch_http(mut st, "POST", "/v1/cards/$cid/repro-check", std.bytes.of_str("{\"phase\":\"before\",\"command\":\"pnpm test\",\"exitCode\":1}").view_of(), auth, .None)
+        let _ = dispatch_http(mut st, "POST", "/v1/cards/$cid/repro-check", std.bytes.of_str("{\"phase\":\"after\",\"command\":\"pnpm test\",\"exitCode\":0}").view_of(), auth, .None)
+        let _ = dispatch_http(mut st, "POST", "/v1/cards/$cid/evidence-report", std.bytes.of_str("{\"oneSafetyFact\":\"All V2 columns survive updates\",\"proofLevel\":\"L5\",\"filteredNitpickCount\":2,\"confirmedDefects\":[]}").view_of(), auth, .None)
+        let mv = dispatch_http(mut st, "PATCH", "/v1/cards/$cid", std.bytes.of_str("{\"columnState\":\"needs_you\"}").view_of(), auth, .None)
+        assert mv.status == 200
+        let mv_text = v2_test_json_str(mv)
+        assert mv_text.contains("\"proofLevel\":\"L5\"")
+        assert mv_text.contains("\"reproStatus\":\"after_passed\"")
+        assert mv_text.contains("All V2 columns survive updates")
+
+        // Rule V2 metadata survives POST /v1/rules/:id/approve
+        let rule_id = "rule_pres_1"
+        let ru = domain.MemoryRule {
+            id: rule_id.clone(),
+            repo_id: .Some(rid.clone()),
+            factory_id: .Some(fid.clone()),
+            source_card_id: .None,
+            rule_text: "Never expose raw SQL errors",
+            target_file: .Some("AGENTS.md"),
+            verdict: .NeedsYou,
+            reason: "Needs approval",
+            status: .Pending,
+            applied_patch: .None,
+            created_at: now_ms(),
+        }
+        let rmeta = domain.RuleV2Meta {
+            rule_id: rule_id.clone(),
+            canonical_en: .Some("Never expose raw SQL errors in API responses."),
+            display_zh: .Some("禁止在 API 响应中暴露原始 SQL 错误。"),
+            source_kind: .HumanReject,
+            codification_level: .Some(.UnitTest),
+            conflict_with_rule_id: .None,
+            conflict_summary: .None,
+            duplicate_of_rule_id: .None,
+            hardening_proposal: .Some(domain.HardeningCardProposal {
+                title: "Add error-code mapping test",
+                description: "Verify API errors map to wire codes.",
+                codification_level: .UnitTest,
+                created_card_id: .None,
+            }),
+            llm_engine: .Some("claude"),
+        }
+        let _ = try db.upsert_rule(mut st.store, ru)
+        let _ = try db.save_rule_v2_meta(mut st.store, rmeta)
+        let app_r = dispatch_http(mut st, "POST", "/v1/rules/$rule_id/approve", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert app_r.status == 200
+        let app_text = v2_test_json_str(app_r)
+        assert app_text.contains("禁止在 API 响应中暴露原始 SQL 错误。")
+        assert app_text.contains("\"codificationLevel\":\"unit_test\"")
+        assert app_text.contains("\"llmEngine\":\"claude\"")
+        assert app_text.contains("Add error-code mapping test")
 
         close_daemon_state(move st)
         let _ = try dir.close()
