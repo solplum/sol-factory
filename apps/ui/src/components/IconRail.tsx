@@ -1,6 +1,7 @@
 import {
   KanbanSquare,
   Map as MapIcon,
+  MessageSquare,
   Palette,
   ScrollText,
   Settings,
@@ -30,6 +31,8 @@ export function IconRail() {
   const setActiveView = useFactoryStore((s) => s.setActiveView);
   const setThemeStudioOpen = useFactoryStore((s) => s.setThemeStudioOpen);
   const openFactory = useFactoryStore((s) => s.openFactory);
+  const openChatForFactory = useFactoryStore((s) => s.openChatForFactory);
+  const selectedCardId = useFactoryStore((s) => s.selectedCardId);
 
   const factoryCount = dashboard?.factories.length ?? 0;
   const boardDisabled = factoryCount === 0;
@@ -43,6 +46,13 @@ export function IconRail() {
       id: 'map',
       label: t('nav.map'),
       icon: MapIcon,
+    },
+    {
+      id: 'chat',
+      label: t('nav.chat'),
+      icon: MessageSquare,
+      disabled: boardDisabled,
+      disabledTooltip: t('nav.chatDisabled'),
     },
     {
       id: 'board',
@@ -78,6 +88,15 @@ export function IconRail() {
     if (item.disabled) return;
     if (item.id === 'themes') {
       setThemeStudioOpen(true);
+      return;
+    }
+    if (item.id === 'chat') {
+      const targetId = selectedFactoryId ?? dashboard?.factories[0]?.id;
+      if (targetId) {
+        void openChatForFactory(targetId);
+      } else {
+        setActiveView('map');
+      }
       return;
     }
     if (item.id === 'board') {
@@ -119,7 +138,7 @@ export function IconRail() {
 
         {items.map((item) => {
           const Icon = item.icon;
-          const active = activeView === item.id;
+          const active = !selectedCardId && activeView === item.id;
           const tooltip = item.disabled ? (item.disabledTooltip ?? item.label) : item.label;
           return (
             <button

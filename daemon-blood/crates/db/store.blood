@@ -365,6 +365,7 @@ pub fn migrate_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbEr
     ensure_column(mut store, "cards", "snapshot_path", "TEXT")?
     ensure_column(mut store, "cards", "external_changes", "TEXT NOT NULL DEFAULT '[]'")?
     ensure_column(mut store, "cards", "sub_repo_commits", "TEXT NOT NULL DEFAULT '[]'")?
+    migrate_v3_schema(mut store)?
 }
 
 pub fn init_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {

@@ -2,12 +2,14 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddRepoModal } from '@/components/AddRepoModal';
 import { ApprovalCinema } from '@/components/ApprovalCinema';
+import { CardDetailView } from '@/components/CardDetailView';
 import { CommandPalette } from '@/components/CommandPalette';
 import { ComplianceSettings } from '@/components/ComplianceSettings';
 import { ConnectionScreen } from '@/components/ConnectionScreen';
 import { FactoryBoardView } from '@/components/FactoryBoardView';
 import { FactoryMapView } from '@/components/FactoryMapView';
 import { IconRail } from '@/components/IconRail';
+import { LeadChatView } from '@/components/LeadChatView';
 import { MorningBriefing } from '@/components/MorningBriefing';
 import { NewFactoryModal } from '@/components/NewFactoryModal';
 import { RuleStewardView } from '@/components/RuleStewardView';
@@ -516,6 +518,24 @@ const SAMPLE_CARD_DETAIL: CardDetailResponse = {
       detail: 'Reverted sub-repo sub-web (def5678); Restored snapshot /tmp/snap',
       ts: Date.now() - 10_000,
     },
+    {
+      id: 'aud-6',
+      entityType: 'card',
+      entityId: 'card-1',
+      action: 'queued_from_chat',
+      actor: 'human',
+      detail: '',
+      ts: Date.now() - 8_000,
+    },
+    {
+      id: 'aud-7',
+      entityType: 'card',
+      entityId: 'card-1',
+      action: 'rework_from_thread',
+      actor: 'human',
+      detail: '',
+      ts: Date.now() - 5_000,
+    },
   ],
 };
 
@@ -637,6 +657,175 @@ function seedStore(locale: Locale) {
           sourceKind: 'human_reject',
           codificationLevel: 'unit_test',
         };
+  const localizedCardWithV3: Card = {
+    ...localizedCard,
+    leadRestatement:
+      locale === 'en-US'
+        ? 'Fix the sign-in redirect loop and verify login works.'
+        : '修复登录后的跳转死循环，并验证登录流程正常。',
+    acceptanceCriteria:
+      locale === 'en-US'
+        ? ['Sign in returns to the dashboard without looping']
+        : ['登录成功后直接回到首页，不再循环跳转'],
+    humanSummary: {
+      whatChanged:
+        locale === 'en-US'
+          ? 'Stopped the sign-in callback from redirecting back to itself.'
+          : '修好了登录回调反复跳回登录页的问题。',
+      whySafe:
+        locale === 'en-US'
+          ? 'Only the redirect target check changed; session checks passed.'
+          : '只改了跳转目标判断，且破壁实测全部通过。',
+      evidenceTier: 'breaker_verified',
+      plainRiskReasons:
+        locale === 'en-US'
+          ? ['Touches login code under auth']
+          : ['改动涉及登录鉴权核心文件'],
+      decisionForkQuestion: null,
+    },
+  };
+  const localizedExplainMessage = {
+    id: 'cm-explain-1',
+    cardId: 'card-1',
+    role: 'lead' as const,
+    kind: 'explain' as const,
+    text: '',
+    explain: {
+      cardId: 'card-1',
+      howItWorked:
+        locale === 'en-US'
+          ? 'After sign-in, the app read the previous path and bounced back to the login page.'
+          : '原来登录完成后，程序直接读上一次路径，结果又跳回了登录页。',
+      whatChangedHere:
+        locale === 'en-US'
+          ? 'We now fall back to the home view whenever the previous path is the login screen.'
+          : '这次加了一步判断，发现上一页是登录页时就直接送回首页。',
+      whyRestIsSafe:
+        locale === 'en-US'
+          ? 'Other pages still keep their deep links and all automated checks passed.'
+          : '其他页面的正常跳转完全没动，自动检查也全部通过。',
+      diagram: {
+        mermaid: 'flowchart LR\nA[Login] --> B[Check target]\nB --> C[Home]',
+        direction: 'LR' as const,
+        nodes: [
+          { id: 'A', label: locale === 'en-US' ? 'Sign in' : '提交登录' },
+          {
+            id: 'B',
+            label: locale === 'en-US' ? 'Filter redirect' : '检查跳转目标',
+            changed: true,
+          },
+          { id: 'C', label: locale === 'en-US' ? 'Open home' : '进入首页' },
+        ],
+        edges: [
+          { from: 'A', to: 'B', label: locale === 'en-US' ? 'Success' : '通过' },
+          { from: 'B', to: 'C', label: locale === 'en-US' ? 'Safe route' : '安全路径' },
+        ],
+      },
+      generatedAt: Date.now() - 5_000,
+    },
+    ts: Date.now() - 5_000,
+  };
+  const localizedChatTurns = [
+    {
+      id: 'turn-1',
+      factoryId: 'fac-1',
+      role: 'user' as const,
+      text:
+        locale === 'en-US'
+          ? 'Fix the checkout button lag when double-clicked'
+          : '修一下结账按钮连点两次会卡住的问题',
+      readyToQueue: false,
+      ts: Date.now() - 40_000,
+    },
+    {
+      id: 'turn-2',
+      factoryId: 'fac-1',
+      role: 'lead' as const,
+      text:
+        locale === 'en-US'
+          ? 'Should we disable the button while submitting?'
+          : '提交期间需要把按钮置灰防重复点击吗？',
+      leadRestatement:
+        locale === 'en-US'
+          ? 'Prevent double-click hangs on the checkout button.'
+          : '防止用户连点结账按钮时重复提交并卡住页面。',
+      questions: [
+        {
+          id: 'q1',
+          prompt: locale === 'en-US' ? 'How should repeat clicks behave?' : '连点时怎么处理？',
+          options: [
+            {
+              id: 'o1',
+              label: locale === 'en-US' ? 'Disable while loading' : '提交中禁用按钮',
+              value: 'disable',
+            },
+          ],
+        },
+      ],
+      touchedBoundaries:
+        locale === 'en-US'
+          ? ['Checkout payment path']
+          : ['结账支付相关路径'],
+      readyToQueue: true,
+      queuedCardIds: ['card-1'],
+      ts: Date.now() - 35_000,
+    },
+  ];
+  const localizedSharpen = {
+    originalText:
+      locale === 'en-US'
+        ? 'Stop double clicks on checkout'
+        : '别让结账按钮连点出问题',
+    rewrittenPrompt:
+      locale === 'en-US'
+        ? 'Lock the checkout submit button until the request finishes and verify with tests.'
+        : '在结账请求完成前锁定提交按钮，并补齐防连点验证。',
+    leadRestatement:
+      locale === 'en-US'
+        ? 'Make checkout submit idempotent under rapid double clicks.'
+        : '让结账提交在快速连点下保持幂等、不重复发请求。',
+    blindSpots: [
+      locale === 'en-US'
+        ? 'Re-enable the button if the network request fails.'
+        : '网络请求失败后必须恢复按钮可点击状态。',
+    ],
+    rawSourceStart:
+      locale === 'en-US'
+        ? 'Inspect the real checkout button handler first.'
+        : '先看真实结账按钮的点击处理逻辑。',
+    acceptanceCriteria: [
+      locale === 'en-US'
+        ? 'Double-clicking sends only one request.'
+        : '连续双击只发出一次请求。',
+    ],
+    experimentVsTaste:
+      locale === 'en-US'
+        ? 'Single request is verifiable; spinner wording is a preference.'
+        : '只发一次请求可客观验证，加载文案属于主观偏好。',
+    reframeTriggered: true,
+    reframeReason:
+      locale === 'en-US'
+        ? 'Matched a common engineering pattern for repeat clicks.'
+        : '你描述的场景对应一个现成的工程术语。',
+    reframeTerms: [
+      {
+        id: 't1',
+        term: locale === 'en-US' ? 'Idempotency' : '防重复提交幂等',
+        plainMeaning:
+          locale === 'en-US'
+            ? 'Clicking twice produces the exact same single result.'
+            : '点一次和连点两次结果完全一致，不会扣两次款。',
+        matchedPhrase: locale === 'en-US' ? 'double clicks' : '连点两次',
+        addsValue:
+          locale === 'en-US'
+            ? 'Prevents duplicate orders.'
+            : '避免重复下单。',
+        selectedByDefault: true,
+      },
+    ],
+    touchedBoundaries: [],
+    rigorTier: 'standard' as const,
+  };
 
   useFactoryStore.setState({
     locale,
@@ -681,7 +870,7 @@ function seedStore(locale: Locale) {
       ...SAMPLE_FACTORY_DETAIL,
       factory: localizedFactory,
       repo: localizedSampleRepo,
-      cards: [localizedCard],
+      cards: [localizedCardWithV3],
       memoryRules: [localizedRule],
       leadMessages: [
         {
@@ -695,12 +884,23 @@ function seedStore(locale: Locale) {
     },
     cardDetail: {
       ...SAMPLE_CARD_DETAIL,
-      card: localizedCard,
+      card: localizedCardWithV3,
+      humanSummary: localizedCardWithV3.humanSummary,
+      cardMessages: [localizedExplainMessage],
+    },
+    cardMessagesByCard: {
+      'card-1': [localizedExplainMessage],
+    },
+    leadChatTurnsByFactory: {
+      'fac-1': localizedChatTurns,
+    },
+    sharpenResultByFactory: {
+      'fac-1': localizedSharpen,
     },
     cardLoading: false,
     briefing: {
       ...SAMPLE_BRIEFING,
-      pendingRedlines: [localizedCard],
+      pendingRedlines: [localizedCardWithV3],
       pendingRules: [localizedRule],
       nightShiftPredicates:
         locale === 'en-US'
@@ -824,7 +1024,9 @@ describe('runtime DOM locale closure guard', () => {
         <TopBar />
         <IconRail />
         <FactoryMapView />
+        <LeadChatView />
         <FactoryBoardView />
+        <CardDetailView />
         <ApprovalCinema />
         <MorningBriefing />
         <RuleStewardView />
@@ -841,10 +1043,17 @@ describe('runtime DOM locale closure guard', () => {
     await act(async () => {
       fireEvent.click(getByTestId('factory-info-toggle'));
       fireEvent.click(getByTestId('add-repo-advanced-toggle'));
-      fireEvent.click(getByTestId('board-card-v2-options-toggle'));
       fireEvent.click(getByTestId('night-shift-trail-toggle'));
+      const techToggles = container.querySelectorAll('[data-testid="tech-details-toggle"]');
+      techToggles.forEach((btn) => fireEvent.click(btn));
     });
     const tabGeneralText = extractLeafText(container);
+
+    await act(async () => {
+      const logTabs = container.querySelectorAll('[data-testid="tech-tab-log"]');
+      logTabs.forEach((btn) => fireEvent.click(btn));
+    });
+    const tabLogText = extractLeafText(container);
 
     await act(async () => {
       fireEvent.click(getByTestId('settings-tab-engines'));
@@ -856,7 +1065,7 @@ describe('runtime DOM locale closure guard', () => {
     });
     const tabRedlinesText = extractLeafText(container);
 
-    const combined = `${tabGeneralText}\n${tabEnginesText}\n${tabRedlinesText}`;
+    const combined = `${tabGeneralText}\n${tabLogText}\n${tabEnginesText}\n${tabRedlinesText}`;
     const unexpected = collectUnexpectedEnglishTokens(combined);
     expect(unexpected).toEqual([]);
   });
@@ -869,7 +1078,9 @@ describe('runtime DOM locale closure guard', () => {
         <TopBar />
         <IconRail />
         <FactoryMapView />
+        <LeadChatView />
         <FactoryBoardView />
+        <CardDetailView />
         <ApprovalCinema />
         <MorningBriefing />
         <RuleStewardView />
@@ -886,10 +1097,17 @@ describe('runtime DOM locale closure guard', () => {
     await act(async () => {
       fireEvent.click(getByTestId('factory-info-toggle'));
       fireEvent.click(getByTestId('add-repo-advanced-toggle'));
-      fireEvent.click(getByTestId('board-card-v2-options-toggle'));
       fireEvent.click(getByTestId('night-shift-trail-toggle'));
+      const techToggles = container.querySelectorAll('[data-testid="tech-details-toggle"]');
+      techToggles.forEach((btn) => fireEvent.click(btn));
     });
     const tabGeneralText = extractLeafText(container);
+
+    await act(async () => {
+      const logTabs = container.querySelectorAll('[data-testid="tech-tab-log"]');
+      logTabs.forEach((btn) => fireEvent.click(btn));
+    });
+    const tabLogText = extractLeafText(container);
 
     await act(async () => {
       fireEvent.click(getByTestId('settings-tab-engines'));
@@ -901,7 +1119,7 @@ describe('runtime DOM locale closure guard', () => {
     });
     const tabRedlinesText = extractLeafText(container);
 
-    const combined = `${tabGeneralText}\n${tabEnginesText}\n${tabRedlinesText}`;
+    const combined = `${tabGeneralText}\n${tabLogText}\n${tabEnginesText}\n${tabRedlinesText}`;
     const cjkLeaks = collectUnexpectedCjk(combined);
     expect(cjkLeaks).toEqual([]);
   });

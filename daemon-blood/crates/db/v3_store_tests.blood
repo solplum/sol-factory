@@ -1,0 +1,333 @@
+namespace db
+
+test "v3 store crud for card_human_meta card_messages lead_chat_turns and upsert_card preservation" {
+    provide { std.sys.Host } {
+        let store = open_memory()?
+        let res = try {
+            let card = domain.Card {
+                id: "card_v3_1",
+                factory_id: "fac_v3_1",
+                repo_id: "repo_v3_1",
+                seq_number: 1,
+                title: "Add plain summary",
+                description: "Show plain summary on cards",
+                column_state: .Planned,
+                assigned_role: .Some("Builder"),
+                worktree_path: .None,
+                branch_name: .None,
+                sandbox_mode: .None,
+                snapshot_path: .None,
+                external_changes: [],
+                sub_repo_commits: [],
+                risk_level: .Low,
+                risk_reasons: [],
+                retry_count: 0,
+                base_sha: .None,
+                merge_sha: .None,
+                pr_url: .None,
+                gatekeeper_status: .None,
+                gatekeeper_notes: .None,
+                explicit_human_approved: false,
+                reverted: false,
+                created_at: 100,
+                updated_at: 100,
+            }
+            upsert_card(mut store, card)?
+
+            let meta = domain.CardHumanMeta {
+                card_id: "card_v3_1",
+                lead_restatement: .Some("Show a one-line change summary and safety line on each card."),
+                acceptance_criteria: ["Summary renders in active locale", "No raw regex jargon shown"],
+                protected_boundaries: ["Authentication files", "Billing flows"],
+                human_change: .Some("Updated CardView.tsx to display humanSummary."),
+                human_safety: .Some("Passed automated tests with no redlines."),
+                evidence_tier: .TestsPassed,
+                rigor_tier: .Strict,
+                blocked_by_card_ids: ["card_v3_0"],
+            }
+            upsert_card_human_meta(mut store, meta)?
+
+            let moved_card = card
+            moved_card.column_state = .NeedsYou
+            moved_card.updated_at = 200
+            upsert_card(mut store, moved_card)?
+
+            let .Some(loaded_meta) = get_card_human_meta(mut store, "card_v3_1")? else {
+                fail DbError { message: "missing card_human_meta" }
+            }
+            assert loaded_meta.lead_restatement == .Some("Show a one-line change summary and safety line on each card.")
+            assert loaded_meta.acceptance_criteria.len() == 2
+            assert loaded_meta.protected_boundaries.len() == 2
+            assert loaded_meta.evidence_tier == .TestsPassed
+            assert loaded_meta.rigor_tier == .Strict
+            assert loaded_meta.blocked_by_card_ids.len() == 1
+            assert loaded_meta.blocked_by_card_ids[0] == "card_v3_0"
+
+            let diag = domain.FlowDiagramSpec {
+                mermaid: "flowchart LR\n  n1[\"API routes\"]\n  n2[\"Data storage\"]\n  n3[\"Screen view\"]\n  n1 --> n2\n  n2 --> n3",
+                direction: "LR",
+                nodes: [
+                    domain.FlowDiagramNode { id: "n1", label: "API routes", changed: true },
+                    domain.FlowDiagramNode { id: "n2", label: "Data storage", changed: true },
+                    domain.FlowDiagramNode { id: "n3", label: "Screen view", changed: true },
+                ],
+                edges: [
+                    domain.FlowDiagramEdge { from: "n1", to: "n2", label: .Some("writes") },
+                    domain.FlowDiagramEdge { from: "n2", to: "n3", label: .None },
+                ],
+            }
+            let exp = domain.CardExplainResult {
+                card_id: "card_v3_1",
+                how_it_worked: "Before this change, cards showed raw logs only.",
+                what_changed_here: "This update spans 3 files to show plain summaries.",
+                why_rest_is_safe: "Other modules stay untouched and tests passed.",
+                diagram: .Some(diag),
+                generated_at: 300,
+            }
+            insert_card_message(
+                mut store,
+                domain.CardMessage {
+                    id: "cm_1",
+                    card_id: "card_v3_1",
+                    role: "user",
+                    kind: .Chat,
+                    text: "Why is this safe?",
+                    explain: .None,
+                    ts: 250,
+                },
+            )?
+            insert_card_message(
+                mut store,
+                domain.CardMessage {
+                    id: "cm_2",
+                    card_id: "card_v3_1",
+                    role: "lead",
+                    kind: .Explain,
+                    text: "Plain explanation",
+                    explain: .Some(exp),
+                    ts: 300,
+                },
+            )?
+            let msgs = list_card_messages(mut store, "card_v3_1")?
+            assert msgs.len() == 2
+            assert msgs[0].kind == .Chat
+            assert msgs[1].kind == .Explain
+            let .Some(loaded_exp) = msgs[1].explain else {
+                fail DbError { message: "missing explain payload" }
+            }
+            let .Some(loaded_diag) = loaded_exp.diagram else {
+                fail DbError { message: "missing flow diagram" }
+            }
+            assert loaded_diag.nodes.len() == 3
+            assert loaded_diag.edges[0].label == .Some("writes")
+            assert get_card_message(mut store, "cm_2")?.is_some()
+
+            let turn = domain.LeadChatTurn {
+                id: "turn_1",
+                factory_id: "fac_v3_1",
+                role: "lead",
+                text: "Let us clarify scope.",
+                lead_restatement: .Some("You want faster search."),
+                questions: [
+                    domain.ClarifyQuestion {
+                        id: "scope",
+                        prompt: "How wide?",
+                        options: [
+                            domain.ClarifyOption { id: "o1", label: "Minimal", value: "minimal" },
+                        ],
+                    },
+                ],
+                sharpen_result: .Some(domain.SharpenResult {
+                    original_text: "stop firing on every keystroke",
+                    rewritten_prompt: "Add debounce",
+                    lead_restatement: "Wait until user pauses typing.",
+                    blind_spots: ["Empty query handling"],
+                    raw_source_start: "Read src/Search.tsx first.",
+                    acceptance_criteria: ["Only one request fires after 250ms pause"],
+                    experiment_vs_taste: "Measure latency by code; leave copy to human.",
+                    reframe_triggered: true,
+                    reframe_reason: .Some("Detected colloquial description."),
+                    reframe_terms: [
+                        domain.ReframeTerm {
+                            id: "debounce",
+                            term: "Debounce",
+                            plain_meaning: "Wait for a pause after typing.",
+                            matched_phrase: "every keystroke",
+                            adds_value: "Cuts redundant calls.",
+                            selected_by_default: true,
+                        },
+                    ],
+                    touched_boundaries: [],
+                    rigor_tier: .Standard,
+                }),
+                suggested_cards: [
+                    domain.SuggestedCardDraft {
+                        id: "draft_1",
+                        title: "Debounce search",
+                        description: "Wait 250ms before querying",
+                        lead_restatement: "Debounce search box input.",
+                        acceptance_criteria: ["Unit test passes"],
+                        selected: true,
+                    },
+                ],
+                touched_boundaries: ["Auth check"],
+                ready_to_queue: true,
+                queued_card_ids: ["card_v3_1"],
+                rigor_tier: .Standard,
+                ts: 400,
+            }
+            insert_lead_chat_turn(mut store, turn)?
+            let turns = list_lead_chat_turns(mut store, "fac_v3_1")?
+            assert turns.len() == 1
+            assert turns[0].questions.len() == 1
+            assert turns[0].suggested_cards.len() == 1
+            assert turns[0].touched_boundaries.len() == 1
+            assert turns[0].queued_card_ids.len() == 1
+            let .Some(sr) = turns[0].sharpen_result else {
+                fail DbError { message: "missing sharpen_result" }
+            }
+            assert sr.reframe_triggered
+            assert sr.reframe_terms.len() == 1
+            assert sr.reframe_terms[0].id == "debounce"
+            assert get_lead_chat_turn(mut store, "turn_1")?.is_some()
+            true
+        }
+        close_store(move store)
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("v3 store crud failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "v3 migration upgrades legacy db without v3 tables or card columns idempotently" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v3-mig-")?
+        let db_path = std.path.join(dir.path(), "legacy_v2.db")
+
+        let raw_db = match (try bsqlite.Database.open_rw(db_path)) {
+            .Ok(d) => d
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let setup_res = try {
+            let _ = raw_db.exec("CREATE TABLE repos (id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL, default_branch TEXT NOT NULL, repo_kind TEXT NOT NULL, dev_command TEXT, dev_url TEXT, test_command TEXT, lint_command TEXT, target_branch TEXT NOT NULL, auto_commit INTEGER NOT NULL, auto_push INTEGER NOT NULL, open_pr INTEGER NOT NULL, created_at INTEGER NOT NULL)")?
+            let _ = raw_db.exec("CREATE TABLE cards (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, repo_id TEXT NOT NULL, seq_number INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, column_state TEXT NOT NULL, assigned_role TEXT, worktree_path TEXT, branch_name TEXT, risk_level TEXT NOT NULL, risk_reasons TEXT NOT NULL, retry_count INTEGER NOT NULL, base_sha TEXT, merge_sha TEXT, pr_url TEXT, gatekeeper_status TEXT, gatekeeper_notes TEXT, explicit_human_approved INTEGER NOT NULL, reverted INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")?
+            let _ = raw_db.exec("INSERT INTO cards VALUES ('legacy_c1', 'fac_old', 'repo_old', 1, 'Legacy card', 'old desc', 'needs_you', NULL, NULL, NULL, 'low', '', 0, NULL, NULL, NULL, NULL, NULL, 0, 0, 10, 20)")?
+            true
+        }
+        bsqlite.Database.close(move raw_db)
+        if setup_res is .Err(_) {
+            let _ = try dir.close()
+            assert false
+            return
+        }
+
+        let s1 = match (try open_file(db_path)) {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_file 1 failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let check1 = try {
+            let .Some(m0) = get_card_human_meta(mut s1, "legacy_c1")? else {
+                fail DbError { message: "legacy card missing after v3 migration" }
+            }
+            assert m0.evidence_tier == .None
+            assert m0.rigor_tier == .Auto
+            assert m0.lead_restatement.is_none()
+
+            upsert_card_human_meta(
+                mut s1,
+                domain.CardHumanMeta {
+                    card_id: "legacy_c1",
+                    lead_restatement: .Some("Migrated restatement"),
+                    acceptance_criteria: ["Check 1"],
+                    protected_boundaries: [],
+                    human_change: .None,
+                    human_safety: .None,
+                    evidence_tier: .DiffOnly,
+                    rigor_tier: .Light,
+                    blocked_by_card_ids: [],
+                },
+            )?
+            insert_card_message(
+                mut s1,
+                domain.CardMessage {
+                    id: "mig_msg_1",
+                    card_id: "legacy_c1",
+                    role: "user",
+                    kind: .Steer,
+                    text: "Keep old behavior intact",
+                    explain: .None,
+                    ts: 50,
+                },
+            )?
+            insert_lead_chat_turn(
+                mut s1,
+                domain.LeadChatTurn {
+                    id: "mig_turn_1",
+                    factory_id: "fac_old",
+                    role: "user",
+                    text: "Hi Lead",
+                    lead_restatement: .None,
+                    questions: [],
+                    sharpen_result: .None,
+                    suggested_cards: [],
+                    touched_boundaries: [],
+                    ready_to_queue: false,
+                    queued_card_ids: [],
+                    rigor_tier: .Auto,
+                    ts: 60,
+                },
+            )?
+            true
+        }
+        close_store(move s1)
+        if check1 is .Err(e) {
+            let _ = try dir.close()
+            dbg("check1 failed: ${e.message}")
+            assert false
+            return
+        }
+
+        let s2 = match (try open_file(db_path)) {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_file 2 failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let check2 = try {
+            let .Some(m1) = get_card_human_meta(mut s2, "legacy_c1")? else {
+                fail DbError { message: "legacy card meta missing on reopen" }
+            }
+            assert m1.lead_restatement == .Some("Migrated restatement")
+            assert m1.evidence_tier == .DiffOnly
+            assert m1.rigor_tier == .Light
+            assert list_card_messages(mut s2, "legacy_c1")?.len() == 1
+            assert list_lead_chat_turns(mut s2, "fac_old")?.len() == 1
+            true
+        }
+        close_store(move s2)
+        let _ = try dir.close()
+        match check2 {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("check2 failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}

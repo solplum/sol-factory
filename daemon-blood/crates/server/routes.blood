@@ -609,40 +609,7 @@ fn evaluate_and_persist_rule(
     rule
 }
 
-fn encode_card_detail(mut st: DaemonState, card: domain.Card) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let arts = db.list_artifacts_for_card(mut st.store, card.id) ?? []
-    let arts_json = "["
-    let first = true
-    for a in arts {
-        if !first { arts_json.push(",") }
-        arts_json.push(encode_artifact(a))
-        first = false
-    }
-    arts_json.push("]")
-    let breaker_json = load_breaker_json_for_card(mut st, card.id)
-    let diff_patch = load_diff_patch_for_card(mut st, card)
-    let runs = db.list_runs_for_card(mut st.store, card.id) ?? []
-    let runs_json = "["
-    let rf = true
-    for r in runs {
-        if !rf { runs_json.push(",") }
-        runs_json.push(encode_run(r))
-        rf = false
-    }
-    runs_json.push("]")
-    let audits = db.list_audit_events_for_entity(mut st.store, "card", card.id) ?? []
-    let aud_json = "["
-    let af = true
-    for e in audits {
-        if !af { aud_json.push(",") }
-        aud_json.push(encode_audit_event(e))
-        af = false
-    }
-    aud_json.push("]")
-    "{\"card\":${encode_card_v2(mut st, card)},\"artifacts\":$arts_json,\"breakerReport\":$breaker_json,\"diffPatch\":${j_str(diff_patch)},\"runs\":$runs_json,\"auditEvents\":$aud_json}"
-}
-
-fn encode_factory_detail(mut st: DaemonState, f: domain.Factory) -> str needs { std.sys.Fs } {
+fn encode_factory_detail(mut st: DaemonState, f: domain.Factory, locale: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let repo_json = if (db.get_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo) {
         encode_repo_v2(mut st, repo)
     } else {
@@ -653,7 +620,7 @@ fn encode_factory_detail(mut st: DaemonState, f: domain.Factory) -> str needs { 
     let cf = true
     for c in cards {
         if !cf { cj.push(",") }
-        cj.push(encode_card_v2(mut st, c))
+        cj.push(encode_card_v3(mut st, c, locale))
         cf = false
     }
     cj.push("]")
@@ -733,6 +700,9 @@ pub fn dispatch_http(
     // All routes start with "v1"
     if segs.len() < 2 {
         return json_err(404, "not_found", "Unknown route: $path")
+    }
+    if try_dispatch_v3(mut st, method, segs.view_of(), query, body) is .Some(v3_resp) {
+        return v3_resp
     }
     let s1 = segs[1]
 
@@ -1103,7 +1073,7 @@ pub fn dispatch_http(
             let fid = segs[2]
             if method == "GET" {
                 if (db.get_factory(mut st.store, fid) ?? .None) is .Some(f) {
-                    return json_ok(encode_factory_detail(mut st, f))
+                    return json_ok(encode_factory_detail(mut st, f, resolve_locale(query, [])))
                 }
                 return json_err(404, "not_found", "Factory not found: $fid")
             }
@@ -1186,12 +1156,13 @@ pub fn dispatch_http(
             }
             if sub == "cards" {
                 if method == "GET" {
+                    let locale = resolve_locale(query, [])
                     let cards = db.list_cards_for_factory(mut st.store, fid) ?? []
                     let out = "["
                     let first = true
                     for c in cards {
                         if !first { out.push(",") }
-                        out.push(encode_card_v2(mut st, c))
+                        out.push(encode_card_v3(mut st, c, locale))
                         first = false
                     }
                     out.push("]")
@@ -1207,6 +1178,7 @@ pub fn dispatch_http(
                         if check_card_create_v2_guards(mut st, fid, card_id, title, desc, body) is .Some(err_resp) {
                             return err_resp
                         }
+                        let locale = resolve_locale(query, body)
                         let seq = db.next_card_seq(mut st.store, fid) ?? 1
                         let now = now_ms()
                         let card = domain.Card {
@@ -1239,8 +1211,11 @@ pub fn dispatch_http(
                         }
                         let _ = try db.upsert_card(mut st.store, card)
                         persist_new_card_v2_meta(mut st, fid, card, body)
+                        persist_card_v3_from_create_body(mut st, f, card.id, body, locale) catch {
+                            e => return json_err(500, "db_error", e.message)
+                        }
                         record_audit(mut st, "card", card.id, "created", "human", title)
-                        let card_json = encode_card_v2(mut st, card)
+                        let card_json = encode_card_v3(mut st, card, locale)
                         emit_ws(mut st, "card.created", card_json)
                         return json_ok(card_json)
                     }
@@ -1260,7 +1235,7 @@ pub fn dispatch_http(
         let cid = segs[2]
         if method == "GET" && segs.len() == 3 {
             if (db.get_card(mut st.store, cid) ?? .None) is .Some(c) {
-                return json_ok(encode_card_detail(mut st, c))
+                return json_ok(encode_card_detail_v3(mut st, c, resolve_locale(query, [])))
             }
             return json_err(404, "not_found", "Card not found: $cid")
         }
@@ -1335,15 +1310,16 @@ pub fn dispatch_http(
                 if update_card_v2_from_body(mut st, updated, body) is .Some(v2_err) {
                     return v2_err
                 }
+                let updated_json = encode_card_v3(mut st, updated, resolve_locale(query, body))
                 if new_col != c.column_state {
                     emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(domain.column_state_to_wire(c.column_state))},\"to\":${j_str(domain.column_state_to_wire(new_col))}}")
                     if new_col == .NeedsYou {
                         emit_ws(mut st, "approval.requested", "{\"cardId\":${j_str(cid)},\"factoryId\":${j_str(updated.factory_id)},\"title\":${j_str(updated.title)},\"riskLevel\":${j_str(domain.risk_level_to_wire(updated.risk_level))},\"riskReasons\":${j_str_array(updated.risk_reasons.view_of())}}")
                     }
                 } else {
-                    emit_ws(mut st, "card.updated", encode_card_v2(mut st, updated))
+                    emit_ws(mut st, "card.updated", updated_json)
                 }
-                return json_ok(encode_card_v2(mut st, updated))
+                return json_ok(updated_json)
             }
             return json_err(404, "not_found", "Card not found: $cid")
         }
@@ -1355,7 +1331,7 @@ pub fn dispatch_http(
                     let explicit = json_bool_or(body, "explicitRedlineConfirm", false)
                     let (merged_opt, err_opt) = merge_single_card(mut st, card, "human", explicit, false)
                     if merged_opt is .Some(updated) {
-                        return json_ok(encode_card_v2(mut st, updated))
+                        return json_ok(encode_card_v3(mut st, updated, resolve_locale(query, body)))
                     }
                     if err_opt is .Some((status, code, msg)) {
                         return json_err(status, code, msg)
@@ -1408,7 +1384,7 @@ pub fn dispatch_http(
                             sk,
                         )
                     }
-                    return json_ok(encode_card_v2(mut st, updated))
+                    return json_ok(encode_card_v3(mut st, updated, resolve_locale(query, body)))
                 }
                 if action == "rollback" {
                     if card.reverted {
@@ -1455,7 +1431,7 @@ pub fn dispatch_http(
                     if !rb_reason.is_empty() {
                         let _ = evaluate_rule_v2(mut st, .Some(card.repo_id.clone()), .Some(card.factory_id.clone()), .Some(card.id.clone()), rb_reason, .Some("AGENTS.md"), "post_merge_rollback", .PostMergeRollback)
                     }
-                    let card_json = encode_card_v2(mut st, card)
+                    let card_json = encode_card_v3(mut st, card, resolve_locale(query, body))
                     emit_ws(mut st, "card.updated", card_json)
                     return json_ok(card_json)
                 }
@@ -1481,7 +1457,7 @@ pub fn dispatch_http(
                             let _ = try db.upsert_card(mut st.store, card)
                             record_audit(mut st, "card", cid, "worktree_created", "daemon", "Created git worktree at ${card.worktree_path ?? ""}")
                             emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":\"planned\",\"to\":\"building\"}")
-                            return json_ok(encode_card_v2(mut st, card))
+                            return json_ok(encode_card_v3(mut st, card, resolve_locale(query, body)))
                         } else {
                             let sb_path = std.path.join(st.data_dir, "sandboxes/${card.id}")
                             let sb_res = try git_ops.create_apfs_sandbox(repo.root_path, sb_path)
@@ -1497,7 +1473,7 @@ pub fn dispatch_http(
                             let _ = try db.upsert_card(mut st.store, card)
                             record_audit(mut st, "card", cid, "sandbox_created", "daemon", "Created APFS CoW sandbox at ${card.worktree_path ?? ""}")
                             emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":\"planned\",\"to\":\"building\"}")
-                            return json_ok(encode_card_v2(mut st, card))
+                            return json_ok(encode_card_v3(mut st, card, resolve_locale(query, body)))
                         }
                     }
                     return json_err(404, "not_found", "Repo not found")
@@ -1544,7 +1520,7 @@ pub fn dispatch_http(
                     card.updated_at = now_ms()
                     let _ = try db.upsert_card(mut st.store, card)
                     record_audit(mut st, "card", cid, "external_staged", "daemon", "Staged external $op for ${staged.target_path}")
-                    let card_json = encode_card_v2(mut st, card)
+                    let card_json = encode_card_v3(mut st, card, resolve_locale(query, body))
                     emit_ws(mut st, "card.updated", card_json)
                     return json_ok(card_json)
                 }
@@ -1608,7 +1584,7 @@ pub fn dispatch_http(
                     let _ = try db.upsert_card(mut st.store, card)
                     emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"to\":\"needs_you\"}")
                     emit_ws(mut st, "approval.requested", "{\"cardId\":${j_str(cid)},\"factoryId\":${j_str(card.factory_id)},\"title\":${j_str(card.title)},\"riskLevel\":${j_str(domain.risk_level_to_wire(card.risk_level))},\"riskReasons\":${j_str_array(card.risk_reasons.view_of())}}")
-                    return json_ok(encode_card_v2(mut st, card))
+                    return json_ok(encode_card_v3(mut st, card, resolve_locale(query, body)))
                 }
                 if action == "artifacts" {
                     let file_path = json_str_or(body, "filePath", "")
@@ -1788,6 +1764,7 @@ pub fn dispatch_http(
 
     // --- Morning Briefing ---
     if s1 == "morning-briefing" && segs.len() == 2 && method == "GET" {
+        let locale = resolve_locale(query, [])
         let all_cards = db.list_all_cards(mut st.store) ?? []
         let all_rules = db.list_rules(mut st.store, .None, .None) ?? []
         let auto_merged = "["
@@ -1806,12 +1783,13 @@ pub fn dispatch_http(
                         break
                     }
                 }
+                let hs = compute_card_human_summary_v3(mut st, c, locale)
                 if !af { auto_merged.push(",") }
-                auto_merged.push("{\"card\":${encode_card_v2(mut st, c)},\"proofArtifactId\":${j_opt_str(pid_opt)},\"proofStreamUrl\":${j_opt_str(purl_opt)}}")
+                auto_merged.push("{\"card\":${encode_card_v3(mut st, c, locale)},\"proofArtifactId\":${j_opt_str(pid_opt)},\"proofStreamUrl\":${j_opt_str(purl_opt)},\"humanSummary\":${encode_human_summary(hs)}}")
                 af = false
             } else if c.column_state == .NeedsYou && c.risk_level == .HighRedline {
                 if !pf { pending_redlines.push(",") }
-                pending_redlines.push(encode_card_v2(mut st, c))
+                pending_redlines.push(encode_card_v3(mut st, c, locale))
                 pf = false
             }
         }

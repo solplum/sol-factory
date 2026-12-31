@@ -14,6 +14,11 @@ export type RuleStatus = 'pending' | 'active' | 'reverted' | 'rejected';
 export type RunStatus = 'starting' | 'running' | 'waiting_human' | 'done' | 'failed' | 'killed';
 export type PaneKind = 'browser' | 'terminal' | 'recorder' | 'lead';
 export type ArtifactKind = 'video_mp4' | 'before_mp4' | 'after_mp4' | 'screenshot_before' | 'screenshot_after' | 'breaker_json' | 'terminal_log' | 'diff_patch';
+export type ChatRigorTier = 'auto' | 'light' | 'standard' | 'strict';
+export type EvidenceTier = 'none' | 'diff_only' | 'tests_passed' | 'breaker_verified' | 'visual_proof';
+export type CardMessageKind = 'chat' | 'steer' | 'rework_request' | 'explain' | 'restatement' | 'system';
+export type CardStageStep = 'reproduce' | 'code' | 'clean' | 'verify';
+export type SupportedLocale = 'zh-CN' | 'en-US';
 
 export interface EngineStatus {
   id: EngineId;
@@ -412,6 +417,13 @@ export interface Card {
   stagingMode?: StagingMode;
   stagingEvidence?: StagingEvidence | null;
   evidenceReport?: GatekeeperEvidenceReport | null;
+  leadRestatement?: string | null;
+  acceptanceCriteria?: string[];
+  protectedBoundaries?: string[];
+  humanSummary?: HumanSummary | null;
+  chatRigorTier?: ChatRigorTier;
+  blockedBy?: DependencyLockInfo[];
+  currentStage?: CardStageStep | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -428,6 +440,10 @@ export interface CreateCardRequest {
   requiresUserLock?: boolean;
   stagingMode?: StagingMode;
   stagingEvidence?: StagingEvidence | null;
+  leadRestatement?: string;
+  acceptanceCriteria?: string[];
+  chatRigorTier?: ChatRigorTier;
+  blockedByCardIds?: string[];
 }
 
 export interface AgentRun {
@@ -525,6 +541,10 @@ export interface CardDetailResponse {
   diffPatch: string;
   runs: AgentRun[];
   auditEvents: AuditEvent[];
+  cardMessages?: CardMessage[];
+  taskContract?: TaskContract | null;
+  humanSummary?: HumanSummary | null;
+  blockedBy?: DependencyLockInfo[];
 }
 
 export interface FactoryDetailResponse {
@@ -590,6 +610,7 @@ export interface MorningBriefingResponse {
     card: Card;
     proofArtifactId: string | null;
     proofStreamUrl: string | null;
+    humanSummary?: HumanSummary | null;
   }>;
   pendingRedlines: Card[];
   pendingRules: MemoryRule[];
@@ -626,6 +647,8 @@ export interface WsEnvelope<T = unknown> {
     | 'card.created'
     | 'card.moved'
     | 'card.updated'
+    | 'card.message_created'
+    | 'lead.chat_turn'
     | 'computer.terminal_chunk'
     | 'computer.browser_frame'
     | 'computer.proof_ready'
@@ -711,4 +734,207 @@ export interface DaemonConnection {
   token: string;
   port: number;
   pid: number;
+}
+
+// --- v3 Human Clarity & Card Workspace ---
+
+export interface HumanSummary {
+  whatChanged: string;
+  whySafe: string;
+  evidenceTier: EvidenceTier;
+  plainRiskReasons: string[];
+  decisionForkQuestion?: string | null;
+}
+
+export interface TaskContract {
+  leadRestatement: string;
+  goal: string;
+  acceptanceCriteria: string[];
+  protectedBoundaries: string[];
+  touchedBoundaries: string[];
+  rigorTier: ChatRigorTier;
+}
+
+export interface DependencyLockInfo {
+  blockedByCardId: string;
+  blockedBySeq: number;
+  blockedByTitle: string;
+  blockedByState: ColumnState;
+}
+
+export interface ReframeTerm {
+  id: string;
+  term: string;
+  plainMeaning: string;
+  matchedPhrase: string;
+  addsValue: string;
+  selectedByDefault: boolean;
+}
+
+export interface SharpenRequest {
+  factoryId: string;
+  text: string;
+  rigorTier?: ChatRigorTier;
+  includeJargon?: boolean;
+  selectedTermIds?: string[];
+  locale?: SupportedLocale;
+}
+
+export interface SharpenResult {
+  originalText: string;
+  rewrittenPrompt: string;
+  leadRestatement: string;
+  blindSpots: string[];
+  rawSourceStart: string;
+  acceptanceCriteria: string[];
+  experimentVsTaste: string;
+  reframeTriggered: boolean;
+  reframeReason: string | null;
+  reframeTerms: ReframeTerm[];
+  touchedBoundaries: string[];
+  rigorTier: ChatRigorTier;
+}
+
+export interface ClarifyOption {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export interface ClarifyQuestion {
+  id: string;
+  prompt: string;
+  options: ClarifyOption[];
+}
+
+export interface SuggestedCardDraft {
+  id: string;
+  title: string;
+  description: string;
+  leadRestatement: string;
+  acceptanceCriteria: string[];
+  selected: boolean;
+}
+
+export interface LeadChatTurn {
+  id: string;
+  factoryId: string;
+  role: 'user' | 'lead' | 'system';
+  text: string;
+  leadRestatement?: string | null;
+  questions?: ClarifyQuestion[];
+  sharpenResult?: SharpenResult | null;
+  suggestedCards?: SuggestedCardDraft[];
+  touchedBoundaries?: string[];
+  readyToQueue: boolean;
+  queuedCardIds?: string[];
+  rigorTier?: ChatRigorTier;
+  ts: number;
+}
+
+export interface LeadChatHistoryResponse {
+  turns: LeadChatTurn[];
+  protectedBoundaries: string[];
+}
+
+export interface LeadChatSendRequest {
+  text: string;
+  rigorTier?: ChatRigorTier;
+  mode?: 'chat' | 'direct_queue';
+  selectedAnswers?: Array<{ questionId: string; value: string }>;
+  locale?: SupportedLocale;
+}
+
+export interface LeadChatSendResponse {
+  userTurn: LeadChatTurn;
+  leadTurn: LeadChatTurn;
+  createdCards: Card[];
+}
+
+export interface LeadChatQueueRequest {
+  turnId?: string;
+  title?: string;
+  prompt?: string;
+  leadRestatement?: string;
+  acceptanceCriteria?: string[];
+  rigorTier?: ChatRigorTier;
+  selectedDrafts?: Array<{
+    title: string;
+    description: string;
+    leadRestatement?: string;
+    acceptanceCriteria?: string[];
+  }>;
+  confirmBoundaries?: boolean;
+  locale?: SupportedLocale;
+}
+
+export interface LeadChatQueueResponse {
+  cards: Card[];
+  systemTurn: LeadChatTurn;
+}
+
+export interface FlowDiagramNode {
+  id: string;
+  label: string;
+  changed?: boolean;
+}
+
+export interface FlowDiagramEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface FlowDiagramSpec {
+  mermaid: string;
+  direction: 'LR' | 'TD';
+  nodes: FlowDiagramNode[];
+  edges: FlowDiagramEdge[];
+}
+
+export interface CardExplainResult {
+  cardId: string;
+  howItWorked: string;
+  whatChangedHere: string;
+  whyRestIsSafe: string;
+  diagram: FlowDiagramSpec | null;
+  generatedAt: number;
+}
+
+export interface CardMessage {
+  id: string;
+  cardId: string;
+  role: 'user' | 'lead' | 'system';
+  kind: CardMessageKind;
+  text: string;
+  explain?: CardExplainResult | null;
+  ts: number;
+}
+
+export interface CardMessageSendRequest {
+  text: string;
+  kind?: CardMessageKind;
+  locale?: SupportedLocale;
+}
+
+export interface CardMessageSendResponse {
+  userMessage: CardMessage;
+  replyMessage: CardMessage;
+  card: Card;
+}
+
+export interface CardReworkFromThreadRequest {
+  feedback?: string;
+  messageId?: string;
+  locale?: SupportedLocale;
+}
+
+export interface CardReworkFromThreadResponse {
+  card: Card;
+  message: CardMessage;
+}
+
+export interface CardExplainResponse {
+  explain: CardExplainResult;
+  message: CardMessage;
 }

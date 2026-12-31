@@ -12,9 +12,28 @@ import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
 import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
 import { DecisionForkCard } from '@/components/v2/DecisionForkCard';
 import { NightShiftTrailPanel } from '@/components/v2/NightShiftTrailPanel';
-import { localizeRiskReason, localizeRuleReason, localizeVerdict } from '@/i18n';
+import {
+  localizeEvidenceTier,
+  localizeRiskReason,
+  localizeRuleReason,
+  localizeVerdict,
+} from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
+import type { EvidenceTier } from '@/types';
+
+function briefingEvidenceBadgeClasses(tier: EvidenceTier): string {
+  if (tier === 'visual_proof' || tier === 'breaker_verified') {
+    return 'border-[var(--color-success)]/40 bg-[var(--color-success)]/12 text-[var(--color-success)]';
+  }
+  if (tier === 'tests_passed') {
+    return 'border-[var(--color-link)]/40 bg-[var(--color-link)]/12 text-[var(--color-link)]';
+  }
+  if (tier === 'diff_only') {
+    return 'border-[var(--color-warning)]/40 bg-[var(--color-warning)]/12 text-[var(--color-warning)]';
+  }
+  return 'border-[var(--border-card)] bg-[var(--bg-pill)] text-[var(--text-muted)]';
+}
 
 export function MorningBriefing() {
   const { locale, t } = useI18n();
@@ -122,33 +141,59 @@ export function MorningBriefing() {
               {t('briefing.pendingRedlinesHeading', { count: briefing.pendingRedlines.length })}
             </h2>
             <div className="space-y-2.5">
-              {briefing.pendingRedlines.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() => void openCard(card.id)}
-                  className="flex w-full items-center justify-between gap-4 rounded-2xl border border-[var(--color-redline)]/40 bg-[var(--color-redline)]/8 p-4 text-left transition-colors hover:border-[var(--color-redline)]"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[10px] text-[var(--color-redline)]">
-                        #{card.seqNumber}
-                      </span>
-                      <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                        {card.title}
-                      </span>
+              {briefing.pendingRedlines.map((card) => {
+                const summary = card.humanSummary ?? null;
+                const whatChanged =
+                  summary?.whatChanged?.trim() || card.leadRestatement?.trim() || card.title;
+                const reasons =
+                  summary && summary.plainRiskReasons.length > 0
+                    ? summary.plainRiskReasons
+                    : card.riskReasons.map((r) => localizeRiskReason(locale, r));
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => void openCard(card.id)}
+                    className="flex w-full items-start justify-between gap-4 rounded-2xl border border-[var(--color-redline)]/40 bg-[var(--color-redline)]/8 p-4 text-left transition-colors hover:border-[var(--color-redline)]"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[10px] text-[var(--color-redline)]">
+                          #{card.seqNumber}
+                        </span>
+                        <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                          {card.title}
+                        </span>
+                        {summary && (
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${briefingEvidenceBadgeClasses(summary.evidenceTier)}`}
+                          >
+                            {localizeEvidenceTier(locale, summary.evidenceTier)}
+                          </span>
+                        )}
+                      </div>
+                      {whatChanged !== card.title && (
+                        <p className="text-xs leading-relaxed text-[var(--text-primary)]">
+                          {whatChanged}
+                        </p>
+                      )}
+                      {summary?.whySafe && (
+                        <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
+                          {summary.whySafe}
+                        </p>
+                      )}
+                      <div className="text-[11px] text-[var(--color-redline)]">
+                        {reasons.length > 0
+                          ? reasons.join(' · ')
+                          : t('approval.redlineFallbackReason')}
+                      </div>
                     </div>
-                    <div className="mt-1 font-mono text-[11px] text-[var(--text-secondary)]">
-                      {card.riskReasons.length > 0
-                        ? card.riskReasons.map((r) => localizeRiskReason(locale, r)).join(' · ')
-                        : t('approval.redlineFallbackReason')}
-                    </div>
-                  </div>
-                  <span className="shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white">
-                    {t('briefing.reviewBtn')}
-                  </span>
-                </button>
-              ))}
+                    <span className="shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white">
+                      {t('briefing.reviewBtn')}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </section>
         )}
@@ -214,28 +259,55 @@ export function MorningBriefing() {
               {t('briefing.autoMergedHeading', { count: briefing.autoMerged.length })}
             </h2>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {briefing.autoMerged.map(({ card, proofArtifactId, proofStreamUrl }) => {
+              {briefing.autoMerged.map(({ card, proofArtifactId, proofStreamUrl, humanSummary }) => {
                 const videoSrc =
                   api && (proofStreamUrl || proofArtifactId)
                     ? api.artifactStreamUrl(proofStreamUrl || proofArtifactId!)
                     : null;
+                const summary = humanSummary ?? card.humanSummary ?? null;
+                const whatChanged =
+                  summary?.whatChanged?.trim() || card.leadRestatement?.trim() || card.title;
                 return (
                   <div
                     key={card.id}
                     className="forge-surface flex flex-col gap-3 rounded-2xl p-4"
                   >
+                    {videoSrc && (
+                      <div className="h-44">
+                        <SyncedVideoCompare
+                          proofUrl={videoSrc}
+                          compact
+                          label={t('video.recordedProofLabel')}
+                        />
+                      </div>
+                    )}
+
                     <div className="flex items-start justify-between gap-3">
                       <button
                         type="button"
                         onClick={() => void openCard(card.id)}
-                        className="text-left"
+                        className="min-w-0 flex-1 text-left"
                       >
-                        <div className="font-mono text-[10px] text-[var(--color-success)]">
-                          #{card.seqNumber} · {card.mergeSha?.slice(0, 7) ?? t('enum.column.merged')}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[10px] text-[var(--color-success)]">
+                            #{card.seqNumber} · {card.mergeSha?.slice(0, 7) ?? t('enum.column.merged')}
+                          </span>
+                          {summary && (
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${briefingEvidenceBadgeClasses(summary.evidenceTier)}`}
+                            >
+                              {localizeEvidenceTier(locale, summary.evidenceTier)}
+                            </span>
+                          )}
                         </div>
-                        <div className="mt-0.5 text-sm font-semibold text-[var(--text-primary)] hover:underline">
-                          {card.title}
+                        <div className="mt-1 text-sm font-semibold text-[var(--text-primary)] hover:underline">
+                          {whatChanged}
                         </div>
+                        {summary?.whySafe && (
+                          <div className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
+                            {summary.whySafe}
+                          </div>
+                        )}
                       </button>
                       {!card.reverted ? (
                         <button
@@ -252,16 +324,6 @@ export function MorningBriefing() {
                         </span>
                       )}
                     </div>
-
-                    {videoSrc && (
-                      <div className="h-44">
-                        <SyncedVideoCompare
-                          proofUrl={videoSrc}
-                          compact
-                          label={t('video.recordedProofLabel')}
-                        />
-                      </div>
-                    )}
                   </div>
                 );
               })}

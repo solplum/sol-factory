@@ -1,0 +1,1013 @@
+namespace server
+
+pub fn resolve_locale(query: str, body: [u8]) -> str {
+    if !body.is_empty() {
+        if json_opt_str(body, "locale") is .Some(bl) {
+            if !bl.trim().is_empty() {
+                return domain.normalize_locale(bl)
+            }
+        }
+    }
+    if parse_query_param(query, "locale") is .Some(ql) {
+        if !ql.trim().is_empty() {
+            return domain.normalize_locale(ql)
+        }
+    }
+    "en-US"
+}
+
+priv fn raw_boundaries_for_factory(mut st: DaemonState, f: domain.Factory) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for p in st.redline_config.path_patterns {
+        out.push(p.clone())
+    }
+    for cp in st.redline_config.content_patterns {
+        out.push(cp.clone())
+    }
+    for lim in f.spec.limits {
+        out.push(lim.clone())
+    }
+    let pb = db.load_repo_protected_boundary(mut st.store, f.repo_id) ?? domain.default_protected_boundary()
+    for pp in pb.protected_paths {
+        if !pp.trim().is_empty() {
+            out.push(pp.clone())
+        }
+    }
+    out
+}
+
+pub fn display_boundaries_for_factory(st: DaemonState, f: domain.Factory, locale: str) -> Vec<str> {
+    let zh = domain.normalize_locale(locale) == "zh-CN"
+    let max_f = st.redline_config.max_files
+    let max_l = st.redline_config.max_changed_lines
+    let _ = f
+    if zh {
+        [
+            "登录认证、权限与密钥文件变更需人工确认",
+            "支付计费与数据库结构迁移需人工确认",
+            "部署与发布流水线配置变更需人工确认",
+            "单次改动上限：$max_f 个文件 / $max_l 行代码",
+            "严禁强制推送代码历史与未经确认的敏感目录写入",
+        ]
+    } else {
+        [
+            "Authentication, permissions, and secret files require human approval",
+            "Billing, payments, and database schema migrations require human approval",
+            "Deployment and release pipeline changes require human approval",
+            "Change size ceiling: $max_f files / $max_l changed lines",
+            "Force-pushing Git history and unapproved sensitive path writes are blocked",
+        ]
+    }
+}
+
+priv fn is_repo_inspect_ignored(name: str) -> bool {
+    match name {
+        ".git"
+        | "node_modules"
+        | "target"
+        | "dist"
+        | "build"
+        | ".next"
+        | ".venv"
+        | "__pycache__"
+        | ".cache"
+        | ".DS_Store" => true
+        _ => false
+    }
+}
+
+pub fn inspect_real_repo_files(root_path: str) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    if root_path.trim().is_empty() {
+        return files
+    }
+
+    let key_files: [str; 9] = [
+        "AGENTS.md",
+        "package.json",
+        "Cargo.toml",
+        "workspace.blood",
+        "README.md",
+        "tsconfig.json",
+        "pyproject.toml",
+        "go.mod",
+        "Makefile",
+    ]
+    for kf in key_files {
+        let full = std.path.join(root_path, kf)
+        if std.sys.Fs.exists(full) ?? false {
+            seen.insert(kf.clone())
+            files.push(kf.clone())
+        }
+    }
+
+    let top_entries = std.sys.Fs.list(root_path) catch { std.sys.IoError { .. } => [] }
+    let sub_dirs_to_scan: Vec<str> = []
+    for entry in top_entries {
+        if is_repo_inspect_ignored(entry.name) || entry.name.starts_with(".") {
+            continue
+        }
+        if entry.kind == .Dir {
+            if entry.name == "src" || entry.name == "crates" || entry.name == "apps" || entry.name == "lib" || entry.name == "packages" {
+                sub_dirs_to_scan.push(entry.name.clone())
+            } else if files.len() < 20 && !seen.contains(entry.name) {
+                seen.insert(entry.name.clone())
+                files.push(entry.name.clone())
+            }
+        } else if files.len() < 20 && !seen.contains(entry.name) {
+            seen.insert(entry.name.clone())
+            files.push(entry.name.clone())
+        }
+    }
+
+    for sd in sub_dirs_to_scan {
+        let sub_path = std.path.join(root_path, sd)
+        let sub_entries = std.sys.Fs.list(sub_path) catch { std.sys.IoError { .. } => [] }
+        for se in sub_entries {
+            if files.len() >= 24 {
+                break
+            }
+            if is_repo_inspect_ignored(se.name) || se.name.starts_with(".") {
+                continue
+            }
+            let rel = "$sd/${se.name}"
+            if !seen.contains(rel) {
+                seen.insert(rel.clone())
+                files.push(rel)
+            }
+        }
+    }
+
+    files
+}
+
+priv fn load_breaker_pair(mut st: DaemonState, card_id: str) -> (str, Option<domain.BreakerReport>) needs { std.sys.Fs } {
+    let raw = load_breaker_json_for_card(mut st, card_id)
+    if raw == "null" || raw.trim().is_empty() {
+        return ("null", .None)
+    }
+    let parsed: Option<domain.BreakerReport> = match (try prover.parse_breaker_report(raw)) {
+        .Ok(br) => .Some(br)
+        .Err(_) => .None
+    }
+    (raw, parsed)
+}
+
+priv fn resolve_blocked_by(
+    mut st: DaemonState,
+    meta_opt: Option<domain.CardHumanMeta>,
+) -> Vec<domain.DependencyLockInfo> needs { std.sys.Fs } {
+    let out: Vec<domain.DependencyLockInfo> = []
+    let .Some(meta) = meta_opt else { return out }
+    for bid in meta.blocked_by_card_ids {
+        if (db.get_card(mut st.store, bid) ?? .None) is .Some(blocker) {
+            out.push(domain.DependencyLockInfo {
+                blocked_by_card_id: blocker.id.clone(),
+                blocked_by_seq: blocker.seq_number,
+                blocked_by_title: blocker.title.clone(),
+                blocked_by_state: blocker.column_state,
+            })
+        }
+    }
+    out
+}
+
+priv fn encode_card_with_v3_context(
+    mut st: DaemonState,
+    c: domain.Card,
+    meta_opt: Option<domain.CardHumanMeta>,
+    summary: domain.HumanSummary,
+    blocked_by: [domain.DependencyLockInfo],
+    stage_opt: Option<domain.CardStageStep>,
+) -> str needs { std.sys.Fs } {
+    let base = encode_card_v2(mut st, c)
+    let restatement: Option<str> = match meta_opt {
+        .Some(m) => m.lead_restatement.clone()
+        .None => .None
+    }
+    let criteria: Vec<str> = match meta_opt {
+        .Some(m) => m.acceptance_criteria.clone()
+        .None => []
+    }
+    let bounds: Vec<str> = match meta_opt {
+        .Some(m) => m.protected_boundaries.clone()
+        .None => []
+    }
+    let rigor = match meta_opt {
+        .Some(m) => m.rigor_tier
+        .None => domain.ChatRigorTier.Auto
+    }
+    let stage_json = match stage_opt {
+        .Some(st_step) => j_str(domain.card_stage_step_to_wire(st_step))
+        .None => "null"
+    }
+
+    let extra = ""
+    extra.push("\"leadRestatement\":${j_opt_str(restatement)}")
+    extra.push(",\"acceptanceCriteria\":${j_str_array(criteria.view_of())}")
+    extra.push(",\"protectedBoundaries\":${j_str_array(bounds.view_of())}")
+    extra.push(",\"humanSummary\":${encode_human_summary(summary)}")
+    extra.push(",\"chatRigorTier\":${j_str(domain.chat_rigor_tier_to_wire(rigor))}")
+    extra.push(",\"blockedBy\":${encode_dependency_locks(blocked_by)}")
+    extra.push(",\"currentStage\":$stage_json")
+    splice_json_fields(base, extra)
+}
+
+pub fn compute_card_human_summary_v3(
+    mut st: DaemonState,
+    c: domain.Card,
+    locale: str,
+) -> domain.HumanSummary needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let meta_opt = db.get_card_human_meta(mut st.store, c.id) ?? .None
+    let arts = db.list_artifacts_for_card(mut st.store, c.id) ?? []
+    let (_br_json, br_opt) = load_breaker_pair(mut st, c.id)
+    let diff_patch = load_diff_patch_for_card(mut st, c)
+    let runs = db.list_runs_for_card(mut st.store, c.id) ?? []
+    domain.build_human_summary(c, meta_opt, arts.view_of(), br_opt, diff_patch, runs.view_of(), locale)
+}
+
+pub fn encode_card_v3(
+    mut st: DaemonState,
+    c: domain.Card,
+    locale: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let meta_opt = db.get_card_human_meta(mut st.store, c.id) ?? .None
+    let arts = db.list_artifacts_for_card(mut st.store, c.id) ?? []
+    let (_br_json, br_opt) = load_breaker_pair(mut st, c.id)
+    let diff_patch = load_diff_patch_for_card(mut st, c)
+    let runs = db.list_runs_for_card(mut st.store, c.id) ?? []
+    let summary = domain.build_human_summary(c, meta_opt, arts.view_of(), br_opt, diff_patch, runs.view_of(), locale)
+    let blocked_by = resolve_blocked_by(mut st, meta_opt)
+    let stage = domain.derive_card_stage(c, runs.view_of(), arts.view_of(), diff_patch)
+    encode_card_with_v3_context(mut st, c, meta_opt, summary, blocked_by.view_of(), stage)
+}
+
+pub fn encode_card_detail_v3(
+    mut st: DaemonState,
+    card: domain.Card,
+    locale: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let arts = db.list_artifacts_for_card(mut st.store, card.id) ?? []
+    let arts_json = "["
+    let first = true
+    for a in arts {
+        if !first { arts_json.push(",") }
+        arts_json.push(encode_artifact(a))
+        first = false
+    }
+    arts_json.push("]")
+    let (breaker_json, br_opt) = load_breaker_pair(mut st, card.id)
+    let diff_patch = load_diff_patch_for_card(mut st, card)
+    let runs = db.list_runs_for_card(mut st.store, card.id) ?? []
+    let runs_json = "["
+    let rf = true
+    for r in runs {
+        if !rf { runs_json.push(",") }
+        runs_json.push(encode_run(r))
+        rf = false
+    }
+    runs_json.push("]")
+    let audits = db.list_audit_events_for_entity(mut st.store, "card", card.id) ?? []
+    let aud_json = "["
+    let af = true
+    for e in audits {
+        if !af { aud_json.push(",") }
+        aud_json.push(encode_audit_event(e))
+        af = false
+    }
+    aud_json.push("]")
+
+    let meta_opt = db.get_card_human_meta(mut st.store, card.id) ?? .None
+    let summary = domain.build_human_summary(card, meta_opt, arts.view_of(), br_opt, diff_patch, runs.view_of(), locale)
+    let blocked_by = resolve_blocked_by(mut st, meta_opt)
+    let stage = domain.derive_card_stage(card, runs.view_of(), arts.view_of(), diff_patch)
+    let card_json = encode_card_with_v3_context(mut st, card, meta_opt, summary, blocked_by.view_of(), stage)
+    let messages = db.list_card_messages(mut st.store, card.id) ?? []
+
+    let contract_json = match meta_opt {
+        .Some(m) => {
+            let fac_bounds: Vec<str> = if (db.get_factory(mut st.store, card.factory_id) ?? .None) is .Some(fac) {
+                if !m.protected_boundaries.is_empty() {
+                    m.protected_boundaries.clone()
+                } else {
+                    display_boundaries_for_factory(st, fac, locale)
+                }
+            } else {
+                m.protected_boundaries.clone()
+            }
+            let raw_b: Vec<str> = if (db.get_factory(mut st.store, card.factory_id) ?? .None) is .Some(fac) {
+                raw_boundaries_for_factory(mut st, fac)
+            } else {
+                st.redline_config.path_patterns.clone()
+            }
+            let combined_text = "${card.title}\n${card.description}"
+            let touched = domain.detect_touched_boundaries(combined_text, raw_b.view_of(), locale)
+            let restate = match m.lead_restatement {
+                .Some(lr) => if lr.trim().is_empty() { summary.what_changed.clone() } else { lr.clone() }
+                .None => summary.what_changed.clone()
+            }
+            encode_task_contract(domain.TaskContract {
+                lead_restatement: restate,
+                goal: if card.description.trim().is_empty() { card.title.clone() } else { card.description.clone() },
+                acceptance_criteria: m.acceptance_criteria.clone(),
+                protected_boundaries: fac_bounds,
+                touched_boundaries: touched,
+                rigor_tier: m.rigor_tier,
+            })
+        }
+        .None => "null"
+    }
+
+    let out = "{"
+    out.push("\"card\":$card_json,")
+    out.push("\"artifacts\":$arts_json,")
+    out.push("\"breakerReport\":$breaker_json,")
+    out.push("\"diffPatch\":${j_str(diff_patch)},")
+    out.push("\"runs\":$runs_json,")
+    out.push("\"auditEvents\":$aud_json,")
+    out.push("\"cardMessages\":${encode_card_messages(messages.view_of())},")
+    out.push("\"taskContract\":$contract_json,")
+    out.push("\"humanSummary\":${encode_human_summary(summary)},")
+    out.push("\"blockedBy\":${encode_dependency_locks(blocked_by.view_of())}")
+    out.push("}")
+    out
+}
+
+pub fn persist_card_v3_from_create_body(
+    mut st: DaemonState,
+    factory: domain.Factory,
+    card_id: str,
+    body: [u8],
+    locale: str,
+) needs { std.sys.Fs } fails { db.DbError } {
+    let lead_restatement = json_opt_str(body, "leadRestatement")
+    let acceptance_criteria = json_str_vec(body, "acceptanceCriteria") ?? []
+    let raw_chat_rigor = json_str_or(body, "chatRigorTier", "auto")
+    let rigor_tier = domain.chat_rigor_tier_from_wire(raw_chat_rigor)
+    let blocked_by_ids = json_str_vec(body, "blockedByCardIds") ?? []
+    let has_any = lead_restatement.is_some() || !acceptance_criteria.is_empty() || rigor_tier != .Auto || !blocked_by_ids.is_empty()
+    if !has_any {
+        return
+    }
+    let meta = domain.CardHumanMeta {
+        card_id: card_id.clone(),
+        lead_restatement,
+        acceptance_criteria: acceptance_criteria.clone(),
+        protected_boundaries: display_boundaries_for_factory(st, factory, locale),
+        human_change: .None,
+        human_safety: .None,
+        evidence_tier: .None,
+        rigor_tier,
+        blocked_by_card_ids: blocked_by_ids,
+    }
+    db.upsert_card_human_meta(mut st.store, meta)?
+}
+
+priv fn create_v3_card_with_contract(
+    mut st: DaemonState,
+    factory: domain.Factory,
+    title: str,
+    description: str,
+    lead_restatement: str,
+    acceptance_criteria: Vec<str>,
+    rigor_tier: domain.ChatRigorTier,
+    locale: str,
+) -> domain.Card needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { db.DbError } {
+    let seq = db.next_card_seq(mut st.store, factory.id)?
+    let now = now_ms()
+    let card_id = next_id(mut st, "card")
+    let card = domain.Card {
+        id: card_id.clone(),
+        factory_id: factory.id.clone(),
+        repo_id: factory.repo_id.clone(),
+        seq_number: seq,
+        title: title.clone(),
+        description: description.clone(),
+        column_state: .Planned,
+        assigned_role: .Some("Builder"),
+        worktree_path: .None,
+        branch_name: .None,
+        sandbox_mode: .None,
+        snapshot_path: .None,
+        external_changes: [],
+        sub_repo_commits: [],
+        risk_level: .Low,
+        risk_reasons: [],
+        retry_count: 0,
+        base_sha: .None,
+        merge_sha: .None,
+        pr_url: .None,
+        gatekeeper_status: .None,
+        gatekeeper_notes: .None,
+        explicit_human_approved: false,
+        reverted: false,
+        created_at: now,
+        updated_at: now,
+    }
+    db.upsert_card(mut st.store, card)?
+    let clean_restate = domain.sanitize_bro_unslop(lead_restatement)
+    let meta = domain.CardHumanMeta {
+        card_id: card_id.clone(),
+        lead_restatement: if clean_restate.is_empty() { .None } else { .Some(clean_restate.clone()) },
+        acceptance_criteria: acceptance_criteria.clone(),
+        protected_boundaries: display_boundaries_for_factory(st, factory, locale),
+        human_change: .None,
+        human_safety: .None,
+        evidence_tier: .None,
+        rigor_tier,
+        blocked_by_card_ids: [],
+    }
+    db.upsert_card_human_meta(mut st.store, meta)?
+    let v2_meta = domain.default_card_v2_meta(card_id.clone())
+    v2_meta.rigor_tier = domain.chat_rigor_to_v2_rigor(rigor_tier)
+    v2_meta.effective_rigor_tier = domain.chat_rigor_to_v2_rigor(rigor_tier)
+    let _ = try db.save_card_v2_meta(mut st.store, v2_meta)
+
+    if !clean_restate.is_empty() {
+        let restate_msg = domain.CardMessage {
+            id: next_id(mut st, "cmsg"),
+            card_id: card_id.clone(),
+            role: "lead",
+            kind: .Restatement,
+            text: clean_restate,
+            explain: .None,
+            ts: now,
+        }
+        db.insert_card_message(mut st.store, restate_msg)?
+    }
+
+    record_audit(mut st, "card", card_id, "queued_from_chat", "human", title)
+    let card_json = encode_card_v3(mut st, card, locale)
+    emit_ws(mut st, "card.created", card_json)
+    card
+}
+
+priv fn default_acceptance_criteria(title: str, locale: str) -> Vec<str> {
+    let zh = domain.normalize_locale(locale) == "zh-CN"
+    if zh {
+        [
+            "完成「$title」的核心改动并可实际验证通过。",
+            "未触碰无关功能，现有测试保持通过。",
+        ]
+    } else {
+        [
+            "Deliver the core change for \"$title\" and verify it works end-to-end.",
+            "Keep unrelated flows intact with existing tests passing.",
+        ]
+    }
+}
+
+priv fn make_short_title(raw: str) -> str {
+    let clean = domain.sanitize_bro_unslop(raw)
+    if clean.is_empty() {
+        return ""
+    }
+    let first_line = clean.lines()[0].trim()
+    domain.truncate_utf8_word_safe(first_line, 72)
+}
+
+pub fn try_dispatch_v3(
+    mut st: DaemonState,
+    method: str,
+    segs: [str],
+    query: str,
+    body: [u8],
+) -> Option<http.Response> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if segs.len() < 4 {
+        return .None
+    }
+    let s1 = segs[1]
+
+    if s1 == "factories" {
+        let fid = segs[2]
+        let sub = segs[3]
+
+        if method == "GET" && segs.len() == 4 && sub == "chat" {
+            let .Some(fac) = (db.get_factory(mut st.store, fid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Factory not found: $fid"))
+            }
+            let locale = resolve_locale(query, [])
+            let turns = db.list_lead_chat_turns(mut st.store, fid) ?? []
+            let bounds = display_boundaries_for_factory(st, fac, locale)
+            return .Some(json_ok(encode_lead_chat_history_response(turns.view_of(), bounds.view_of())))
+        }
+
+        if method == "POST" && segs.len() == 4 && sub == "chat" {
+            let .Some(fac) = (db.get_factory(mut st.store, fid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Factory not found: $fid"))
+            }
+            let text = json_str_or(body, "text", "").trim().clone()
+            if text.is_empty() {
+                return .Some(json_err(400, "invalid_request", "text is required"))
+            }
+            let locale = resolve_locale(query, body)
+            let rigor = domain.chat_rigor_tier_from_wire(json_str_or(body, "rigorTier", "auto"))
+            let mode = json_str_or(body, "mode", "chat")
+            let answers = decode_clarify_answers(body)
+            let raw_bounds = raw_boundaries_for_factory(mut st, fac)
+            let analysis = domain.analyze_lead_chat_turn(text, rigor, answers.view_of(), raw_bounds.view_of(), locale)
+
+            let now_u = now_ms()
+            let user_turn = domain.LeadChatTurn {
+                id: next_id(mut st, "turn"),
+                factory_id: fid.clone(),
+                role: "user",
+                text: text.clone(),
+                lead_restatement: .None,
+                questions: [],
+                sharpen_result: .None,
+                suggested_cards: [],
+                touched_boundaries: [],
+                ready_to_queue: false,
+                queued_card_ids: [],
+                rigor_tier: rigor,
+                ts: now_u,
+            }
+            db.insert_lead_chat_turn(mut st.store, user_turn) catch {
+                e => return .Some(json_err(500, "db_error", e.message))
+            }
+            emit_ws(mut st, "lead.chat_turn", "{\"factoryId\":${j_str(fid)},\"turn\":${encode_lead_chat_turn(user_turn)}}")
+
+            let created_cards: Vec<domain.Card> = []
+            let queued_ids: Vec<str> = []
+            let lead_text = analysis.reply_text.clone()
+            let ready_flag = analysis.ready_to_queue
+
+            if mode == "direct_queue" {
+                let title = make_short_title(text)
+                let acs = default_acceptance_criteria(title, locale)
+                let c = create_v3_card_with_contract(
+                    mut st,
+                    fac,
+                    title,
+                    text,
+                    analysis.lead_restatement,
+                    acs,
+                    rigor,
+                    locale,
+                ) catch {
+                    e => return .Some(json_err(500, "db_error", e.message))
+                }
+                queued_ids.push(c.id.clone())
+                created_cards.push(c)
+                ready_flag = true
+                let zh = locale == "zh-CN"
+                lead_text = if zh {
+                    "已直接为你建卡入队：${analysis.lead_restatement}"
+                } else {
+                    "Queued directly for you: ${analysis.lead_restatement}"
+                }
+            }
+
+            let lead_turn = domain.LeadChatTurn {
+                id: next_id(mut st, "turn"),
+                factory_id: fid.clone(),
+                role: "lead",
+                text: lead_text,
+                lead_restatement: .Some(analysis.lead_restatement),
+                questions: analysis.questions,
+                sharpen_result: .None,
+                suggested_cards: analysis.suggested_cards,
+                touched_boundaries: analysis.touched_boundaries,
+                ready_to_queue: ready_flag,
+                queued_card_ids: queued_ids,
+                rigor_tier: rigor,
+                ts: now_ms(),
+            }
+            db.insert_lead_chat_turn(mut st.store, lead_turn) catch {
+                e => return .Some(json_err(500, "db_error", e.message))
+            }
+            emit_ws(mut st, "lead.chat_turn", "{\"factoryId\":${j_str(fid)},\"turn\":${encode_lead_chat_turn(lead_turn)}}")
+
+            let cj = "["
+            let cf = true
+            for cc in created_cards {
+                if !cf { cj.push(",") }
+                cj.push(encode_card_v3(mut st, cc, locale))
+                cf = false
+            }
+            cj.push("]")
+            return .Some(json_ok("{\"userTurn\":${encode_lead_chat_turn(user_turn)},\"leadTurn\":${encode_lead_chat_turn(lead_turn)},\"createdCards\":$cj}"))
+        }
+
+        if method == "POST" && segs.len() == 4 && sub == "sharpen" {
+            let .Some(fac) = (db.get_factory(mut st.store, fid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Factory not found: $fid"))
+            }
+            let text = json_str_or(body, "text", "").trim().clone()
+            if text.is_empty() {
+                return .Some(json_err(400, "invalid_request", "text is required"))
+            }
+            let locale = resolve_locale(query, body)
+            let rigor = domain.chat_rigor_tier_from_wire(json_str_or(body, "rigorTier", "auto"))
+            let include_jargon = json_bool_or(body, "includeJargon", false)
+            let selected_terms = json_str_vec(body, "selectedTermIds") ?? []
+            let repo_files: Vec<str> = if (db.get_repo(mut st.store, fac.repo_id) ?? .None) is .Some(repo) {
+                inspect_real_repo_files(repo.root_path)
+            } else {
+                []
+            }
+            let raw_bounds = raw_boundaries_for_factory(mut st, fac)
+            let res = domain.sharpen_and_reframe(
+                text,
+                rigor,
+                include_jargon,
+                selected_terms.view_of(),
+                repo_files.view_of(),
+                raw_bounds.view_of(),
+                locale,
+            )
+            return .Some(json_ok(encode_sharpen_result(res)))
+        }
+
+        if method == "POST" && segs.len() == 5 && sub == "chat" && segs[4] == "queue" {
+            let .Some(fac) = (db.get_factory(mut st.store, fid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Factory not found: $fid"))
+            }
+            let locale = resolve_locale(query, body)
+            let zh = locale == "zh-CN"
+            let rigor = domain.chat_rigor_tier_from_wire(json_str_or(body, "rigorTier", "auto"))
+            let turn_opt: Option<domain.LeadChatTurn> = match json_opt_str(body, "turnId") {
+                .Some(tid) => if tid.trim().is_empty() { .None } else { db.get_lead_chat_turn(mut st.store, tid) ?? .None }
+                .None => .None
+            }
+            let explicit_title = json_str_or(body, "title", "").trim().clone()
+            let explicit_prompt = json_str_or(body, "prompt", "").trim().clone()
+            let explicit_restate = json_str_or(body, "leadRestatement", "").trim().clone()
+            let explicit_acs = json_str_vec(body, "acceptanceCriteria") ?? []
+            let selected_drafts = decode_selected_drafts(body)
+
+            let drafts_to_queue: Vec<domain.SuggestedCardDraft> = []
+            if !selected_drafts.is_empty() {
+                drafts_to_queue = selected_drafts
+            } else if explicit_title.is_empty() && explicit_prompt.is_empty() {
+                if turn_opt is .Some(ref_turn) {
+                    if !ref_turn.suggested_cards.is_empty() {
+                        for d in ref_turn.suggested_cards {
+                            if d.selected {
+                                drafts_to_queue.push(d.clone())
+                            }
+                        }
+                    }
+                }
+            }
+
+            let created_cards: Vec<domain.Card> = []
+            let created_ids: Vec<str> = []
+
+            if !drafts_to_queue.is_empty() {
+                for d in drafts_to_queue {
+                    let restate = if !d.lead_restatement.is_empty() {
+                        d.lead_restatement.clone()
+                    } else if zh {
+                        "独立完成「${d.title}」，改完后附核验结果。"
+                    } else {
+                        "Deliver \"${d.title}\" as a focused, verifiable change."
+                    }
+                    let acs = if !d.acceptance_criteria.is_empty() {
+                        d.acceptance_criteria.clone()
+                    } else {
+                        default_acceptance_criteria(d.title, locale)
+                    }
+                    let c = create_v3_card_with_contract(
+                        mut st,
+                        fac,
+                        d.title,
+                        d.description,
+                        restate,
+                        acs,
+                        rigor,
+                        locale,
+                    ) catch {
+                        e => return .Some(json_err(500, "db_error", e.message))
+                    }
+                    created_ids.push(c.id.clone())
+                    created_cards.push(c)
+                }
+            } else {
+                let resolved_prompt = if !explicit_prompt.is_empty() {
+                    explicit_prompt.clone()
+                } else if turn_opt is .Some(ref_turn) {
+                    match ref_turn.sharpen_result {
+                        .Some(sr) => if !sr.rewritten_prompt.is_empty() { sr.rewritten_prompt.clone() } else { ref_turn.text.clone() }
+                        .None => {
+                            if ref_turn.role == "lead" {
+                                let all_turns = db.list_lead_chat_turns(mut st.store, fid) ?? []
+                                let prev_user = ""
+                                for tr in all_turns {
+                                    if tr.id == ref_turn.id {
+                                        break
+                                    }
+                                    if tr.role == "user" && !tr.text.trim().is_empty() {
+                                        prev_user = tr.text.trim().clone()
+                                    }
+                                }
+                                if !prev_user.is_empty() {
+                                    prev_user
+                                } else {
+                                    match ref_turn.lead_restatement {
+                                        .Some(lr) => if !lr.trim().is_empty() { lr.clone() } else { ref_turn.text.clone() }
+                                        .None => ref_turn.text.clone()
+                                    }
+                                }
+                            } else {
+                                ref_turn.text.clone()
+                            }
+                        }
+                    }
+                } else {
+                    explicit_title.clone()
+                }
+                let resolved_title = if !explicit_title.is_empty() {
+                    explicit_title.clone()
+                } else {
+                    make_short_title(resolved_prompt)
+                }
+                if resolved_title.is_empty() {
+                    return .Some(json_err(400, "invalid_request", "title, prompt, selectedDrafts, or a valid turnId is required"))
+                }
+                let resolved_restate = if !explicit_restate.is_empty() {
+                    explicit_restate.clone()
+                } else if turn_opt is .Some(ref_turn) {
+                    match ref_turn.lead_restatement {
+                        .Some(lr) => if !lr.is_empty() { lr.clone() } else { "" }
+                        .None => ""
+                    }
+                } else {
+                    ""
+                }
+                if resolved_restate.is_empty() {
+                    resolved_restate = if zh {
+                        "以最小范围完成「$resolved_title」，并附上可核对的验证结果。"
+                    } else {
+                        "Deliver \"$resolved_title\" as a focused change with clear verification."
+                    }
+                }
+                let resolved_acs = if !explicit_acs.is_empty() {
+                    explicit_acs
+                } else if turn_opt is .Some(ref_turn) {
+                    match ref_turn.sharpen_result {
+                        .Some(sr) => if !sr.acceptance_criteria.is_empty() { sr.acceptance_criteria.clone() } else { default_acceptance_criteria(resolved_title, locale) }
+                        .None => default_acceptance_criteria(resolved_title, locale)
+                    }
+                } else {
+                    default_acceptance_criteria(resolved_title, locale)
+                }
+                let c = create_v3_card_with_contract(
+                    mut st,
+                    fac,
+                    resolved_title,
+                    resolved_prompt,
+                    resolved_restate,
+                    resolved_acs,
+                    rigor,
+                    locale,
+                ) catch {
+                    e => return .Some(json_err(500, "db_error", e.message))
+                }
+                created_ids.push(c.id.clone())
+                created_cards.push(c)
+            }
+
+            let count = created_cards.len()
+            let sys_text = if zh {
+                "已将 $count 张任务卡加入待办队列。"
+            } else if count == 1 {
+                "Queued 1 task card in Planned."
+            } else {
+                "Queued $count task cards in Planned."
+            }
+            let sys_turn = domain.LeadChatTurn {
+                id: next_id(mut st, "turn"),
+                factory_id: fid.clone(),
+                role: "system",
+                text: sys_text,
+                lead_restatement: .None,
+                questions: [],
+                sharpen_result: .None,
+                suggested_cards: [],
+                touched_boundaries: [],
+                ready_to_queue: false,
+                queued_card_ids: created_ids,
+                rigor_tier: rigor,
+                ts: now_ms(),
+            }
+            db.insert_lead_chat_turn(mut st.store, sys_turn) catch {
+                e => return .Some(json_err(500, "db_error", e.message))
+            }
+            emit_ws(mut st, "lead.chat_turn", "{\"factoryId\":${j_str(fid)},\"turn\":${encode_lead_chat_turn(sys_turn)}}")
+
+            let cj = "["
+            let cf = true
+            for cc in created_cards {
+                if !cf { cj.push(",") }
+                cj.push(encode_card_v3(mut st, cc, locale))
+                cf = false
+            }
+            cj.push("]")
+            return .Some(json_ok("{\"cards\":$cj,\"systemTurn\":${encode_lead_chat_turn(sys_turn)}}"))
+        }
+    }
+
+    if s1 == "cards" {
+        let cid = segs[2]
+        let sub = segs[3]
+
+        if method == "GET" && segs.len() == 4 && sub == "messages" {
+            let .Some(_) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let msgs = db.list_card_messages(mut st.store, cid) ?? []
+            return .Some(json_ok(encode_card_messages(msgs.view_of())))
+        }
+
+        if method == "POST" && segs.len() == 4 && sub == "messages" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let text = json_str_or(body, "text", "").trim().clone()
+            if text.is_empty() {
+                return .Some(json_err(400, "invalid_request", "text is required"))
+            }
+            let kind = domain.card_message_kind_from_wire(json_str_or(body, "kind", "chat"))
+            let locale = resolve_locale(query, body)
+            let now_u = now_ms()
+            let user_msg = domain.CardMessage {
+                id: next_id(mut st, "cmsg"),
+                card_id: cid.clone(),
+                role: "user",
+                kind,
+                text: text.clone(),
+                explain: .None,
+                ts: now_u,
+            }
+            db.insert_card_message(mut st.store, user_msg) catch {
+                e => return .Some(json_err(500, "db_error", e.message))
+            }
+            emit_ws(mut st, "card.message_created", "{\"cardId\":${j_str(cid)},\"message\":${encode_card_message(user_msg)}}")
+
+            let meta_opt = db.get_card_human_meta(mut st.store, cid) ?? .None
+            let arts = db.list_artifacts_for_card(mut st.store, cid) ?? []
+            let (_br_json, br_opt) = load_breaker_pair(mut st, cid)
+            let diff_patch = load_diff_patch_for_card(mut st, card)
+            let runs = db.list_runs_for_card(mut st.store, cid) ?? []
+            let reply_text = domain.build_card_thread_reply(
+                card,
+                meta_opt,
+                text,
+                kind,
+                diff_patch,
+                arts.view_of(),
+                br_opt,
+                runs.view_of(),
+                locale,
+            )
+            let reply_msg = domain.CardMessage {
+                id: next_id(mut st, "cmsg"),
+                card_id: cid.clone(),
+                role: "lead",
+                kind: .Chat,
+                text: reply_text,
+                explain: .None,
+                ts: now_ms(),
+            }
+            db.insert_card_message(mut st.store, reply_msg) catch {
+                e => return .Some(json_err(500, "db_error", e.message))
+            }
+            emit_ws(mut st, "card.message_created", "{\"cardId\":${j_str(cid)},\"message\":${encode_card_message(reply_msg)}}")
+
+            let card_json = encode_card_v3(mut st, card, locale)
+            return .Some(json_ok("{\"userMessage\":${encode_card_message(user_msg)},\"replyMessage\":${encode_card_message(reply_msg)},\"card\":$card_json}"))
+        }
+
+        if method == "POST" && segs.len() == 5 && sub == "messages" && segs[4] == "to-rework" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let locale = resolve_locale(query, body)
+            let zh = locale == "zh-CN"
+            let feedback = json_str_or(body, "feedback", "").trim().clone()
+            if feedback.is_empty() {
+                if json_opt_str(body, "messageId") is .Some(mid) {
+                    if (db.get_card_message(mut st.store, mid) ?? .None) is .Some(m) {
+                        feedback = m.text.trim().clone()
+                    }
+                }
+            }
+            if feedback.is_empty() {
+                let existing_msgs = db.list_card_messages(mut st.store, cid) ?? []
+                let mi = existing_msgs.len()
+                while mi > 0 {
+                    mi -= 1
+                    if existing_msgs[mi].role == "user" && !existing_msgs[mi].text.trim().is_empty() {
+                        feedback = existing_msgs[mi].text.trim().clone()
+                        break
+                    }
+                }
+            }
+            if feedback.is_empty() {
+                return .Some(json_err(400, "invalid_request", "feedback or valid messageId is required"))
+            }
+
+            let from_wire = domain.column_state_to_wire(card.column_state)
+            let now = now_ms()
+            let gk_note = if zh {
+                "由讨论意见转为返工：$feedback"
+            } else {
+                "Rework requested from thread: $feedback"
+            }
+            let updated = domain.Card {
+                id: card.id.clone(),
+                factory_id: card.factory_id.clone(),
+                repo_id: card.repo_id.clone(),
+                seq_number: card.seq_number,
+                title: card.title.clone(),
+                description: card.description.clone(),
+                column_state: .Building,
+                assigned_role: card.assigned_role.clone(),
+                worktree_path: card.worktree_path.clone(),
+                branch_name: card.branch_name.clone(),
+                sandbox_mode: card.sandbox_mode.clone(),
+                snapshot_path: card.snapshot_path.clone(),
+                external_changes: card.external_changes.clone(),
+                sub_repo_commits: card.sub_repo_commits.clone(),
+                risk_level: card.risk_level,
+                risk_reasons: card.risk_reasons.clone(),
+                retry_count: card.retry_count + 1,
+                base_sha: card.base_sha.clone(),
+                merge_sha: card.merge_sha.clone(),
+                pr_url: card.pr_url.clone(),
+                gatekeeper_status: .Some(.Fail),
+                gatekeeper_notes: .Some(gk_note),
+                explicit_human_approved: false,
+                reverted: card.reverted,
+                created_at: card.created_at,
+                updated_at: now,
+            }
+            db.upsert_card(mut st.store, updated) catch {
+                e => return .Some(json_err(500, "db_error", e.message))
+            }
+
+            let rework_msg = domain.CardMessage {
+                id: next_id(mut st, "cmsg"),
+                card_id: cid.clone(),
+                role: "user",
+                kind: .ReworkRequest,
+                text: feedback.clone(),
+                explain: .None,
+                ts: now,
+            }
+            db.insert_card_message(mut st.store, rework_msg) catch {
+                e => return .Some(json_err(500, "db_error", e.message))
+            }
+            record_audit(mut st, "card", cid, "rework_from_thread", "human", feedback)
+            emit_ws(mut st, "card.message_created", "{\"cardId\":${j_str(cid)},\"message\":${encode_card_message(rework_msg)}}")
+            emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(from_wire)},\"to\":\"building\"}")
+
+            let card_json = encode_card_v3(mut st, updated, locale)
+            return .Some(json_ok("{\"card\":$card_json,\"message\":${encode_card_message(rework_msg)}}"))
+        }
+
+        if method == "POST" && segs.len() == 4 && sub == "explain" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let locale = resolve_locale(query, body)
+            let meta_opt = db.get_card_human_meta(mut st.store, cid) ?? .None
+            let arts = db.list_artifacts_for_card(mut st.store, cid) ?? []
+            let (_br_json, br_opt) = load_breaker_pair(mut st, cid)
+            let diff_patch = load_diff_patch_for_card(mut st, card)
+            let runs = db.list_runs_for_card(mut st.store, cid) ?? []
+            let now = now_ms()
+            let explain = domain.explain_card_on_demand(
+                card,
+                meta_opt,
+                diff_patch,
+                arts.view_of(),
+                br_opt,
+                runs.view_of(),
+                locale,
+                now,
+            )
+            let plain_text = "${explain.how_it_worked}\n${explain.what_changed_here}\n${explain.why_rest_is_safe}"
+            let msg = domain.CardMessage {
+                id: next_id(mut st, "cmsg"),
+                card_id: cid.clone(),
+                role: "lead",
+                kind: .Explain,
+                text: plain_text,
+                explain: .Some(explain.clone()),
+                ts: now,
+            }
+            db.insert_card_message(mut st.store, msg) catch {
+                e => return .Some(json_err(500, "db_error", e.message))
+            }
+            emit_ws(mut st, "card.message_created", "{\"cardId\":${j_str(cid)},\"message\":${encode_card_message(msg)}}")
+
+            return .Some(json_ok("{\"explain\":${encode_card_explain_result(explain)},\"message\":${encode_card_message(msg)}}"))
+        }
+    }
+
+    .None
+}

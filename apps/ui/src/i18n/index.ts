@@ -13,6 +13,7 @@ export {
   localizeAuditDetail,
   localizeBreakerCheck,
   localizeBreakerDetail,
+  localizeCardMessageKind,
   localizeCodificationLevel,
   localizeCompiledSpecItem,
   localizeDecisionForkKind,
@@ -22,6 +23,7 @@ export {
   localizeEngineLabel,
   localizeError,
   localizeEvidenceLevel,
+  localizeEvidenceTier,
   localizeExternalOp,
   localizeGatekeeperNotes,
   localizeGatekeeperStatus,
@@ -33,6 +35,7 @@ export {
   localizeRuleSourceKind,
   localizeRunStatus,
   localizeSelfCleanGateStatus,
+  localizeStageStep,
   localizeStagingMode,
   localizeThemeLabel,
   localizeWorkspaceKind,
@@ -55,7 +58,7 @@ export function readUrlLocaleOverride(): Locale | null {
   if (typeof window === 'undefined') return null;
   try {
     const params = new URLSearchParams(window.location.search);
-    return normalizeLocale(params.get('lang'));
+    return normalizeLocale(params.get('locale') ?? params.get('lang'));
   } catch {
     return null;
   }

@@ -35,6 +35,13 @@ import type {
   Card,
   CardDetailResponse,
   CardTranslationReadyPayload,
+  CardExplainResponse,
+  CardMessage,
+  CardMessageCreatedPayload,
+  CardMessageSendRequest,
+  CardMessageSendResponse,
+  CardReworkFromThreadRequest,
+  CardReworkFromThreadResponse,
   ColumnState,
   CreateCardRequest,
   CreateFactoryRequest,
@@ -47,6 +54,12 @@ import type {
   Factory,
   FactoryDetailResponse,
   HealthResponse,
+  LeadChatQueueRequest,
+  LeadChatQueueResponse,
+  LeadChatSendRequest,
+  LeadChatSendResponse,
+  LeadChatTurn,
+  LeadChatTurnPayload,
   LeadMessage,
   LoadedTheme,
   MemoryRule,
@@ -62,6 +75,8 @@ import type {
   RoleRoutingConfig,
   StagingEvidence,
   StagingMode,
+  SharpenRequest,
+  SharpenResult,
   TerminalChunkPayload,
   ThemeSummary,
   ToastItem,
@@ -99,6 +114,22 @@ export function upsertCardInList(cards: Card[], incoming: Card): Card[] {
   const idx = cards.findIndex((c) => c.id === incoming.id);
   if (idx === -1) return [incoming, ...cards];
   const next = cards.slice();
+  next[idx] = incoming;
+  return next;
+}
+
+export function upsertLeadChatTurn(turns: LeadChatTurn[], incoming: LeadChatTurn): LeadChatTurn[] {
+  const idx = turns.findIndex((t) => t.id === incoming.id);
+  if (idx === -1) return [...turns, incoming];
+  const next = turns.slice();
+  next[idx] = incoming;
+  return next;
+}
+
+export function upsertCardMessage(messages: CardMessage[], incoming: CardMessage): CardMessage[] {
+  const idx = messages.findIndex((m) => m.id === incoming.id);
+  if (idx === -1) return [...messages, incoming];
+  const next = messages.slice();
   next[idx] = incoming;
   return next;
 }
@@ -398,6 +429,14 @@ interface FactoryStoreState {
   proseFatAudit: ProseFatAuditResponse | null;
   dataError: string | null;
 
+  leadChatTurnsByFactory: Record<string, LeadChatTurn[]>;
+  protectedBoundariesByFactory: Record<string, string[]>;
+  leadChatLoading: boolean;
+  sharpenResultByFactory: Record<string, SharpenResult | null>;
+  sharpening: boolean;
+  cardMessagesByCard: Record<string, CardMessage[]>;
+  cardExplainLoading: boolean;
+
   // Live transient WS state
   browserFrames: Record<string, BrowserFrameEvent>;
   proofReadyByCard: Record<string, ProofReadyPayload>;
@@ -411,6 +450,7 @@ interface FactoryStoreState {
   setActiveView: (view: ActiveView) => void;
   setRepoFilter: (repoId: string | null) => Promise<void>;
   openFactory: (factoryId: string) => Promise<void>;
+  openChatForFactory: (factoryId?: string) => Promise<void>;
   openCard: (cardId: string) => Promise<void>;
   closeCard: () => void;
   setNewFactoryOpen: (open: boolean) => void;
@@ -422,11 +462,21 @@ interface FactoryStoreState {
   refreshDashboard: () => Promise<void>;
   refreshHealth: () => Promise<void>;
   refreshFactory: (factoryId: string) => Promise<void>;
+  refreshLeadChat: (factoryId: string) => Promise<void>;
+  refreshCardMessages: (cardId: string) => Promise<void>;
   refreshBriefing: () => Promise<void>;
   refreshRules: () => Promise<void>;
   refreshSettings: () => Promise<void>;
   refreshThemes: () => Promise<void>;
   applyThemeById: (id: string) => Promise<void>;
+
+  sendLeadChat: (factoryId: string, body: LeadChatSendRequest) => Promise<LeadChatSendResponse | null>;
+  sharpenPrompt: (factoryId: string, body: Omit<SharpenRequest, 'factoryId'>) => Promise<SharpenResult | null>;
+  clearSharpenResult: (factoryId: string) => void;
+  queueLeadChat: (factoryId: string, body: LeadChatQueueRequest) => Promise<LeadChatQueueResponse | null>;
+  sendCardMessage: (cardId: string, body: CardMessageSendRequest) => Promise<CardMessageSendResponse | null>;
+  reworkCardFromThread: (cardId: string, body: CardReworkFromThreadRequest) => Promise<CardReworkFromThreadResponse | null>;
+  explainCard: (cardId: string) => Promise<CardExplainResponse | null>;
 
   // Mutations
   createRepo: (body: CreateRepoRequest, opts?: { silent?: boolean }) => Promise<void>;
@@ -524,6 +574,16 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     persistLocaleLocal(locale);
     set({ locale });
 
+    if (!opts?.silent && get().api) {
+      const state = get();
+      if (state.selectedCardId) void state.openCard(state.selectedCardId);
+      if (state.activeView === 'chat' && state.selectedFactoryId) {
+        void state.refreshLeadChat(state.selectedFactoryId);
+      }
+      if (state.activeView === 'briefing') void state.refreshBriefing();
+      if (state.selectedFactoryId) void state.refreshFactory(state.selectedFactoryId);
+    }
+
     if (!opts?.skipNative) {
       try {
         await setNativeLocale(locale);
@@ -579,6 +639,14 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   verifierSkillByRepo: {},
   proseFatAudit: null,
   dataError: null,
+
+  leadChatTurnsByFactory: {},
+  protectedBoundariesByFactory: {},
+  leadChatLoading: false,
+  sharpenResultByFactory: {},
+  sharpening: false,
+  cardMessagesByCard: {},
+  cardExplainLoading: false,
 
   browserFrames: {},
   proofReadyByCard: {},
@@ -671,6 +739,48 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         onStatus: (wsStatus) => set({ wsStatus }),
         onEvent: (envelope) => {
           const state = get();
+          if (envelope.type === 'card.message_created') {
+            const payload = envelope.payload as CardMessageCreatedPayload;
+            if (payload?.cardId && payload?.message) {
+              set((s) => {
+                const prev = s.cardMessagesByCard[payload.cardId] ?? [];
+                const nextMsgs = upsertCardMessage(prev, payload.message);
+                const nextCardDetail =
+                  s.cardDetail && s.cardDetail.card.id === payload.cardId
+                    ? {
+                        ...s.cardDetail,
+                        cardMessages: upsertCardMessage(
+                          s.cardDetail.cardMessages ?? prev,
+                          payload.message,
+                        ),
+                      }
+                    : s.cardDetail;
+                return {
+                  cardMessagesByCard: {
+                    ...s.cardMessagesByCard,
+                    [payload.cardId]: nextMsgs,
+                  },
+                  cardDetail: nextCardDetail,
+                };
+              });
+            }
+            return;
+          }
+          if (envelope.type === 'lead.chat_turn') {
+            const payload = envelope.payload as LeadChatTurnPayload;
+            if (payload?.factoryId && payload?.turn) {
+              set((s) => {
+                const prev = s.leadChatTurnsByFactory[payload.factoryId] ?? [];
+                return {
+                  leadChatTurnsByFactory: {
+                    ...s.leadChatTurnsByFactory,
+                    [payload.factoryId]: upsertLeadChatTurn(prev, payload.turn),
+                  },
+                };
+              });
+            }
+            return;
+          }
           if (envelope.type === 'computer.terminal_chunk') {
             const payload = envelope.payload as TerminalChunkPayload;
             emitTerminalChunk(payload.runId, payload.dataBase64);
@@ -859,8 +969,25 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   },
 
   setActiveView: (view) => {
-    set({ activeView: view });
+    set({
+      activeView: view,
+      selectedCardId: null,
+      cardDetail: null,
+      cardLoading: false,
+    });
     if (view === 'map') void get().refreshDashboard();
+    if (view === 'chat') {
+      const targetId = get().selectedFactoryId ?? get().dashboard?.factories[0]?.id;
+      if (targetId) {
+        if (get().selectedFactoryId !== targetId) {
+          set({ selectedFactoryId: targetId });
+        }
+        void get().refreshLeadChat(targetId);
+        if (get().factoryDetail?.factory.id !== targetId) {
+          void get().refreshFactory(targetId);
+        }
+      }
+    }
     if (view === 'briefing') void get().refreshBriefing();
     if (view === 'rules') void get().refreshRules();
     if (view === 'settings') {
@@ -876,8 +1003,32 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   },
 
   openFactory: async (factoryId) => {
-    set({ selectedFactoryId: factoryId, activeView: 'board' });
+    set({
+      selectedFactoryId: factoryId,
+      activeView: 'board',
+      selectedCardId: null,
+      cardDetail: null,
+      cardLoading: false,
+    });
     await get().refreshFactory(factoryId);
+  },
+
+  openChatForFactory: async (factoryId) => {
+    const targetId = factoryId ?? get().selectedFactoryId ?? get().dashboard?.factories[0]?.id ?? null;
+    set({
+      selectedFactoryId: targetId,
+      activeView: 'chat',
+      selectedCardId: null,
+      cardDetail: null,
+      cardLoading: false,
+    });
+    if (!targetId) return;
+    await Promise.all([
+      get().refreshLeadChat(targetId),
+      get().factoryDetail?.factory.id !== targetId
+        ? get().refreshFactory(targetId)
+        : Promise.resolve(),
+    ]);
   },
 
   openCard: async (cardId) => {
@@ -885,9 +1036,18 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     if (!api) return;
     set({ selectedCardId: cardId, cardLoading: true });
     try {
-      const detail = await api.getCard(cardId);
+      const detail = await api.getCard(cardId, get().locale);
       if (get().selectedCardId === cardId) {
-        set({ cardDetail: detail, cardLoading: false });
+        set((s) => ({
+          cardDetail: detail,
+          cardLoading: false,
+          cardMessagesByCard: detail.cardMessages
+            ? { ...s.cardMessagesByCard, [cardId]: detail.cardMessages }
+            : s.cardMessagesByCard,
+        }));
+        if (!detail.cardMessages) {
+          void get().refreshCardMessages(cardId);
+        }
       }
     } catch (err) {
       set({ cardLoading: false });
@@ -943,7 +1103,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     try {
-      const detail = await api.getFactory(factoryId);
+      const detail = await api.getFactory(factoryId, get().locale);
       set({ factoryDetail: detail, dataError: null });
     } catch (err) {
       const msg = localizeError(get().locale, err);
@@ -952,11 +1112,58 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     }
   },
 
+  refreshLeadChat: async (factoryId) => {
+    const api = get().api;
+    if (!api) return;
+    set({ leadChatLoading: true });
+    try {
+      const res = await api.getLeadChat(factoryId, get().locale);
+      set((s) => ({
+        leadChatLoading: false,
+        leadChatTurnsByFactory: {
+          ...s.leadChatTurnsByFactory,
+          [factoryId]: res.turns,
+        },
+        protectedBoundariesByFactory: {
+          ...s.protectedBoundariesByFactory,
+          [factoryId]: res.protectedBoundaries,
+        },
+      }));
+    } catch (err) {
+      set({ leadChatLoading: false });
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.chatLoadFailed'),
+        detail: localizeError(get().locale, err),
+      });
+    }
+  },
+
+  refreshCardMessages: async (cardId) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const messages = await api.getCardMessages(cardId, get().locale);
+      set((s) => ({
+        cardMessagesByCard: {
+          ...s.cardMessagesByCard,
+          [cardId]: messages,
+        },
+        cardDetail:
+          s.cardDetail && s.cardDetail.card.id === cardId
+            ? { ...s.cardDetail, cardMessages: messages }
+            : s.cardDetail,
+      }));
+    } catch {
+      return;
+    }
+  },
+
   refreshBriefing: async () => {
     const api = get().api;
     if (!api) return;
     try {
-      const briefing = await api.getMorningBriefing();
+      const briefing = await api.getMorningBriefing(get().locale);
       set({ briefing });
     } catch (err) {
       get().pushToast({
@@ -1372,6 +1579,258 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const saved = await api.putRouting(cfg);
     set({ routing: saved });
     get().pushToast({ tone: 'success', title: tCurrent('toast.routingSaved') });
+  },
+
+  sendLeadChat: async (factoryId, body) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const res = await api.sendLeadChat(factoryId, {
+        ...body,
+        locale: body.locale ?? get().locale,
+      });
+      set((s) => {
+        let turns = s.leadChatTurnsByFactory[factoryId] ?? [];
+        turns = upsertLeadChatTurn(turns, res.userTurn);
+        turns = upsertLeadChatTurn(turns, res.leadTurn);
+        return {
+          leadChatTurnsByFactory: {
+            ...s.leadChatTurnsByFactory,
+            [factoryId]: turns,
+          },
+          sharpenResultByFactory:
+            res.createdCards.length > 0
+              ? { ...s.sharpenResultByFactory, [factoryId]: null }
+              : s.sharpenResultByFactory,
+        };
+      });
+      if (res.createdCards.length > 0) {
+        get().pushToast({
+          tone: 'success',
+          title: tCurrent('toast.quickDropQueued', {
+            count: res.createdCards.length,
+            cardWord: tCurrent(
+              res.createdCards.length === 1 ? 'toast.cardSingular' : 'toast.cardPlural',
+            ),
+          }),
+        });
+        await Promise.all([get().refreshDashboard(), get().refreshFactory(factoryId)]);
+      }
+      return res;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.chatSendFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  sharpenPrompt: async (factoryId, body) => {
+    const api = get().api;
+    if (!api) return null;
+    set({ sharpening: true });
+    try {
+      const result = await api.sharpenPrompt(factoryId, {
+        ...body,
+        locale: body.locale ?? get().locale,
+      });
+      set((s) => ({
+        sharpening: false,
+        sharpenResultByFactory: {
+          ...s.sharpenResultByFactory,
+          [factoryId]: result,
+        },
+      }));
+      return result;
+    } catch (err) {
+      set({ sharpening: false });
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.sharpenFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  clearSharpenResult: (factoryId) => {
+    set((s) => ({
+      sharpenResultByFactory: {
+        ...s.sharpenResultByFactory,
+        [factoryId]: null,
+      },
+    }));
+  },
+
+  queueLeadChat: async (factoryId, body) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const res = await api.queueLeadChat(factoryId, {
+        ...body,
+        locale: body.locale ?? get().locale,
+      });
+      set((s) => {
+        const prev = s.leadChatTurnsByFactory[factoryId] ?? [];
+        return {
+          leadChatTurnsByFactory: {
+            ...s.leadChatTurnsByFactory,
+            [factoryId]: upsertLeadChatTurn(prev, res.systemTurn),
+          },
+          sharpenResultByFactory: {
+            ...s.sharpenResultByFactory,
+            [factoryId]: null,
+          },
+        };
+      });
+      if (res.cards.length === 1) {
+        get().pushToast({
+          tone: 'success',
+          title: tCurrent('toast.cardQueued', { title: res.cards[0].title }),
+        });
+      } else if (res.cards.length > 1) {
+        get().pushToast({
+          tone: 'success',
+          title: tCurrent('toast.quickDropQueued', {
+            count: res.cards.length,
+            cardWord: tCurrent('toast.cardPlural'),
+          }),
+        });
+      }
+      await Promise.all([get().refreshDashboard(), get().refreshFactory(factoryId)]);
+      return res;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.chatQueueFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  sendCardMessage: async (cardId, body) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const res = await api.sendCardMessage(cardId, {
+        ...body,
+        locale: body.locale ?? get().locale,
+      });
+      set((s) => {
+        let msgs = s.cardMessagesByCard[cardId] ?? s.cardDetail?.cardMessages ?? [];
+        msgs = upsertCardMessage(msgs, res.userMessage);
+        msgs = upsertCardMessage(msgs, res.replyMessage);
+        return {
+          cardMessagesByCard: {
+            ...s.cardMessagesByCard,
+            [cardId]: msgs,
+          },
+          cardDetail:
+            s.cardDetail && s.cardDetail.card.id === cardId
+              ? { ...s.cardDetail, card: res.card, cardMessages: msgs }
+              : s.cardDetail,
+          factoryDetail:
+            s.factoryDetail && s.factoryDetail.factory.id === res.card.factoryId
+              ? {
+                  ...s.factoryDetail,
+                  cards: upsertCardInList(s.factoryDetail.cards, res.card),
+                }
+              : s.factoryDetail,
+        };
+      });
+      return res;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.cardMsgFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  reworkCardFromThread: async (cardId, body) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const res = await api.reworkCardFromThread(cardId, {
+        ...body,
+        locale: body.locale ?? get().locale,
+      });
+      set((s) => {
+        const prev = s.cardMessagesByCard[cardId] ?? s.cardDetail?.cardMessages ?? [];
+        const msgs = upsertCardMessage(prev, res.message);
+        return {
+          cardMessagesByCard: {
+            ...s.cardMessagesByCard,
+            [cardId]: msgs,
+          },
+          cardDetail:
+            s.cardDetail && s.cardDetail.card.id === cardId
+              ? { ...s.cardDetail, card: res.card, cardMessages: msgs }
+              : s.cardDetail,
+          factoryDetail:
+            s.factoryDetail && s.factoryDetail.factory.id === res.card.factoryId
+              ? {
+                  ...s.factoryDetail,
+                  cards: upsertCardInList(s.factoryDetail.cards, res.card),
+                }
+              : s.factoryDetail,
+        };
+      });
+      get().pushToast({
+        tone: 'info',
+        title: tCurrent('toast.reworkFromThreadSuccess'),
+      });
+      await Promise.all([
+        get().refreshDashboard(),
+        get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+      ]);
+      return res;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.reworkFromThreadFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  explainCard: async (cardId) => {
+    const api = get().api;
+    if (!api) return null;
+    set({ cardExplainLoading: true });
+    try {
+      const res = await api.explainCard(cardId, get().locale);
+      set((s) => {
+        const prev = s.cardMessagesByCard[cardId] ?? s.cardDetail?.cardMessages ?? [];
+        const msgs = upsertCardMessage(prev, res.message);
+        return {
+          cardExplainLoading: false,
+          cardMessagesByCard: {
+            ...s.cardMessagesByCard,
+            [cardId]: msgs,
+          },
+          cardDetail:
+            s.cardDetail && s.cardDetail.card.id === cardId
+              ? { ...s.cardDetail, cardMessages: msgs }
+              : s.cardDetail,
+        };
+      });
+      return res;
+    } catch (err) {
+      set({ cardExplainLoading: false });
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.explainFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
   },
 
   toggleNightShift: async () => {

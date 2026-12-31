@@ -1,52 +1,42 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
-  Activity,
   ArrowLeft,
   CheckCheck,
-  ChevronDown,
-  ChevronRight,
   GitBranch,
   Info,
+  Lock,
+  MessageSquarePlus,
   Pause,
   Play,
-  Plus,
-  RefreshCw,
   RotateCcw,
-  Send,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
   Undo2,
   X,
   Zap,
 } from 'lucide-react';
 import { BotAvatar } from '@/components/BotAvatar';
 import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
-import { CardAdvancedToggles } from '@/components/v2/CardAdvancedToggles';
 import { DecisionForkCard } from '@/components/v2/DecisionForkCard';
 import { DependencyGateBadge } from '@/components/v2/DependencyGateBadge';
 import { NightShiftTrailPanel } from '@/components/v2/NightShiftTrailPanel';
-import { RigorTierSelector } from '@/components/v2/RigorTierSelector';
 import {
   localizeApprovalMode,
   localizeColumn,
-  localizeError,
   localizeGatekeeperStatus,
   localizeRigorTier,
   localizeRiskReason,
   localizeRole,
   localizeRuleReason,
-  localizeStagingMode,
   localizeWorkspaceKind,
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { computeApproveAllPlan } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
 import { useFactoryStore } from '@/store/factoryStore';
-import type { Card, ColumnState, RigorTier, StagingEvidence, StagingMode } from '@/types';
+import type { Card, ColumnState } from '@/types';
 
 const COLUMN_DEFS: Array<{
   id: ColumnState;
@@ -58,12 +48,6 @@ const COLUMN_DEFS: Array<{
   { id: 'proving' },
   { id: 'needs_you', accent: 'var(--accent-primary)', highlight: true },
   { id: 'merged', accent: 'var(--color-success)' },
-];
-
-const STAGING_MODES: StagingMode[] = [
-  'ship_complete',
-  'unvalidated_hypothesis',
-  'external_hard_blocker',
 ];
 
 function KanbanCard({
@@ -146,6 +130,12 @@ function KanbanCard({
             <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-[var(--bg-pill)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
               <RotateCcw className="h-2.5 w-2.5" />
               {t('board.reverted')}
+            </span>
+          )}
+          {card.blockedBy && card.blockedBy.length > 0 && (
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-[var(--color-warning)]/15 px-1.5 py-0.5 text-[9px] font-medium text-[var(--color-warning)]">
+              <Lock className="h-2.5 w-2.5" />
+              {t('board.blockedBadge', { seq: card.blockedBy[0].blockedBySeq })}
             </span>
           )}
         </div>
@@ -302,48 +292,21 @@ export function FactoryBoardView() {
   const { locale, t } = useI18n();
   const factoryDetail = useFactoryStore((s) => s.factoryDetail);
   const setActiveView = useFactoryStore((s) => s.setActiveView);
+  const openChatForFactory = useFactoryStore((s) => s.openChatForFactory);
   const openCard = useFactoryStore((s) => s.openCard);
   const toggleFactoryStatus = useFactoryStore((s) => s.toggleFactoryStatus);
   const toggleFactoryApprovalMode = useFactoryStore((s) => s.toggleFactoryApprovalMode);
   const approveAllFactory = useFactoryStore((s) => s.approveAllFactory);
-  const createCard = useFactoryStore((s) => s.createCard);
-  const quickDrop = useFactoryStore((s) => s.quickDrop);
-  const syncGithub = useFactoryStore((s) => s.syncGithub);
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
   const undoRule = useFactoryStore((s) => s.undoRule);
-  const sendLeadMessage = useFactoryStore((s) => s.sendLeadMessage);
   const lockUpstreamCard = useFactoryStore((s) => s.lockUpstreamCard);
   const resolveDecisionFork = useFactoryStore((s) => s.resolveDecisionFork);
   const translateCard = useFactoryStore((s) => s.translateCard);
-  const pushToast = useFactoryStore((s) => s.pushToast);
 
-  const [quickInput, setQuickInput] = useState('');
-  const [quickMode, setQuickMode] = useState<'card' | 'drop'>('card');
-  const [cardOptionsOpen, setCardOptionsOpen] = useState(false);
-  const [cardRigorTier, setCardRigorTier] = useState<RigorTier>('standard');
-  const [cardIsBugFix, setCardIsBugFix] = useState(false);
-  const [cardArenaEnabled, setCardArenaEnabled] = useState(false);
-  const [cardFormalVerifyEnabled, setCardFormalVerifyEnabled] = useState(false);
-  const [cardRequiresLock, setCardRequiresLock] = useState(false);
-  const [stagingMode, setStagingMode] = useState<StagingMode>('ship_complete');
-  const [hypothesisStatement, setHypothesisStatement] = useState('');
-  const [sunkCostAssets, setSunkCostAssets] = useState('');
-  const [externalBlockerRef, setExternalBlockerRef] = useState('');
-  const [stagingRationale, setStagingRationale] = useState('');
   const [lockingCardId, setLockingCardId] = useState<string | null>(null);
   const [resolvingDecisionId, setResolvingDecisionId] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
-  const [leadDraft, setLeadDraft] = useState('');
-  const [sendingLead, setSendingLead] = useState(false);
-  const chatRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (infoOpen && chatRef.current) {
-      chatRef.current.scrollTop = chatRef.current.scrollHeight;
-    }
-  }, [infoOpen, factoryDetail?.leadMessages.length]);
 
   const grouped = useMemo(() => {
     const map: Record<ColumnState, Card[]> = {
@@ -380,75 +343,11 @@ export function FactoryBoardView() {
     );
   }
 
-  const { factory, repo, memoryRules, leadMessages } = factoryDetail;
+  const { factory, repo, memoryRules } = factoryDetail;
   const recentAutoRules = memoryRules.filter((r) => r.verdict === 'AUTO_APPLY' && r.status === 'active');
   const pendingRules = memoryRules.filter((r) => r.status === 'pending');
   const pendingDecisions = (factoryDetail.decisionCards ?? []).filter((d) => d.status === 'pending');
   const nightShiftTrail = factoryDetail.nightShiftTrail ?? [];
-
-  const handleQuickSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const text = quickInput.trim();
-    if (!text || submitting) return;
-    setSubmitting(true);
-    try {
-      if (quickMode === 'drop') {
-        await quickDrop(repo.id, text, factory.id);
-      } else {
-        const stagingEvidence: StagingEvidence | null =
-          stagingMode === 'ship_complete'
-            ? null
-            : {
-                mode: stagingMode,
-                hypothesisStatement:
-                  stagingMode === 'unvalidated_hypothesis'
-                    ? hypothesisStatement.trim() || null
-                    : null,
-                sunkCostAssetsAtRisk:
-                  stagingMode === 'unvalidated_hypothesis'
-                    ? sunkCostAssets
-                        .split(/[,，]/)
-                        .map((s) => s.trim())
-                        .filter(Boolean)
-                    : undefined,
-                externalBlockerRef:
-                  stagingMode === 'external_hard_blocker'
-                    ? externalBlockerRef.trim() || null
-                    : null,
-                rationale: stagingRationale.trim(),
-              };
-
-        await createCard(factory.id, {
-          title: text,
-          rigorTier: cardRigorTier,
-          isBugFix: cardIsBugFix || undefined,
-          arenaEnabled: cardArenaEnabled,
-          formalVerifyEnabled: cardFormalVerifyEnabled,
-          requiresUserLock: cardRequiresLock || undefined,
-          stagingMode,
-          stagingEvidence,
-        });
-        setCardArenaEnabled(false);
-        setCardFormalVerifyEnabled(false);
-        setCardIsBugFix(false);
-        setCardRequiresLock(false);
-        setStagingMode('ship_complete');
-        setHypothesisStatement('');
-        setSunkCostAssets('');
-        setExternalBlockerRef('');
-        setStagingRationale('');
-      }
-      setQuickInput('');
-    } catch (err) {
-      pushToast({
-        tone: 'error',
-        title: t('toast.queueFailed'),
-        detail: localizeError(locale, err),
-      });
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   const handleLockUpstream = async (cardId: string) => {
     setLockingCardId(cardId);
@@ -461,18 +360,6 @@ export function FactoryBoardView() {
 
   const handleTranslateCard = async (cardId: string) => {
     await translateCard(cardId);
-  };
-
-  const handleLeadSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!leadDraft.trim() || sendingLead) return;
-    setSendingLead(true);
-    try {
-      await sendLeadMessage(factory.id, leadDraft);
-      setLeadDraft('');
-    } finally {
-      setSendingLead(false);
-    }
   };
 
   return (
@@ -538,6 +425,16 @@ export function FactoryBoardView() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            data-testid="board-new-task-btn"
+            onClick={() => void openChatForFactory(factory.id)}
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-primary)]/20"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            {t('board.newTaskBtn')}
+          </button>
+
           <button
             type="button"
             data-testid="factory-info-toggle"
@@ -644,195 +541,6 @@ export function FactoryBoardView() {
             ))}
           </div>
         )}
-
-        <form onSubmit={(e) => void handleQuickSubmit(e)} className="mb-3 space-y-2">
-          <div className="flex items-center gap-2">
-            <div className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5 text-[10px]">
-              <button
-                type="button"
-                onClick={() => setQuickMode('card')}
-                className={`whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors ${
-                  quickMode === 'card'
-                    ? 'bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                {t('board.addCard')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickMode('drop')}
-                className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors ${
-                  quickMode === 'drop'
-                    ? 'bg-[var(--accent-primary)]/18 text-[var(--accent-primary)]'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                <Sparkles className="h-2.5 w-2.5" />
-                {t('board.quickDrop')}
-              </button>
-            </div>
-            <input
-              type="text"
-              value={quickInput}
-              onChange={(e) => setQuickInput(e.target.value)}
-              placeholder={
-                quickMode === 'drop'
-                  ? t('board.quickDropPlaceholder')
-                  : t('board.addCardPlaceholder')
-              }
-              className="flex-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
-            />
-            {quickMode === 'card' && (
-              <button
-                type="button"
-                data-testid="board-card-v2-options-toggle"
-                onClick={() => setCardOptionsOpen((v) => !v)}
-                className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                  cardOptionsOpen
-                    ? 'border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/12 text-[var(--accent-primary)]'
-                    : 'border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <SlidersHorizontal className="h-3 w-3" />
-                <span>{t('v2.staging.optionsToggle')}</span>
-                {cardOptionsOpen ? (
-                  <ChevronDown className="h-3 w-3" />
-                ) : (
-                  <ChevronRight className="h-3 w-3" />
-                )}
-              </button>
-            )}
-            <button
-              type="submit"
-              disabled={!quickInput.trim() || submitting}
-              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
-              style={{ backgroundColor: 'var(--accent-primary)' }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t('board.queueBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void syncGithub(repo.id, factory.id)}
-              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              title={t('board.syncGhTitle')}
-            >
-              <RefreshCw className="h-3 w-3" />
-              {t('board.syncGh')}
-            </button>
-          </div>
-
-          {quickMode === 'card' && cardOptionsOpen && (
-            <div
-              data-testid="board-card-v2-options-panel"
-              className="forge-surface space-y-3 rounded-xl p-3 text-xs"
-            >
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                <RigorTierSelector
-                  value={cardRigorTier}
-                  onChange={setCardRigorTier}
-                  compact
-                />
-                <CardAdvancedToggles
-                  arenaEnabled={cardArenaEnabled}
-                  onArenaChange={setCardArenaEnabled}
-                  formalVerifyEnabled={cardFormalVerifyEnabled}
-                  onFormalVerifyChange={setCardFormalVerifyEnabled}
-                  compact
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--border-subtle)] pt-2.5 sm:grid-cols-3">
-                <label className="text-[11px] text-[var(--text-secondary)]">
-                  {t('v2.staging.modeLabel')}
-                  <select
-                    data-testid="card-staging-mode-select"
-                    value={stagingMode}
-                    onChange={(e) => setStagingMode(e.target.value as StagingMode)}
-                    className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
-                  >
-                    {STAGING_MODES.map((m) => (
-                      <option key={m} value={m}>
-                        {localizeStagingMode(locale, m)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="flex cursor-pointer items-center gap-2 self-end rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)]">
-                  <input
-                    type="checkbox"
-                    checked={cardIsBugFix}
-                    onChange={(e) => setCardIsBugFix(e.target.checked)}
-                    className="accent-[var(--accent-primary)]"
-                  />
-                  <span>{t('v2.staging.isBugFix')}</span>
-                </label>
-
-                <label className="flex cursor-pointer items-center gap-2 self-end rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)]">
-                  <input
-                    type="checkbox"
-                    checked={cardRequiresLock}
-                    onChange={(e) => setCardRequiresLock(e.target.checked)}
-                    className="accent-[var(--accent-primary)]"
-                  />
-                  <span>{t('v2.staging.requiresLock')}</span>
-                </label>
-              </div>
-
-              {stagingMode !== 'ship_complete' && (
-                <div className="space-y-2 rounded-xl border border-[var(--color-warning)]/35 bg-[var(--color-warning)]/8 p-2.5 text-[11px] text-[var(--text-secondary)]">
-                  {stagingMode === 'unvalidated_hypothesis' ? (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label>
-                        {t('v2.staging.hypothesisLabel')}
-                        <input
-                          type="text"
-                          value={hypothesisStatement}
-                          onChange={(e) => setHypothesisStatement(e.target.value)}
-                          placeholder={t('v2.staging.hypothesisPlaceholder')}
-                          className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
-                        />
-                      </label>
-                      <label>
-                        {t('v2.staging.sunkCostLabel')}
-                        <input
-                          type="text"
-                          value={sunkCostAssets}
-                          onChange={(e) => setSunkCostAssets(e.target.value)}
-                          placeholder={t('v2.staging.sunkCostPlaceholder')}
-                          className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
-                        />
-                      </label>
-                    </div>
-                  ) : (
-                    <label className="block">
-                      {t('v2.staging.blockerLabel')}
-                      <input
-                        type="text"
-                        value={externalBlockerRef}
-                        onChange={(e) => setExternalBlockerRef(e.target.value)}
-                        placeholder={t('v2.staging.blockerPlaceholder')}
-                        className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
-                      />
-                    </label>
-                  )}
-                  <label className="block">
-                    {t('v2.staging.rationaleLabel')}
-                    <input
-                      type="text"
-                      value={stagingRationale}
-                      onChange={(e) => setStagingRationale(e.target.value)}
-                      placeholder={t('v2.staging.rationalePlaceholder')}
-                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
-          )}
-        </form>
 
         <div className="grid min-h-0 flex-1 grid-cols-5 gap-2.5 overflow-x-auto">
           {COLUMN_DEFS.map((col) => (
@@ -985,65 +693,6 @@ export function FactoryBoardView() {
                         {t('board.memoryEmpty')}
                       </div>
                     )}
-                  </div>
-                </section>
-
-                <section className="flex flex-col">
-                  <h2 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    {t('board.leadChatHeading')}
-                  </h2>
-                  <div className="flex flex-col overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)]">
-                    <div ref={chatRef} className="max-h-56 space-y-1.5 overflow-y-auto p-2.5">
-                      {leadMessages.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center py-6 text-center text-[11px] text-[var(--text-muted)]">
-                          <Activity className="mb-1 h-4 w-4" />
-                          {t('live.steerLeadEmpty', { name: factory.leadName })}
-                        </div>
-                      ) : (
-                        leadMessages.map((m) => (
-                          <div
-                            key={m.id}
-                            className={`rounded-lg px-2.5 py-1.5 text-[11px] leading-snug ${
-                              m.role === 'user'
-                                ? 'ml-5 border border-[var(--accent-primary)]/30 bg-[var(--accent-primary)]/12 text-[var(--text-primary)]'
-                                : m.role === 'system'
-                                  ? 'bg-[var(--bg-surface-subtle)] font-mono text-[10px] text-[var(--text-muted)]'
-                                  : 'mr-4 border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            <div className="mb-0.5 flex items-center justify-between gap-2 text-[9px] text-[var(--text-muted)]">
-                              <span className="font-semibold uppercase">
-                                {localizeRole(locale, m.role)}
-                              </span>
-                              <span>{formatRelativeTime(m.ts, locale)}</span>
-                            </div>
-                            <div>{m.text}</div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-
-                    <form
-                      onSubmit={(e) => void handleLeadSubmit(e)}
-                      className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2"
-                    >
-                      <input
-                        type="text"
-                        value={leadDraft}
-                        onChange={(e) => setLeadDraft(e.target.value)}
-                        placeholder={t('live.messageLeadPlaceholder', { name: factory.leadName })}
-                        className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!leadDraft.trim() || sendingLead}
-                        className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--accent-primary-fg)] disabled:opacity-40"
-                        style={{ backgroundColor: 'var(--accent-primary)' }}
-                        aria-label={t('live.sendLeadAria')}
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                      </button>
-                    </form>
                   </div>
                 </section>
               </div>

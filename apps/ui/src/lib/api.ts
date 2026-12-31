@@ -1,4 +1,4 @@
-import { tCurrent } from '@/i18n';
+import { getActiveLocale, tCurrent } from '@/i18n';
 import type {
   AgentRun,
   ApiErrorEnvelope,
@@ -7,6 +7,12 @@ import type {
   ApproveAllResponse,
   Card,
   CardDetailResponse,
+  CardExplainResponse,
+  CardMessage,
+  CardMessageSendRequest,
+  CardMessageSendResponse,
+  CardReworkFromThreadRequest,
+  CardReworkFromThreadResponse,
   CompiledFactorySpec,
   ConfirmedDefect,
   CreateCardRequest,
@@ -22,6 +28,11 @@ import type {
   Factory,
   FactoryDetailResponse,
   HealthResponse,
+  LeadChatHistoryResponse,
+  LeadChatQueueRequest,
+  LeadChatQueueResponse,
+  LeadChatSendRequest,
+  LeadChatSendResponse,
   LeadMessage,
   LogsResponse,
   MemoryRule,
@@ -38,6 +49,9 @@ import type {
   StagingEvidence,
   StagingMode,
   VerifierSkillStatus,
+  SharpenRequest,
+  SharpenResult,
+  SupportedLocale,
 } from '@/types';
 
 export class ApiError extends Error {
@@ -202,8 +216,11 @@ export class SolFactoryApi {
     });
   }
 
-  getFactory(id: string): Promise<FactoryDetailResponse> {
-    return this.request<FactoryDetailResponse>(`/v1/factories/${encodeURIComponent(id)}`);
+  getFactory(id: string, locale?: SupportedLocale): Promise<FactoryDetailResponse> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<FactoryDetailResponse>(
+      `/v1/factories/${encodeURIComponent(id)}?locale=${encodeURIComponent(loc)}`,
+    );
   }
 
   updateFactory(id: string, body: Partial<Factory>): Promise<Factory> {
@@ -249,8 +266,11 @@ export class SolFactoryApi {
   }
 
   // Cards & Approval Gates
-  listFactoryCards(factoryId: string): Promise<Card[]> {
-    return this.request<Card[]>(`/v1/factories/${encodeURIComponent(factoryId)}/cards`);
+  listFactoryCards(factoryId: string, locale?: SupportedLocale): Promise<Card[]> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<Card[]>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/cards?locale=${encodeURIComponent(loc)}`,
+    );
   }
 
   createCard(factoryId: string, body: CreateCardRequest): Promise<Card> {
@@ -260,8 +280,97 @@ export class SolFactoryApi {
     });
   }
 
-  getCard(cardId: string): Promise<CardDetailResponse> {
-    return this.request<CardDetailResponse>(`/v1/cards/${encodeURIComponent(cardId)}`);
+  getCard(cardId: string, locale?: SupportedLocale): Promise<CardDetailResponse> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<CardDetailResponse>(
+      `/v1/cards/${encodeURIComponent(cardId)}?locale=${encodeURIComponent(loc)}`,
+    );
+  }
+
+  getLeadChat(factoryId: string, locale?: SupportedLocale): Promise<LeadChatHistoryResponse> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<LeadChatHistoryResponse>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/chat?locale=${encodeURIComponent(loc)}`,
+    );
+  }
+
+  sendLeadChat(factoryId: string, body: LeadChatSendRequest): Promise<LeadChatSendResponse> {
+    const loc = body.locale ?? getActiveLocale();
+    return this.request<LeadChatSendResponse>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/chat`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...body, locale: loc }),
+      },
+    );
+  }
+
+  sharpenPrompt(
+    factoryId: string,
+    body: Omit<SharpenRequest, 'factoryId'>,
+  ): Promise<SharpenResult> {
+    const loc = body.locale ?? getActiveLocale();
+    return this.request<SharpenResult>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/sharpen`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...body, factoryId, locale: loc }),
+      },
+    );
+  }
+
+  queueLeadChat(factoryId: string, body: LeadChatQueueRequest): Promise<LeadChatQueueResponse> {
+    const loc = body.locale ?? getActiveLocale();
+    return this.request<LeadChatQueueResponse>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/chat/queue`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...body, locale: loc }),
+      },
+    );
+  }
+
+  getCardMessages(cardId: string, locale?: SupportedLocale): Promise<CardMessage[]> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<CardMessage[]>(
+      `/v1/cards/${encodeURIComponent(cardId)}/messages?locale=${encodeURIComponent(loc)}`,
+    );
+  }
+
+  sendCardMessage(cardId: string, body: CardMessageSendRequest): Promise<CardMessageSendResponse> {
+    const loc = body.locale ?? getActiveLocale();
+    return this.request<CardMessageSendResponse>(
+      `/v1/cards/${encodeURIComponent(cardId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...body, locale: loc }),
+      },
+    );
+  }
+
+  reworkCardFromThread(
+    cardId: string,
+    body: CardReworkFromThreadRequest,
+  ): Promise<CardReworkFromThreadResponse> {
+    const loc = body.locale ?? getActiveLocale();
+    return this.request<CardReworkFromThreadResponse>(
+      `/v1/cards/${encodeURIComponent(cardId)}/messages/to-rework`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...body, locale: loc }),
+      },
+    );
+  }
+
+  explainCard(cardId: string, locale?: SupportedLocale): Promise<CardExplainResponse> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<CardExplainResponse>(
+      `/v1/cards/${encodeURIComponent(cardId)}/explain`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ locale: loc }),
+      },
+    );
   }
 
   createCardSandbox(cardId: string): Promise<Card> {
@@ -380,8 +489,11 @@ export class SolFactoryApi {
   }
 
   // Morning Briefing & Rule Steward
-  getMorningBriefing(): Promise<MorningBriefingResponse> {
-    return this.request<MorningBriefingResponse>('/v1/morning-briefing');
+  getMorningBriefing(locale?: SupportedLocale): Promise<MorningBriefingResponse> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<MorningBriefingResponse>(
+      `/v1/morning-briefing?locale=${encodeURIComponent(loc)}`,
+    );
   }
 
   listRules(repoId?: string, factoryId?: string): Promise<MemoryRule[]> {

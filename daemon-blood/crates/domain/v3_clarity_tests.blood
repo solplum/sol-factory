@@ -1,0 +1,410 @@
+namespace domain
+
+priv fn contains_latin(s: str) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn v3_contains_cjk(s: str) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        let cp: u32 = dec.c
+        if cp >= 0x4E00 && cp <= 0x9FFF {
+            return true
+        }
+        let step = dec.len
+        i += if step == 0 { 1 } else { step }
+    }
+    false
+}
+
+priv fn make_sample_card(id: str, title: str, col: ColumnState, risk: RiskLevel, reasons: Vec<str>) -> Card {
+    Card {
+        id: id.clone(),
+        factory_id: "fac_1",
+        repo_id: "repo_1",
+        seq_number: 1,
+        title: title.clone(),
+        description: "desc",
+        column_state: col,
+        assigned_role: .Some("Builder"),
+        worktree_path: .None,
+        branch_name: .None,
+        sandbox_mode: .None,
+        snapshot_path: .None,
+        external_changes: [],
+        sub_repo_commits: [],
+        risk_level: risk,
+        risk_reasons: reasons.clone(),
+        retry_count: 0,
+        base_sha: .None,
+        merge_sha: .None,
+        pr_url: .None,
+        gatekeeper_status: .None,
+        gatekeeper_notes: .None,
+        explicit_human_approved: false,
+        reverted: false,
+        created_at: 1000,
+        updated_at: 1000,
+    }
+}
+
+test "normalize_locale and sanitize_bro_unslop remove dashes emojis and fluff" {
+    assert normalize_locale("zh") == "zh-CN"
+    assert normalize_locale("zh-Hans") == "zh-CN"
+    assert normalize_locale("en-US") == "en-US"
+    assert normalize_locale("") == "en-US"
+
+    let en_dirty = "🚀 Let's delve into this crucial paradigm — seamlessly leverage and utilize the landscape to enhance, foster, and underscore a pivotal fix ✨"
+    let en_clean = sanitize_bro_unslop(en_dirty)
+    let en_low = std.text.ascii_lower_str(en_clean)
+    assert !en_clean.contains("—")
+    assert !en_clean.contains("–")
+    assert !en_clean.contains("🚀")
+    assert !en_clean.contains("✨")
+    assert !en_low.contains("delve")
+    assert !en_low.contains("leverage")
+    assert !en_low.contains("utilize")
+    assert !en_low.contains("crucial")
+    assert !en_low.contains("seamless")
+    assert !en_low.contains("landscape")
+    assert !en_low.contains("paradigm")
+    assert !en_low.contains("enhance")
+    assert !en_low.contains("foster")
+    assert !en_low.contains("underscore")
+    assert !en_low.contains("pivotal")
+    assert !en_clean.is_empty()
+
+    let zh_dirty = "🔥全面赋能底层基座——无缝衔接并显著提升至关重要抓手，完成闭环赋能✅"
+    let zh_clean = sanitize_bro_unslop(zh_dirty)
+    assert !zh_clean.contains("—")
+    assert !zh_clean.contains("🔥")
+    assert !zh_clean.contains("✅")
+    assert !zh_clean.contains("全面赋能")
+    assert !zh_clean.contains("无缝衔接")
+    assert !zh_clean.contains("显著提升")
+    assert !zh_clean.contains("至关重要")
+    assert !zh_clean.contains("底层基座")
+    assert !zh_clean.contains("抓手")
+    assert !zh_clean.contains("闭环赋能")
+    assert !zh_clean.is_empty()
+}
+
+test "build_human_summary computes honest evidence_tier and humanized risk reasons" {
+    let diff_1 = "diff --git a/src/login.ts b/src/login.ts\n--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1 +1 @@\n-old\n+new\n"
+
+    let c_empty = make_sample_card("c1", "Rename button", .Planned, .Low, [])
+    let s_none = build_human_summary(c_empty, .None, [], .None, "", [], "en-US")
+    assert s_none.evidence_tier == .None
+    assert !v3_contains_cjk(s_none.what_changed)
+    assert !v3_contains_cjk(s_none.why_safe)
+
+    let c_diff = make_sample_card("c2", "Fix spacing", .NeedsYou, .Low, [])
+    let s_diff = build_human_summary(c_diff, .None, [], .None, diff_1, [], "en-US")
+    assert s_diff.evidence_tier == .DiffOnly
+    assert s_diff.decision_fork_question.is_some()
+
+    let done_prover = AgentRun {
+        id: "r1",
+        factory_id: "fac_1",
+        card_id: .Some("c2"),
+        role_name: "Prover",
+        engine: "codex",
+        model: .None,
+        effort: .None,
+        status: .Done,
+        session_ref: .None,
+        pane_kind: .Terminal,
+        activity: "tests passed",
+        started_at: 1,
+        ended_at: .Some(2),
+    }
+    let s_tests = build_human_summary(c_diff, .None, [], .None, diff_1, [done_prover], "zh-CN")
+    assert s_tests.evidence_tier == .TestsPassed
+    assert v3_contains_cjk(s_tests.what_changed)
+    assert v3_contains_cjk(s_tests.why_safe)
+
+    let br_pass = BreakerReport {
+        url: "http://127.0.0.1:4173",
+        console_errors: [],
+        page_errors: [],
+        failed_requests: [],
+        checks: [],
+        passed: true,
+        captured_at: 10,
+    }
+    let br_fail = BreakerReport {
+        url: "http://127.0.0.1:4173",
+        console_errors: ["TypeError: boom"],
+        page_errors: [],
+        failed_requests: [],
+        checks: [],
+        passed: false,
+        captured_at: 10,
+    }
+    let video_art = ProofArtifact {
+        id: "art_1",
+        card_id: "c2",
+        run_id: "r1",
+        kind: .VideoMp4,
+        file_path: "/tmp/proof.mp4",
+        mime_type: "video/mp4",
+        byte_size: 2048,
+        duration_ms: .Some(3000),
+        gatekeeper_status: .Some(.Pass),
+        gatekeeper_notes: .None,
+        stream_url: "/v1/artifacts/art_1/stream",
+        created_at: 11,
+    }
+    let s_br = build_human_summary(c_diff, .None, [], .Some(br_pass.clone()), diff_1, [], "en-US")
+    assert s_br.evidence_tier == .BreakerVerified
+
+    let s_vis = build_human_summary(c_diff, .None, [video_art.clone()], .Some(br_pass), diff_1, [], "en-US")
+    assert s_vis.evidence_tier == .VisualProof
+
+    let s_honest_fail = build_human_summary(c_diff, .None, [video_art], .Some(br_fail), diff_1, [], "en-US")
+    assert s_honest_fail.evidence_tier == .DiffOnly
+
+    let c_red = make_sample_card(
+        "c3",
+        "Update auth middleware",
+        .NeedsYou,
+        .HighRedline,
+        ["path 'src/auth/login.ts' matches redline pattern 'auth'", "external_sensitive_path:~/.ssh/id_rsa"],
+    )
+    let s_red_en = build_human_summary(c_red, .None, [], .None, diff_1, [], "en-US")
+    assert s_red_en.plain_risk_reasons.len() == 2
+    assert !s_red_en.plain_risk_reasons[0].contains("redline pattern")
+    assert !s_red_en.plain_risk_reasons[1].contains("external_sensitive_path:")
+    assert s_red_en.decision_fork_question.is_some()
+
+    let s_red_zh = build_human_summary(c_red, .None, [], .None, diff_1, [], "zh-CN")
+    assert s_red_zh.plain_risk_reasons.len() == 2
+    assert v3_contains_cjk(s_red_zh.plain_risk_reasons[0])
+    assert !s_red_zh.plain_risk_reasons[0].contains("redline pattern")
+
+    let c_red_merged = make_sample_card(
+        "c4",
+        "Harden auth guard",
+        .Merged,
+        .HighRedline,
+        ["path 'src/auth/guard.ts' matches redline pattern 'auth'"],
+    )
+    c_red_merged.explicit_human_approved = true
+    c_red_merged.merge_sha = .Some("deadbeef")
+
+    let s_m_zh = build_human_summary(c_red_merged, .None, [], .None, diff_1, [], "zh-CN")
+    assert !s_m_zh.why_safe.contains("已锁定")
+    assert !s_m_zh.why_safe.contains("等待你")
+    assert s_m_zh.why_safe.contains("显式确认")
+    assert !contains_latin(s_m_zh.why_safe)
+    assert s_m_zh.decision_fork_question.is_none()
+
+    let s_m_en = build_human_summary(c_red_merged, .None, [], .None, diff_1, [], "en-US")
+    assert !s_m_en.why_safe.contains("stays locked")
+    assert !s_m_en.why_safe.contains("until you explicitly approve")
+    assert s_m_en.why_safe.contains("explicitly approved")
+    assert !v3_contains_cjk(s_m_en.why_safe)
+
+    let exp_m_zh = explain_card_on_demand(c_red_merged, .None, diff_1, [], .None, [], "zh-CN", 7000)
+    assert !exp_m_zh.why_rest_is_safe.contains("已锁定")
+    assert !exp_m_zh.why_rest_is_safe.contains("等待你")
+    assert exp_m_zh.why_rest_is_safe.contains("显式确认")
+    assert !contains_latin(exp_m_zh.why_rest_is_safe)
+
+    let exp_m_en = explain_card_on_demand(c_red_merged, .None, diff_1, [], .None, [], "en-US", 7000)
+    assert !exp_m_en.why_rest_is_safe.contains("remains locked")
+    assert !exp_m_en.why_rest_is_safe.contains("until you approve")
+    assert exp_m_en.why_rest_is_safe.contains("explicitly approved")
+    assert !v3_contains_cjk(exp_m_en.why_rest_is_safe)
+}
+
+test "sharpen_and_reframe conditional auto-reframe respects precise vs colloquial vs include_jargon" {
+    let repo_files: Vec<str> = ["package.json", "AGENTS.md", "src/SearchBar.tsx", "src/api/orders.ts"]
+    let bounds: Vec<str> = ["auth", "payment", ".env", "DROP TABLE"]
+
+    let precise = sharpen_and_reframe(
+        "Add a 250ms debounce on src/SearchBar.tsx input change and return early when query is empty.",
+        .Standard,
+        false,
+        [],
+        repo_files.view_of(),
+        bounds.view_of(),
+        "en-US",
+    )
+    assert !precise.reframe_triggered
+    assert precise.reframe_terms.is_empty()
+    assert precise.reframe_reason.is_none()
+    assert precise.raw_source_start.contains("src/SearchBar.tsx") || precise.raw_source_start.contains("package.json")
+    assert !precise.blind_spots.is_empty()
+    assert !precise.acceptance_criteria.is_empty()
+    assert !precise.experiment_vs_taste.is_empty()
+    assert !v3_contains_cjk(precise.rewritten_prompt)
+
+    let colloq_en = sharpen_and_reframe(
+        "Make sure clicking twice on the submit button doesn't create a duplicate charge, and wait until the user stops typing before searching.",
+        .Standard,
+        false,
+        [],
+        repo_files.view_of(),
+        bounds.view_of(),
+        "en-US",
+    )
+    assert colloq_en.reframe_triggered
+    assert colloq_en.reframe_terms.len() >= 2
+    assert colloq_en.reframe_terms.len() <= 3
+    assert colloq_en.reframe_reason.is_some()
+    assert !v3_contains_cjk(colloq_en.rewritten_prompt)
+
+    let colloq_zh = sharpen_and_reframe(
+        "用户手快点两次提交按钮时不要重复提交，而且搜索框别每敲一个字就发请求。",
+        .Strict,
+        false,
+        [],
+        repo_files.view_of(),
+        bounds.view_of(),
+        "zh-CN",
+    )
+    assert colloq_zh.reframe_triggered
+    assert colloq_zh.reframe_terms.len() >= 2
+    assert colloq_zh.reframe_terms.len() <= 3
+    for rt in colloq_zh.reframe_terms {
+        assert !contains_latin(rt.term)
+        assert !contains_latin(rt.plain_meaning)
+        assert !contains_latin(rt.adds_value)
+    }
+    assert v3_contains_cjk(colloq_zh.reframe_terms[0].plain_meaning)
+    assert v3_contains_cjk(colloq_zh.experiment_vs_taste)
+
+    let spinner_zh = sharpen_and_reframe(
+        "登录页老是转圈然后白屏，不想改来改去又把别处搞坏",
+        .Standard,
+        false,
+        [],
+        [],
+        bounds.view_of(),
+        "zh-CN",
+    )
+    assert spinner_zh.reframe_triggered
+    assert spinner_zh.reframe_terms.len() >= 2
+    assert spinner_zh.reframe_terms.len() <= 3
+    assert !contains_latin(spinner_zh.rewritten_prompt)
+    for rt in spinner_zh.reframe_terms {
+        assert !contains_latin(rt.term)
+    }
+
+    let spinner_en = sharpen_and_reframe(
+        "The login page keeps spinning forever and goes blank while two places disagree on cart count and breaking something else.",
+        .Standard,
+        false,
+        [],
+        [],
+        bounds.view_of(),
+        "en-US",
+    )
+    assert spinner_en.reframe_triggered
+    assert spinner_en.reframe_terms.len() >= 2
+    assert spinner_en.reframe_terms.len() <= 3
+    assert !spinner_en.acceptance_criteria[0].contains("cart c\"")
+    assert spinner_en.acceptance_criteria[0].contains("…")
+
+    let forced = sharpen_and_reframe(
+        "Rename empty state CTA in src/SearchBar.tsx to Add Project.",
+        .Light,
+        true,
+        [],
+        repo_files.view_of(),
+        bounds.view_of(),
+        "en-US",
+    )
+    assert forced.reframe_triggered
+    assert forced.reframe_terms.len() >= 2
+}
+
+test "analyze_lead_chat_turn handles ambiguity clarify multi-note split and silent-until-touched boundaries" {
+    let bounds: Vec<str> = ["auth", "payment", "migration", ".env", "Hard ban on git push --force"]
+
+    let vague = analyze_lead_chat_turn("Make the dashboard faster", .Auto, [], bounds.view_of(), "en-US")
+    assert !vague.ready_to_queue
+    assert vague.questions.len() >= 1
+    assert vague.questions.len() <= 2
+    assert !vague.questions[0].options.is_empty()
+    assert vague.touched_boundaries.is_empty()
+    assert !vague.lead_restatement.is_empty()
+
+    let clarified = analyze_lead_chat_turn(
+        "Make the dashboard faster",
+        .Standard,
+        [ClarifyAnswer { question_id: "scope", value: "minimal focused fix" }],
+        bounds.view_of(),
+        "en-US",
+    )
+    assert clarified.ready_to_queue
+    assert clarified.questions.is_empty()
+    assert clarified.touched_boundaries.is_empty()
+
+    let multi = analyze_lead_chat_turn(
+        "- Fix dark theme card border contrast\n- Add keyboard shortcut hint on composer\n- Export weekly summary CSV",
+        .Auto,
+        [],
+        bounds.view_of(),
+        "en-US",
+    )
+    assert multi.ready_to_queue
+    assert multi.suggested_cards.len() == 3
+    assert multi.suggested_cards[0].selected
+    assert multi.touched_boundaries.is_empty()
+
+    let sensitive = analyze_lead_chat_turn(
+        "修改登录鉴权和支付扣费的数据库迁移逻辑",
+        .Strict,
+        [],
+        bounds.view_of(),
+        "zh-CN",
+    )
+    assert sensitive.touched_boundaries.len() >= 2
+    assert v3_contains_cjk(sensitive.touched_boundaries[0])
+    assert v3_contains_cjk(sensitive.lead_restatement)
+}
+
+test "explain_card_on_demand omits diagram for <=2 modules and emits valid <=6-node Mermaid for >=3 modules" {
+    let simple_diff = "diff --git a/src/Button.tsx b/src/Button.tsx\n--- a/src/Button.tsx\n+++ b/src/Button.tsx\n@@ -1 +1 @@\n-New\n+Add Project\n"
+    let c_simple = make_sample_card("c_s", "Rename Add Project button", .NeedsYou, .Low, [])
+    let exp_simple = explain_card_on_demand(c_simple, .None, simple_diff, [], .None, [], "en-US", 5000)
+    assert !exp_simple.how_it_worked.is_empty()
+    assert !exp_simple.what_changed_here.is_empty()
+    assert !exp_simple.why_rest_is_safe.is_empty()
+    assert exp_simple.diagram.is_none()
+    assert !v3_contains_cjk(exp_simple.how_it_worked)
+
+    let multi_diff = "diff --git a/crates/server/routes.blood b/crates/server/routes.blood\n--- a/crates/server/routes.blood\n+++ b/crates/server/routes.blood\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/crates/db/store.blood b/crates/db/store.blood\n--- a/crates/db/store.blood\n+++ b/crates/db/store.blood\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/apps/ui/CardView.tsx b/apps/ui/CardView.tsx\n--- a/apps/ui/CardView.tsx\n+++ b/apps/ui/CardView.tsx\n@@ -1 +1 @@\n-a\n+b\n"
+    let c_multi = make_sample_card("c_m", "Add card chat history", .NeedsYou, .Low, [])
+    let exp_multi = explain_card_on_demand(c_multi, .None, multi_diff, [], .None, [], "zh-CN", 6000)
+    assert v3_contains_cjk(exp_multi.how_it_worked)
+    assert v3_contains_cjk(exp_multi.what_changed_here)
+    assert v3_contains_cjk(exp_multi.why_rest_is_safe)
+    if exp_multi.diagram is .Some(diag) {
+        assert diag.direction == "LR" || diag.direction == "TD"
+        assert diag.nodes.len() >= 3
+        assert diag.nodes.len() <= 6
+        assert diag.edges.len() >= 2
+        assert diag.mermaid.starts_with("flowchart LR") || diag.mermaid.starts_with("flowchart TD")
+        for node in diag.nodes {
+            assert !node.label.is_empty()
+            assert !node.label.contains("\"")
+            assert !node.label.contains("[")
+        }
+    } else {
+        assert false
+    }
+}
