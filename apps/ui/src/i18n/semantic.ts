@@ -1456,8 +1456,67 @@ export function localizeDecisionMeta(locale: Locale, raw: string): string {
     'Preserves existing branch/worktree for rework': '保留现有分支与工作树以便返工',
     'Clean card continues; conflicting card returns to rework': '干净卡片继续放行，冲突卡片退回返工',
     'No code deleted; requires explicit human direction': '不静默删代码，等待人工拍板',
+    'Silently resolving contradicting product intents or protected boundaries risks regressions or data loss.':
+      '若静默消解相互矛盾的产品意图或受保护边界，可能导致功能退化或数据丢失。',
+    'Low: zero code deleted; original card worktree preserved intact.':
+      '低：不删任何代码，原卡片工作树完整保留。',
+    'Medium: supersedes conflicting hunks from earlier train item after explicit human sign-off.':
+      '中：经人工拍板后，将覆盖合流车次中前序卡片的冲突片段。',
+    'Contained to internal implementation; zero breaking public contract exposure.':
+      '仅限内部实现改动，不破坏对外契约。',
+    'Low: preserves existing callers and avoids emergency migration rollback.':
+      '低：保留现有调用方兼容，避免紧急迁移回滚。',
+    'High: requires downstream caller coordination or rollback plan if production contract breaks.':
+      '高：若线上契约受损，需协同下游调用方或准备回滚方案。',
+    'Overriding protected contracts can break live callers, require coordinated schema/API rollback, or force rework across dependent modules.':
+      '强行覆盖受保护契约可能破坏线上调用方，导致需要协同回滚结构/接口或大范围返工。',
+    'Isolated to upstream validation prototype; downstream assets stay untouched until locked.':
+      '仅限上游验证原型范围，锁定前不会触碰下游资产。',
   };
   if (trimmed in exactZh) return exactZh[trimmed];
+
+  // merge_train.blood: Conflicted files: <files> (Protected/Redline boundary touched | Contradicting product intent)
+  const cfMatch = /^Conflicted files:\s*(.+?)\s*\(([^)]+)\)$/i.exec(trimmed);
+  if (cfMatch) {
+    const files = cfMatch[1];
+    const reasonsZh = cfMatch[2]
+      .replace(/Protected\/Redline boundary touched/gi, '触碰受保护/红线边界')
+      .replace(/Contradicting product intent/gi, '核心产品意图冲突');
+    return `冲突文件：${files}（${reasonsZh}）`;
+  }
+  // merge_train.blood: Affects [<files>] in train sandbox; must pass full verification before landing.
+  const affMatch = /^Affects\s*\[([^\]]+)\]\s*in train sandbox; must pass full verification before landing\.?$/i.exec(trimmed);
+  if (affMatch) {
+    return `影响合流沙盒内的 [${affMatch[1]}]，落袋前必须通过完整验货。`;
+  }
+  // delivery_policy.blood: Protected path breaches (n): ... | Online-compat violations (m): ...
+  if (/Protected path breaches|Online-compat violations/i.test(trimmed)) {
+    return trimmed
+      .replace(/Protected path breaches\s*\((\d+)\):/gi, '受保护路径越界（$1 处）：')
+      .replace(/Online-compat violations\s*\((\d+)\):/gi, '线上兼容违规（$1 处）：')
+      .replace(/\s*\|\s*/g, '；');
+  }
+  // delivery_policy.blood: <n> downstream asset(s) coupled to unvalidated hypothesis: <assets>
+  const dsMatch = /^(\d+)\s+downstream asset\(s\) coupled to unvalidated hypothesis:\s*(.+)$/i.exec(trimmed);
+  if (dsMatch) {
+    return `${dsMatch[1]} 项下游资产依赖未验证假设：${dsMatch[2]}`;
+  }
+  // delivery_policy.blood: Shipping full implementation before locking '<hyp>' risks scrapping or rewriting: <assets>.
+  const shipMatch = /^Shipping full implementation before locking '([^']+)' risks scrapping or rewriting:\s*(.+?)\.?$/i.exec(trimmed);
+  if (shipMatch) {
+    return `在锁定假设「${shipMatch[1]}」前推进全量实现，可能面临废弃或重写：${shipMatch[2]}。`;
+  }
+  // delivery_policy.blood: Minimal: protects <assets> from wasted full-scale rework.
+  const minProtMatch = /^Minimal:\s*protects\s+(.+?)\s+from wasted full-scale rework\.?$/i.exec(trimmed);
+  if (minProtMatch) {
+    return `极小：保护 ${minProtMatch[1]}，避免盲目全量返工。`;
+  }
+  // delivery_policy.blood: High if hypothesis fails: may require reworking <assets>.
+  const hypFailMatch = /^High if hypothesis fails:\s*may require reworking\s+(.+?)\.?$/i.exec(trimmed);
+  if (hypFailMatch) {
+    return `若假设不成立则风险高：可能需要返工 ${hypFailMatch[1]}。`;
+  }
+
   if (/^High:\s*modifies protected boundary/i.test(trimmed)) {
     return '高：涉及受保护边界或核心契约。';
   }

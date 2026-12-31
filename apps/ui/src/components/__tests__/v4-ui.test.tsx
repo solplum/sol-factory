@@ -916,5 +916,29 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
     expect(localizeDecisionMeta('zh-CN', 'No code deleted; requires explicit human direction')).toBe(
       '不静默删代码，等待人工拍板',
     );
+    expect(
+      localizeDecisionMeta(
+        'zh-CN',
+        'Conflicted files: auth.py (Protected/Redline boundary touched | Contradicting product intent)',
+      ),
+    ).toBe('冲突文件：auth.py（触碰受保护/红线边界 | 核心产品意图冲突）');
+    expect(
+      localizeDecisionMeta(
+        'zh-CN',
+        'Overriding protected contracts can break live callers, require coordinated schema/API rollback, or force rework across dependent modules.',
+      ),
+    ).toContain('强行覆盖受保护契约');
+    expect(
+      localizeDecisionMeta(
+        'zh-CN',
+        'Minimal: protects checkout-ui from wasted full-scale rework.',
+      ),
+    ).toBe('极小：保护 checkout-ui，避免盲目全量返工。');
+    expect(
+      localizeDecisionMeta(
+        'zh-CN',
+        'High if hypothesis fails: may require reworking checkout-ui.',
+      ),
+    ).toBe('若假设不成立则风险高：可能需要返工 checkout-ui。');
   });
 });
