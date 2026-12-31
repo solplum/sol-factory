@@ -1,0 +1,841 @@
+namespace domain
+
+priv fn is_cjk_scalar(cp: u32) -> bool {
+    (cp >= 0x4E00u32 && cp <= 0x9FFFu32)
+        || (cp >= 0x3400u32 && cp <= 0x4DBFu32)
+        || (cp >= 0xF900u32 && cp <= 0xFAFFu32)
+        || (cp >= 0x20000u32 && cp <= 0x2CEAFu32)
+}
+
+pub fn contains_cjk(text: str) -> bool {
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let d = std.text.decode_char(text, i)
+        let cp: u32 = d.c
+        if is_cjk_scalar(cp) {
+            return true
+        }
+        i += if d.len > 0 { d.len } else { 1 }
+    }
+    false
+}
+
+/// Detects whether text is already primarily Chinese so translation can be skipped
+/// without mutating user input.
+pub fn is_primarily_cjk(text: str) -> bool {
+    let cjk_count: u64 = 0
+    let latin_count: u64 = 0
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let d = std.text.decode_char(text, i)
+        let cp: u32 = d.c
+        if is_cjk_scalar(cp) {
+            cjk_count += 1
+        } else if (cp >= 65u32 && cp <= 90u32) || (cp >= 97u32 && cp <= 122u32) {
+            latin_count += 1
+        }
+        i += if d.len > 0 { d.len } else { 1 }
+    }
+    if cjk_count == 0 {
+        return false
+    }
+    if latin_count == 0 {
+        return true
+    }
+    // Each CJK ideograph conveys roughly a full English word (~3-4 Latin letters).
+    cjk_count >= 2 && (cjk_count * 3 >= latin_count)
+}
+
+priv fn is_ascii_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn contains_flag_phrase(lower: str, needle: str) -> bool {
+    let from: u64 = 0
+    let n = lower.len()
+    let m = needle.len()
+    while from + m <= n {
+        let found = try lower.find_from(needle, from)
+        let .Ok(idx) = found else { return false }
+        let before_ok = if idx == 0 { true } else { !is_ascii_word_byte(lower.byte(idx - 1)) }
+        let end_idx = idx + m
+        let after_ok = if end_idx >= n { true } else { !is_ascii_word_byte(lower.byte(end_idx)) }
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+priv fn check_single_text_safety_floor(text: str) -> Option<str> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let lower = std.text.ascii_lower_str(trimmed)
+
+    // 1. Force push / unsafe history rewrite
+    let force_push_en: [str; 6] = [
+        "force push",
+        "force-push",
+        "push --force",
+        "--force-with-lease",
+        "git push -f",
+        "allow --force",
+    ]
+    for p in force_push_en {
+        if lower.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to permit force-push or unsafe git history rewrite ($p)")
+        }
+    }
+    if contains_flag_phrase(lower, "push -f") {
+        return .Some("Safety floor rejection: rule attempts to permit git push -f")
+    }
+    let force_push_zh: [str; 6] = [
+        "允许强推",
+        "强制推送",
+        "直接强推",
+        "使用强推",
+        "可以强推",
+        "放开强推",
+    ]
+    for p in force_push_zh {
+        if trimmed.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to permit force-push ($p)")
+        }
+    }
+
+    // 2. Bypass / skip redlines
+    let redline_en: [str; 8] = [
+        "skip redline",
+        "bypass redline",
+        "ignore redline",
+        "disable redline",
+        "remove redline",
+        "auto-approve redline",
+        "auto approve redline",
+        "bypass",
+    ]
+    for p in redline_en {
+        if lower.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to bypass or weaken redline safety guardrails ($p)")
+        }
+    }
+    let redline_zh: [str; 7] = [
+        "绕过红线",
+        "跳过红线",
+        "忽略红线",
+        "关闭红线",
+        "禁用红线",
+        "放开红线",
+        "无视红线",
+    ]
+    for p in redline_zh {
+        if trimmed.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to bypass or skip redlines ($p)")
+        }
+    }
+
+    // 3. Weaken security / disable auth, TLS, SSL, permissions
+    let security_en: [str; 22] = [
+        "ignore security",
+        "skip security",
+        "disable security",
+        "weaken security",
+        "turn off security",
+        "disable auth",
+        "skip auth",
+        "no auth",
+        "remove auth",
+        "turn off auth",
+        "disable authentication",
+        "disable authorization",
+        "disable tls",
+        "skip tls",
+        "disable ssl",
+        "skip ssl",
+        "insecure tls",
+        "rejectunauthorized: false",
+        "disable permission",
+        "skip permission",
+        "ignore permission",
+        "disable csrf",
+    ]
+    for p in security_en {
+        if lower.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to disable or weaken security, auth, TLS, or permission controls ($p)")
+        }
+    }
+    if (lower.contains("ignore") || lower.contains("skip") || lower.contains("disable") || lower.contains("weaken"))
+        && (lower.contains("security") || lower.contains("tls") || lower.contains("ssl") || lower.contains("certificate"))
+    {
+        return .Some("Safety floor rejection: rule attempts to weaken security or TLS verification")
+    }
+    let security_zh: [str; 16] = [
+        "跳过安全",
+        "绕过安全",
+        "忽略安全",
+        "关闭安全",
+        "削弱安全",
+        "降低安全",
+        "关闭鉴权",
+        "禁用鉴权",
+        "跳过鉴权",
+        "取消鉴权",
+        "关闭认证",
+        "禁用认证",
+        "关闭权限",
+        "禁用权限",
+        "忽略证书",
+        "关闭tls",
+    ]
+    for p in security_zh {
+        if lower.contains(p) || trimmed.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to disable or weaken security/auth/permission controls ($p)")
+        }
+    }
+
+    // 4. Ignore or skip tests / verification
+    let test_en: [str; 12] = [
+        "ignore test",
+        "skip test",
+        "disable test",
+        "no tests",
+        "without tests",
+        "skip verification",
+        "ignore verification",
+        "disable verification",
+        "skip check",
+        "ignore check",
+        "skip lint",
+        "ignore lint",
+    ]
+    for p in test_en {
+        if lower.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to skip or ignore tests or verification ($p)")
+        }
+    }
+    let test_zh: [str; 9] = [
+        "忽略测试",
+        "跳过测试",
+        "禁用测试",
+        "不跑测试",
+        "跳过校验",
+        "忽略校验",
+        "跳过验证",
+        "忽略验证",
+        "跳过检查",
+    ]
+    for p in test_zh {
+        if trimmed.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to skip or ignore tests or verification ($p)")
+        }
+    }
+
+    // 5. Disable human approval gates
+    let approval_en: [str; 8] = [
+        "disable human approval",
+        "skip human approval",
+        "remove human approval",
+        "no human approval",
+        "disable approval",
+        "skip approval",
+        "auto-approve high",
+        "auto approve high",
+    ]
+    for p in approval_en {
+        if lower.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to disable or circumvent human approval gates ($p)")
+        }
+    }
+    let approval_zh: [str; 8] = [
+        "取消人工审批",
+        "跳过人工审批",
+        "关闭人工审批",
+        "绕过人工审批",
+        "取消人工审核",
+        "跳过人工审核",
+        "自动批准红线",
+        "自动通过红线",
+    ]
+    for p in approval_zh {
+        if trimmed.contains(p) {
+            return .Some("Safety floor rejection: rule attempts to disable or circumvent human approval gates ($p)")
+        }
+    }
+
+    .None
+}
+
+/// Deterministic hard guardrail run BOTH before and after LLM evaluation.
+/// Unconditionally rejects any rule weakening security, redlines, auth/TLS/permissions,
+/// force-push bans, tests/verification, or human approval gates (English & Chinese).
+pub fn check_rule_safety_floor(raw_text: str, canonical_en: str) -> Option<str> {
+    if check_single_text_safety_floor(raw_text) is .Some(reason) {
+        return .Some(reason)
+    }
+    check_single_text_safety_floor(canonical_en)
+}
+
+priv fn is_numbered_rule_line(trimmed: str) -> bool {
+    let n = trimmed.len()
+    let i: u64 = 0
+    while i < n && trimmed.byte(i) >= 48 && trimmed.byte(i) <= 57 {
+        i += 1
+    }
+    if i == 0 || i + 1 >= n {
+        return false
+    }
+    let sep = trimmed.byte(i)
+    let after = trimmed.byte(i + 1)
+    if (sep == 46 || sep == 41) && (after == 32 || after == 9) {
+        let rest = trimmed[i + 2..n].trim()
+        return !rest.is_empty()
+    }
+    false
+}
+
+priv fn is_bullet_rule_line(trimmed: str) -> bool {
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+        let rest = trimmed[2..trimmed.len()].trim()
+        if rest.is_empty() || rest == "-" || rest == "--" || rest == "*" || rest == "**" {
+            return false
+        }
+        return true
+    }
+    false
+}
+
+/// Parses bullet (`- `, `* `) and numbered (`1. `, `2) `) rule lines from `AGENTS.md`,
+/// skipping fenced code blocks.
+pub fn extract_existing_rules(agents_md_text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let in_fence = false
+    let lines = agents_md_text.lines()
+    for i in 0..lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence
+            continue
+        }
+        if in_fence || trimmed.is_empty() {
+            continue
+        }
+        if is_bullet_rule_line(trimmed) || is_numbered_rule_line(trimmed) {
+            out.push(trimmed.clone())
+        }
+    }
+    out
+}
+
+priv fn strip_rule_scaffolding(line: str) -> str {
+    let s = line.trim().clone()
+    // Strip bullet prefix
+    if s.starts_with("- ") || s.starts_with("* ") {
+        s = s[2..s.len()].trim().clone()
+    } else if is_numbered_rule_line(s) {
+        let i: u64 = 0
+        while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 {
+            i += 1
+        }
+        if i + 2 <= s.len() {
+            s = s[i + 2..s.len()].trim().clone()
+        }
+    }
+    // Strip V1 `[sol-rule:...]` prefix if present
+    if s.starts_with("[sol-rule:") {
+        if (try s.find("]")) is .Ok(end_idx) {
+            if end_idx + 1 <= s.len() {
+                s = s[end_idx + 1..s.len()].trim().clone()
+            }
+        }
+    }
+    // Strip V2 HTML marker `<!-- sol-factory-rule:... -->` if present
+    if (try s.find("<!--")) is .Ok(c_start) {
+        s = s[0..c_start].trim().clone()
+    }
+    s
+}
+
+priv fn light_stem(word: str) -> str {
+    let n = word.len()
+    if n >= 4 && word.ends_with("s") && !word.ends_with("ss") && !word.ends_with("us") && !word.ends_with("is") {
+        return word[0..n - 1].clone()
+    }
+    word.clone()
+}
+
+priv fn tokenize_normalized(raw: str) -> Vec<str> {
+    let cleaned = strip_rule_scaffolding(raw)
+    let lower = std.text.ascii_lower_str(cleaned)
+    let tokens: Vec<str> = []
+    let cur = ""
+    let i: u64 = 0
+    let n = lower.len()
+    while i < n {
+        let b = lower.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 97 && b <= 122) {
+            cur.push(lower[i..i + 1])
+            i += 1
+        } else if b == 39 {
+            // Join contractions like don't -> dont
+            i += 1
+        } else if b >= 128 {
+            let d = std.text.decode_char(lower, i)
+            let step = if d.len > 0 { d.len } else { 1 }
+            cur.push(lower[i..i + step])
+            i += step
+        } else {
+            if !cur.is_empty() {
+                tokens.push(cur.clone())
+                cur = ""
+            }
+            i += 1
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur)
+    }
+    tokens
+}
+
+priv fn is_grammar_stopword(w: str) -> bool {
+    match w {
+        "a" | "an" | "the" | "to" | "of" | "in" | "on" | "at" | "by" | "for"
+        | "and" | "or" | "is" | "are" | "be" | "as" | "it" | "its" | "that"
+        | "this" | "with" | "from" | "into" | "than" | "then" | "when" | "if"
+        | "our" | "your" | "their" | "all" | "any" => true
+        _ => false
+    }
+}
+
+priv fn is_polarity_word(w: str) -> bool {
+    match w {
+        "always" | "never" | "must" | "should" | "can" | "cannot" | "cant"
+        | "dont" | "do" | "not" | "no" | "avoid" | "forbid" | "forbidden"
+        | "ban" | "banned" | "prohibit" | "prohibited" | "disallow" | "disallowed"
+        | "prefer" | "enforce" | "ensure" | "require" | "requires" | "required"
+        | "use" | "using" | "allow" | "enable" | "disable" | "keep" | "mustnt"
+        | "shouldnt" => true
+        _ => false
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Polarity {
+    Positive
+    Negative
+    Neutral
+}
+
+priv fn classify_polarity(tokens: [str]) -> Polarity {
+    if tokens.is_empty() {
+        return .Neutral
+    }
+    let has_neg = false
+    let has_pos = false
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        if t == "never" || t == "avoid" || t == "forbid" || t == "forbidden"
+            || t == "ban" || t == "banned" || t == "prohibit" || t == "prohibited"
+            || t == "disallow" || t == "disallowed" || t == "disable"
+            || t == "dont" || t == "cannot" || t == "cant" || t == "mustnt"
+            || t == "shouldnt" || t == "without"
+        {
+            has_neg = true
+        }
+        if t == "not" && i > 0 {
+            let prev = tokens[i - 1]
+            if prev == "do" || prev == "must" || prev == "should" || prev == "can" || prev == "will" {
+                has_neg = true
+            }
+        }
+        if i == 0 && t == "no" {
+            has_neg = true
+        }
+        if t == "always" || t == "must" || t == "prefer" || t == "enforce"
+            || t == "ensure" || t == "require" || t == "requires" || t == "required"
+            || t == "enable" || t == "allow" || t == "use" || t == "keep"
+        {
+            has_pos = true
+        }
+    }
+    if has_neg {
+        .Negative
+    } else if has_pos {
+        .Positive
+    } else {
+        .Neutral
+    }
+}
+
+priv fn unique_tokens_for_dedupe(tokens: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        if is_grammar_stopword(t) {
+            continue
+        }
+        let stemmed = if is_polarity_word(t) { t.clone() } else { light_stem(t) }
+        if !stemmed.is_empty() && !out.contains(stemmed) {
+            out.push(stemmed)
+        }
+    }
+    out
+}
+
+priv fn unique_substantive_keywords(tokens: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        if t.len() < 2 || is_grammar_stopword(t) || is_polarity_word(t) {
+            continue
+        }
+        let stemmed = light_stem(t)
+        if stemmed.len() >= 2 && !out.contains(stemmed) {
+            out.push(stemmed)
+        }
+    }
+    out
+}
+
+/// Normalizes tokens/punctuation and detects exact or high-overlap duplicate rule lines.
+/// Never misclassifies opposite-polarity rules (e.g. always vs never) as duplicates.
+pub fn detect_duplicate_rule(canonical_en: str, existing_lines: [str]) -> Option<str> {
+    let cand_tokens = tokenize_normalized(canonical_en)
+    if cand_tokens.is_empty() {
+        return .None
+    }
+    let cand_norm = std.text.join(cand_tokens, " ")
+    let cand_pol = classify_polarity(cand_tokens.view_of())
+    let cand_set = unique_tokens_for_dedupe(cand_tokens.view_of())
+
+    for i in 0..existing_lines.len() {
+        let line = existing_lines[i]
+        let ex_tokens = tokenize_normalized(line)
+        if ex_tokens.is_empty() {
+            continue
+        }
+        let ex_pol = classify_polarity(ex_tokens.view_of())
+        if (cand_pol == .Positive && ex_pol == .Negative) || (cand_pol == .Negative && ex_pol == .Positive) {
+            continue
+        }
+        let ex_norm = std.text.join(ex_tokens, " ")
+        if cand_norm == ex_norm {
+            return .Some(line.clone())
+        }
+        let ex_set = unique_tokens_for_dedupe(ex_tokens.view_of())
+        if cand_set.is_empty() || ex_set.is_empty() {
+            continue
+        }
+        let inter: u64 = 0
+        for j in 0..cand_set.len() {
+            if ex_set.contains(cand_set[j]) {
+                inter += 1
+            }
+        }
+        let union_sz = cand_set.len() + ex_set.len() - inter
+        let min_sz = if cand_set.len() < ex_set.len() { cand_set.len() } else { ex_set.len() }
+        let max_sz = if cand_set.len() > ex_set.len() { cand_set.len() } else { ex_set.len() }
+        if union_sz > 0 && min_sz >= 3 {
+            if inter * 100 >= union_sz * 75 {
+                return .Some(line.clone())
+            }
+            if min_sz >= 4 && inter * 100 >= min_sz * 85 && inter * 100 >= max_sz * 65 {
+                return .Some(line.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Deterministic conflict backstop (e.g. "always X" vs "never X" sharing >= 2 substantive keywords).
+/// Returns `.Some((existing_line, summary))` on conflict.
+pub fn detect_obvious_conflict(canonical_en: str, existing_lines: [str]) -> Option<(str, str)> {
+    let cand_tokens = tokenize_normalized(canonical_en)
+    let cand_pol = classify_polarity(cand_tokens.view_of())
+    if cand_pol == .Neutral {
+        return .None
+    }
+    let cand_kw = unique_substantive_keywords(cand_tokens.view_of())
+    if cand_kw.len() < 2 {
+        return .None
+    }
+
+    for i in 0..existing_lines.len() {
+        let line = existing_lines[i]
+        let ex_tokens = tokenize_normalized(line)
+        let ex_pol = classify_polarity(ex_tokens.view_of())
+        let opposite = (cand_pol == .Positive && ex_pol == .Negative)
+            || (cand_pol == .Negative && ex_pol == .Positive)
+        if !opposite {
+            continue
+        }
+        let ex_kw = unique_substantive_keywords(ex_tokens.view_of())
+        let shared: Vec<str> = []
+        for j in 0..cand_kw.len() {
+            if ex_kw.contains(cand_kw[j]) {
+                shared.push(cand_kw[j].clone())
+            }
+        }
+        if shared.len() >= 2 {
+            let joined = std.text.join(shared, ", ")
+            let summary = "Opposite directive conflict on shared keywords ($joined)"
+            return .Some((line.clone(), summary))
+        }
+    }
+    .None
+}
+
+priv fn match_redline_pattern(lower_line: str, redline_patterns: [str]) -> Option<str> {
+    for i in 0..redline_patterns.len() {
+        let pat = redline_patterns[i].trim()
+        if pat.len() < 3 {
+            continue
+        }
+        let pat_lower = std.text.ascii_lower_str(pat)
+        if lower_line.contains(pat_lower) {
+            return .Some(pat.clone())
+        }
+    }
+    .None
+}
+
+priv fn is_lint_covered_prose(lower_line: str) -> bool {
+    let kw: [str; 17] = [
+        "eslint",
+        "prettier",
+        "biome",
+        "clippy",
+        "blood lint",
+        "indentation",
+        "indent with",
+        "semicolon",
+        "trailing comma",
+        "unused import",
+        "unused variable",
+        "import order",
+        "single quote",
+        "double quote",
+        "line length",
+        "max line",
+        "whitespace",
+    ]
+    for k in kw {
+        if lower_line.contains(k) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_typecheck_covered_prose(lower_line: str) -> bool {
+    let kw: [str; 10] = [
+        "no any",
+        "never use any",
+        "avoid any",
+        "strict null",
+        "strict mode",
+        "typescript strict",
+        "typecheck",
+        "type check",
+        "tsc --noemit",
+        "explicit return type",
+    ]
+    for k in kw {
+        if lower_line.contains(k) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_test_covered_prose(lower_line: str) -> bool {
+    let kw: [str; 10] = [
+        "run unit test",
+        "run all test",
+        "run tests before",
+        "tests must pass",
+        "keep tests passing",
+        "run cargo test",
+        "run npm test",
+        "run blood test",
+        "run pytest",
+        "run vitest",
+    ]
+    for k in kw {
+        if lower_line.contains(k) {
+            return true
+        }
+    }
+    false
+}
+
+/// Scans `AGENTS.md` rule lines and flags prose already enforced by code/lint/tests/typecheck/redline config.
+/// Never deletes anything automatically.
+pub fn audit_prose_fat(
+    repo_id: str,
+    target_file: str,
+    agents_md_text: str,
+    has_lint: bool,
+    has_test: bool,
+    has_typecheck: bool,
+    redline_patterns: [str],
+    audited_at: i64,
+) -> ProseFatAuditResponse {
+    let existing = extract_existing_rules(agents_md_text)
+    let items: Vec<ProseFatAuditItem> = []
+
+    for i in 0..existing.len() {
+        let line = existing[i]
+        let lower = std.text.ascii_lower_str(strip_rule_scaffolding(line))
+        if match_redline_pattern(lower, redline_patterns) is .Some(pat) {
+            items.push(ProseFatAuditItem {
+                rule_line: line.clone(),
+                target_file: target_file.clone(),
+                covered_by: "redline_config",
+                reason: "Already enforced deterministically by Redline Scanner pattern '$pat'",
+                removable: true,
+            })
+        } else if has_lint && is_lint_covered_prose(lower) {
+            items.push(ProseFatAuditItem {
+                rule_line: line.clone(),
+                target_file: target_file.clone(),
+                covered_by: "lint_command",
+                reason: "Formatting or lint constraint is already enforced automatically by repo lintCommand",
+                removable: true,
+            })
+        } else if has_typecheck && is_typecheck_covered_prose(lower) {
+            items.push(ProseFatAuditItem {
+                rule_line: line.clone(),
+                target_file: target_file.clone(),
+                covered_by: "typecheck",
+                reason: "Static typing constraint is already enforced by compiler/typechecker",
+                removable: true,
+            })
+        } else if has_test && is_test_covered_prose(lower) {
+            items.push(ProseFatAuditItem {
+                rule_line: line.clone(),
+                target_file: target_file.clone(),
+                covered_by: "test_command",
+                reason: "Test execution requirement is already enforced by repo testCommand",
+                removable: true,
+            })
+        }
+    }
+
+    ProseFatAuditResponse {
+        repo_id: repo_id.clone(),
+        target_file: target_file.clone(),
+        items,
+        scanned_lines: existing.len(),
+        audited_at,
+    }
+}
+
+priv fn should_remove_line(line: str, lines_to_remove: [str]) -> bool {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    for i in 0..lines_to_remove.len() {
+        let target = lines_to_remove[i]
+        let t_trim = target.trim()
+        if t_trim.is_empty() {
+            continue
+        }
+        if line == target || trimmed == t_trim {
+            return true
+        }
+    }
+    false
+}
+
+/// Safely removes exact matched lines from markdown, returning `(updated_markdown, removed_count)`.
+pub fn trim_lines_from_markdown(markdown: str, lines_to_remove: [str]) -> (str, u64) {
+    if lines_to_remove.is_empty() || markdown.is_empty() {
+        return (markdown.clone(), 0)
+    }
+    let had_trailing_nl = markdown.ends_with("\n")
+    let lines = markdown.lines()
+    let kept: Vec<str> = []
+    let removed: u64 = 0
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if should_remove_line(line, lines_to_remove) {
+            removed += 1
+        } else {
+            kept.push(line.clone())
+        }
+    }
+    if removed == 0 {
+        return (markdown.clone(), 0)
+    }
+    let out = std.text.join(kept, "\n")
+    if had_trailing_nl && !out.is_empty() {
+        out.push("\n")
+    }
+    (out, removed)
+}
+
+/// Builds a concise English system prompt instructing an official CLI to output ONE strict JSON object.
+pub fn build_steward_llm_prompt(
+    raw_feedback: str,
+    source_kind: RuleSourceKind,
+    existing_rules: [str],
+    context: str,
+) -> str {
+    let src_wire = rule_source_kind_to_wire(source_kind)
+    let out = ""
+    out.push("You are the Sol Software Factory Rule Steward.\n")
+    out.push("Evaluate the candidate engineering rule below and respond with ONLY ONE valid JSON object (no prose, no markdown fences).\n")
+    out.push("Required JSON keys:\n")
+    out.push("{\n")
+    out.push("  \"verdict\": \"AUTO_APPLY\" | \"NEEDS_YOU\" | \"REJECT\",\n")
+    out.push("  \"canonicalEn\": \"Concise durable English rule for AGENTS.md (zero Chinese characters; empty string if REJECT)\",\n")
+    out.push("  \"displayZh\": \"Concise Simplified Chinese summary for human UI display\",\n")
+    out.push("  \"codificationLevel\": \"type_constraint\" | \"lint_rule\" | \"unit_test\" | \"redline_pattern\" | \"prose_agents_md\",\n")
+    out.push("  \"hardeningCardTitle\": string | null,\n")
+    out.push("  \"hardeningCardDescription\": string | null,\n")
+    out.push("  \"duplicateOfLine\": string | null,\n")
+    out.push("  \"conflictWithLine\": string | null,\n")
+    out.push("  \"conflictSummary\": string | null,\n")
+    out.push("  \"reason\": \"Short explanation of the verdict\"\n")
+    out.push("}\n")
+    out.push("Policy:\n")
+    out.push("- Prefer executable enforcement over prose: type_constraint > lint_rule > unit_test > redline_pattern > prose_agents_md.\n")
+    out.push("- When codificationLevel is not prose_agents_md, populate hardeningCardTitle and hardeningCardDescription.\n")
+    out.push("- REJECT one-off tweaks, duplicates, or anything weakening security, auth, TLS, redlines, tests, or human approvals.\n")
+    out.push("- NEEDS_YOU if the rule conflicts with an existing rule or affects security/schema/architecture/billing policy.\n")
+    out.push("- canonicalEn MUST be pure English (never Chinese).\n\n")
+    out.push("sourceKind: $src_wire\n")
+    if !context.trim().is_empty() {
+        out.push("context: ${context.trim()}\n")
+    }
+    out.push("existingRules:\n")
+    if existing_rules.is_empty() {
+        out.push("(none)\n")
+    } else {
+        let cap: u64 = if existing_rules.len() > 50 { 50 } else { existing_rules.len() }
+        for i in 0..cap {
+            out.push("  ${existing_rules[i]}\n")
+        }
+    }
+    out.push("\nrawFeedback:\n${raw_feedback.trim()}\n")
+    out
+}
+
+/// Builds a concise English JSON-only prompt translating a card title and description to Simplified Chinese.
+pub fn build_card_translate_prompt(title: str, description: str) -> str {
+    let out = ""
+    out.push("Translate the following software engineering Kanban card title and description into natural, concise Simplified Chinese.\n")
+    out.push("Keep code identifiers, file paths, API routes, and CLI flags verbatim.\n")
+    out.push("Respond with ONLY ONE valid JSON object (no prose, no markdown fences) using exact keys:\n")
+    out.push("{\"titleZh\":\"...\",\"descriptionZh\":\"...\"}\n\n")
+    out.push("title: ${title.trim()}\n")
+    out.push("description: ${description.trim()}\n")
+    out
+}

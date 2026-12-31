@@ -1,0 +1,102 @@
+namespace server
+
+test "v2 steward codecs emit exact camelCase contract keys and decode request payloads" {
+    let proposal = domain.HardeningCardProposal {
+        title: "Add SQLite param lint",
+        description: "Ban interpolated SQL strings",
+        codification_level: .LintRule,
+        created_card_id: .Some("card_55"),
+    }
+    let hp_json = encode_hardening_proposal(proposal)
+    let hp_b = std.bytes.of_str(hp_json)
+    let hp_c = std.json.Cursor.new(hp_b.view_of())
+    std.test.assert_eq("hp title", hp_c.str_or("title", "") ?? "", "Add SQLite param lint")
+    std.test.assert_eq("hp desc", hp_c.str_or("description", "") ?? "", "Ban interpolated SQL strings")
+    std.test.assert_eq("hp level", hp_c.str_or("codificationLevel", "") ?? "", "lint_rule")
+    assert (hp_c.opt_str("createdCardId") ?? .None) == .Some("card_55")
+
+    let audit = domain.ProseFatAuditResponse {
+        repo_id: "repo_1",
+        target_file: "AGENTS.md",
+        items: [
+            domain.ProseFatAuditItem {
+                rule_line: "- Use prettier formatting",
+                target_file: "AGENTS.md",
+                covered_by: "lint_command",
+                reason: "Already enforced by lintCommand",
+                removable: true,
+            },
+        ],
+        scanned_lines: 5,
+        audited_at: 123456,
+    }
+    let audit_json = encode_prose_fat_audit_response(audit)
+    let ab = std.bytes.of_str(audit_json)
+    let ac = std.json.Cursor.new(ab.view_of())
+    std.test.assert_eq("repoId", ac.str_or("repoId", "") ?? "", "repo_1")
+    std.test.assert_eq("targetFile", ac.str_or("targetFile", "") ?? "", "AGENTS.md")
+    std.test.assert_eq("scannedLines", ac.u64_or("scannedLines", 0) ?? 0, 5u64)
+    std.test.assert_eq("auditedAt", ac.i64_or("auditedAt", 0) ?? 0, 123456)
+    let .Some(items_c) = (ac.opt_field("items") ?? .None) else {
+        assert false
+        return
+    }
+    let cur = items_c
+    let .Some(item0) = (cur.next_elem() ?? .None) else {
+        assert false
+        return
+    }
+    std.test.assert_eq("ruleLine", item0.str_or("ruleLine", "") ?? "", "- Use prettier formatting")
+    std.test.assert_eq("coveredBy", item0.str_or("coveredBy", "") ?? "", "lint_command")
+    assert (item0.bool_or("removable", false) ?? false)
+
+    let rule = domain.MemoryRule {
+        id: "rule_1",
+        repo_id: .Some("repo_1"),
+        factory_id: .Some("fac_1"),
+        source_card_id: .None,
+        rule_text: "Always validate inputs",
+        target_file: .Some("AGENTS.md"),
+        verdict: .AutoApply,
+        reason: "Clear convention",
+        status: .Active,
+        applied_patch: .Some("- Always validate inputs <!-- sol-factory-rule:rule_1 -->\n"),
+        created_at: 999,
+    }
+    let meta = domain.RuleV2Meta {
+        rule_id: "rule_1",
+        canonical_en: .Some("Always validate API inputs"),
+        display_zh: .Some("始终校验 API 输入"),
+        source_kind: .RepeatedBreakerFail,
+        codification_level: .Some(.LintRule),
+        conflict_with_rule_id: .None,
+        conflict_summary: .None,
+        duplicate_of_rule_id: .None,
+        hardening_proposal: .Some(proposal),
+        llm_engine: .Some("codex"),
+    }
+    let full_rule_json = encode_rule_with_v2(rule, meta)
+    let rb = std.bytes.of_str(full_rule_json)
+    let rc = std.json.Cursor.new(rb.view_of())
+    assert (rc.opt_str("canonicalEn") ?? .None) == .Some("Always validate API inputs")
+    assert (rc.opt_str("displayZh") ?? .None) == .Some("始终校验 API 输入")
+    std.test.assert_eq("sourceKind", rc.str_or("sourceKind", "") ?? "", "repeated_breaker_fail")
+    assert (rc.opt_str("codificationLevel") ?? .None) == .Some("lint_rule")
+    assert (rc.opt_str("llmEngine") ?? .None) == .Some("codex")
+    assert (rc.opt_field("hardeningProposal") ?? .None).is_some()
+
+    // Request payload decoders
+    let rc_body = std.bytes.of_str("{\"resolution\":\"merge\",\"mergedCanonicalEn\":\"Use strict types\",\"mergedDisplayZh\":\"使用严格类型\"}")
+    let rc_req = decode_resolve_rule_conflict_req(rc_body.view_of())
+    std.test.assert_eq("resolution", rc_req.resolution, "merge")
+    assert rc_req.merged_canonical_en == .Some("Use strict types")
+    assert rc_req.merged_display_zh == .Some("使用严格类型")
+
+    let trim_body = std.bytes.of_str("{\"targetFile\":\"CLAUDE.md\",\"linesToRemove\":[\"- line A\",\"- line B\"]}")
+    let trim_req = decode_rule_fat_trim_req(trim_body.view_of())
+    std.test.assert_eq("trim target", trim_req.target_file, "CLAUDE.md")
+    std.test.assert_eq("trim len", trim_req.lines_to_remove.len(), 2u64)
+
+    let sk_body = std.bytes.of_str("{\"sourceKind\":\"post_merge_rollback\"}")
+    assert decode_rule_source_kind(sk_body.view_of(), .Manual) == .PostMergeRollback
+}

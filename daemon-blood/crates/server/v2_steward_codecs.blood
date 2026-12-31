@@ -1,0 +1,177 @@
+namespace server
+
+// Pure JSON encoders & decoders for Rule Steward V2 and Dual-Track Translation Cache.
+// Exact camelCase keys matching contracts/types.ts and contracts/daemon-api.md.
+// Self-contained and independent of v2_kernel_codecs.blood.
+
+pub fn encode_hardening_proposal(p: domain.HardeningCardProposal) -> str {
+    let out = "{"
+    out.push("\"title\":${j_str(p.title)},")
+    out.push("\"description\":${j_str(p.description)},")
+    out.push("\"codificationLevel\":${j_str(domain.codification_level_to_wire(p.codification_level))},")
+    out.push("\"createdCardId\":${j_opt_str(p.created_card_id)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_prose_fat_audit_item(item: domain.ProseFatAuditItem) -> str {
+    let out = "{"
+    out.push("\"ruleLine\":${j_str(item.rule_line)},")
+    out.push("\"targetFile\":${j_str(item.target_file)},")
+    out.push("\"coveredBy\":${j_str(item.covered_by)},")
+    out.push("\"reason\":${j_str(item.reason)},")
+    out.push("\"removable\":${j_bool(item.removable)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_prose_fat_audit_response(resp: domain.ProseFatAuditResponse) -> str {
+    let items_json = "["
+    let first = true
+    for i in 0..resp.items.len() {
+        if !first { items_json.push(",") }
+        items_json.push(encode_prose_fat_audit_item(resp.items[i]))
+        first = false
+    }
+    items_json.push("]")
+    let out = "{"
+    out.push("\"repoId\":${j_str(resp.repo_id)},")
+    out.push("\"targetFile\":${j_str(resp.target_file)},")
+    out.push("\"items\":$items_json,")
+    out.push("\"scannedLines\":${resp.scanned_lines},")
+    out.push("\"auditedAt\":${resp.audited_at}")
+    out.push("}")
+    out
+}
+
+/// Appends V2 Rule Steward fields (with leading commas) into an open `MemoryRule` JSON object.
+pub fn push_rule_v2_fields(mut out: str, m: domain.RuleV2Meta) {
+    let cod_json = match m.codification_level {
+        .Some(c) => j_str(domain.codification_level_to_wire(c))
+        .None => "null"
+    }
+    let hp_json = match m.hardening_proposal {
+        .Some(p) => encode_hardening_proposal(p)
+        .None => "null"
+    }
+    out.push(",\"canonicalEn\":${j_opt_str(m.canonical_en)}")
+    out.push(",\"displayZh\":${j_opt_str(m.display_zh)}")
+    out.push(",\"sourceKind\":${j_str(domain.rule_source_kind_to_wire(m.source_kind))}")
+    out.push(",\"codificationLevel\":$cod_json")
+    out.push(",\"conflictWithRuleId\":${j_opt_str(m.conflict_with_rule_id)}")
+    out.push(",\"conflictSummary\":${j_opt_str(m.conflict_summary)}")
+    out.push(",\"duplicateOfRuleId\":${j_opt_str(m.duplicate_of_rule_id)}")
+    out.push(",\"hardeningProposal\":$hp_json")
+    out.push(",\"llmEngine\":${j_opt_str(m.llm_engine)}")
+}
+
+/// Encodes a complete `MemoryRule` object including all V1 and V2 fields.
+pub fn encode_rule_with_v2(r: domain.MemoryRule, m: domain.RuleV2Meta) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(r.id)},")
+    out.push("\"repoId\":${j_opt_str(r.repo_id)},")
+    out.push("\"factoryId\":${j_opt_str(r.factory_id)},")
+    out.push("\"sourceCardId\":${j_opt_str(r.source_card_id)},")
+    out.push("\"ruleText\":${j_str(r.rule_text)},")
+    out.push("\"targetFile\":${j_opt_str(r.target_file)},")
+    out.push("\"verdict\":${j_str(domain.rule_verdict_to_wire(r.verdict))},")
+    out.push("\"reason\":${j_str(r.reason)},")
+    out.push("\"status\":${j_str(domain.rule_status_to_wire(r.status))},")
+    out.push("\"appliedPatch\":${j_opt_str(r.applied_patch)},")
+    out.push("\"createdAt\":${r.created_at}")
+    push_rule_v2_fields(mut out, m)
+    out.push("}")
+    out
+}
+
+pub fn encode_fat_trim_response(removed_count: u64, target_file: str) -> str {
+    "{\"ok\":true,\"removedCount\":$removed_count,\"targetFile\":${j_str(target_file)}}"
+}
+
+pub fn encode_translation_ready_event(
+    card_id: str,
+    title_zh: Option<str>,
+    description_zh: Option<str>,
+    status: domain.TranslationStatus,
+) -> str {
+    "{\"cardId\":${j_str(card_id)},\"titleZh\":${j_opt_str(title_zh)},\"descriptionZh\":${j_opt_str(description_zh)},\"translationStatus\":${j_str(domain.translation_status_to_wire(status))}}"
+}
+
+// --- Steward Request Payload Decoders ---
+
+@derive(Eq, Show)
+pub struct ResolveRuleConflictRequest {
+    pub resolution: str
+    pub merged_canonical_en: Option<str>
+    pub merged_display_zh: Option<str>
+}
+
+pub fn decode_resolve_rule_conflict_req(body: [u8]) -> ResolveRuleConflictRequest {
+    ResolveRuleConflictRequest {
+        resolution: json_str_or(body, "resolution", "").trim().clone(),
+        merged_canonical_en: json_opt_str(body, "mergedCanonicalEn"),
+        merged_display_zh: json_opt_str(body, "mergedDisplayZh"),
+    }
+}
+
+@derive(Eq, Show)
+pub struct RuleFatAuditRequest {
+    pub target_file: str
+}
+
+pub fn decode_rule_fat_audit_req(body: [u8]) -> RuleFatAuditRequest {
+    let tf = json_str_or(body, "targetFile", "AGENTS.md").trim().clone()
+    RuleFatAuditRequest {
+        target_file: if tf.is_empty() { "AGENTS.md" } else { tf },
+    }
+}
+
+@derive(Eq, Show)
+pub struct RuleFatTrimRequest {
+    pub target_file: str
+    pub lines_to_remove: Vec<str>
+}
+
+pub fn decode_rule_fat_trim_req(body: [u8]) -> RuleFatTrimRequest {
+    let tf = json_str_or(body, "targetFile", "AGENTS.md").trim().clone()
+    RuleFatTrimRequest {
+        target_file: if tf.is_empty() { "AGENTS.md" } else { tf },
+        lines_to_remove: json_str_vec(body, "linesToRemove") ?? [],
+    }
+}
+
+@derive(Eq, Show)
+pub struct CreateHardeningCardRequest {
+    pub factory_id: str
+}
+
+pub fn decode_create_hardening_card_req(body: [u8]) -> CreateHardeningCardRequest {
+    CreateHardeningCardRequest {
+        factory_id: json_str_or(body, "factoryId", "").trim().clone(),
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct TranslateCardRequest {
+    pub force: bool
+}
+
+pub fn decode_translate_card_req(body: [u8]) -> TranslateCardRequest {
+    TranslateCardRequest {
+        force: json_bool_or(body, "force", false),
+    }
+}
+
+pub fn decode_rule_source_kind(body: [u8], fallback: domain.RuleSourceKind) -> domain.RuleSourceKind {
+    match json_opt_str(body, "sourceKind") {
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            if trimmed.is_empty() {
+                fallback
+            } else {
+                domain.rule_source_kind_from_wire(trimmed)
+            }
+        }
+        .None => fallback
+    }
+}
