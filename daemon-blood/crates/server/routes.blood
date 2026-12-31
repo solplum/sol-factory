@@ -214,7 +214,39 @@ fn load_breaker_json_for_card(mut st: DaemonState, card_id: str) -> str needs { 
     "null"
 }
 
-fn load_diff_patch_for_card(mut st: DaemonState, card: domain.Card) -> str needs { std.sys.Fs, std.sys.Process } {
+pub fn normalize_lead_avatar(lead_name: str, lead_avatar: str) -> str {
+    let av_lower = std.text.ascii_lower_str(lead_avatar.trim())
+    let name_lower = std.text.ascii_lower_str(lead_name.trim())
+    if av_lower.is_empty() {
+        return if name_lower.is_empty() { "daifuku" } else { name_lower }
+    }
+    if av_lower == "daifuku" && (name_lower == "matcha" || name_lower == "crumb" || name_lower == "gyoza" || name_lower == "katsu") {
+        return name_lower
+    }
+    av_lower
+}
+
+pub fn lead_avatar_color(avatar: str) -> str {
+    match std.text.ascii_lower_str(avatar.trim()) {
+        "daifuku" => "#F97316"
+        "crumb" => "#F59E0B"
+        "matcha" => "#22C55E"
+        "gyoza" => "#38BDF8"
+        "katsu" => "#A78BFA"
+        _ => "#F97316"
+    }
+}
+
+fn local_date_from_ms(ms: i64) -> Option<std.time.Date> needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: ms * 1_000_000 }
+    if (try std.time.local(ts)) is .Ok(dt) {
+        .Some(dt.date)
+    } else {
+        .None
+    }
+}
+
+fn load_diff_patch_for_card(mut st: DaemonState, card: domain.Card) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let arts = db.list_artifacts_for_card(mut st.store, card.id) ?? []
     for a in arts {
         if a.kind == .DiffPatch {
@@ -225,13 +257,21 @@ fn load_diff_patch_for_card(mut st: DaemonState, card: domain.Card) -> str needs
         }
     }
     if card.worktree_path is .Some(wt) {
-        let base_ref = if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
-            repo.default_branch
+        if card.sandbox_mode == .Some("apfs_sandbox") {
+            if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
+                if (try git_ops.diff_sandbox(repo.root_path, wt, card.external_changes.view_of())) is .Ok(diff) {
+                    return diff
+                }
+            }
         } else {
-            "main"
-        }
-        if (try git_ops.git_diff_text(wt, base_ref)) is .Ok(diff) {
-            return diff
+            let base_ref = if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
+                repo.default_branch
+            } else {
+                "main"
+            }
+            if (try git_ops.git_diff_text(wt, base_ref)) is .Ok(diff) {
+                return diff
+            }
         }
     }
     ""
@@ -243,7 +283,7 @@ fn merge_single_card(
     actor: str,
     explicit_confirm: bool,
     from_bulk_approve_all: bool,
-) -> (Option<domain.Card>, Option<(u16, str, str)>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+) -> (Option<domain.Card>, Option<(u16, str, str)>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if from_bulk_approve_all && card.risk_level == .HighRedline {
         return (.None, .Some((403, "redline_blocked", "Approve-all cannot approve high_redline cards")))
     }
@@ -278,6 +318,10 @@ fn merge_single_card(
         assigned_role: card.assigned_role.clone(),
         worktree_path: card.worktree_path.clone(),
         branch_name: card.branch_name.clone(),
+        sandbox_mode: card.sandbox_mode.clone(),
+        snapshot_path: card.snapshot_path.clone(),
+        external_changes: card.external_changes.clone(),
+        sub_repo_commits: card.sub_repo_commits.clone(),
         risk_level: card.risk_level,
         risk_reasons: card.risk_reasons.clone(),
         retry_count: card.retry_count,
@@ -291,11 +335,88 @@ fn merge_single_card(
         created_at: card.created_at,
         updated_at: now,
     }
-    // Execute serialized merge queue if card has a real worktree & branch.
     let repo_opt = db.get_repo(mut st.store, card.repo_id) ?? .None
+    let snap_dir = std.path.join(st.data_dir, "snapshots/${card.id}")
+
+    // Branch A: APFS CoW Sandbox (mixed_workspace or plain_dir)
+    if updated_card.sandbox_mode == .Some("apfs_sandbox") {
+        let .Some(sb_path) = updated_card.worktree_path else {
+            return (.None, .Some((400, "no_sandbox", "Card has sandboxMode apfs_sandbox but no worktreePath")))
+        }
+        let .Some(repo) = repo_opt else {
+            return (.None, .Some((404, "not_found", "Repo not found for card")))
+        }
+        // Fail-fast on external target conflict BEFORE re-classifying overwrite as redline.
+        if git_ops.check_external_conflicts(updated_card.external_changes.view_of()) is .Some(detail) {
+            record_audit(mut st, "card", card.id, "external_conflict", "merge_queue", detail)
+            return (.None, .Some((409, "external_conflict", detail)))
+        }
+        // Re-scan sandbox to guarantee newly created .git or late redlines cannot bypass confirmation.
+        if (try git_ops.scan_sandbox(repo.root_path, sb_path, st.redline_config, updated_card.external_changes.view_of())) is .Ok(late_scan) {
+            if late_scan.scan.risk_level == .HighRedline && (!explicit_confirm || from_bulk_approve_all) {
+                updated_card.risk_level = .HighRedline
+                updated_card.risk_reasons = late_scan.scan.reasons
+                updated_card.external_changes = late_scan.updated_external_changes
+                let _ = try db.upsert_card(mut st.store, updated_card)
+                return (.None, .Some((403, "redline_confirmation_required", "High-redline sandbox change requires explicit single-card confirmation")))
+            }
+        }
+        let outcome = git_ops.apply_sandbox_changes(
+            repo.root_path,
+            sb_path,
+            snap_dir,
+            card.seq_number,
+            card.title,
+            updated_card.external_changes.view_of(),
+            repo.delivery_policy.auto_push,
+            repo.delivery_policy.open_pr,
+        )
+        match outcome {
+            .Applied { snapshot_path, sub_repo_commits, pr_url } => {
+                updated_card.snapshot_path = snapshot_path
+                updated_card.sub_repo_commits = sub_repo_commits
+                if pr_url.is_some() { updated_card.pr_url = pr_url }
+                updated_card.column_state = .Merged
+                let _ = try std.sys.Fs.remove_tree(sb_path)
+                record_audit(mut st, "card", card.id, "merged", actor, "Applied APFS sandbox changes with path-ownership routing")
+                emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(card.id)},\"from\":\"needs_you\",\"to\":\"merged\"}")
+                emit_ws(mut st, "approval.resolved", "{\"cardId\":${j_str(card.id)},\"decision\":\"approved\",\"actor\":${j_str(actor)}}")
+            }
+            .NonGitConflict { detail } => {
+                record_audit(mut st, "card", card.id, "non_git_conflict", "merge_queue", detail)
+                return (.None, .Some((409, "non_git_conflict", detail)))
+            }
+            .ExternalConflict { detail } => {
+                record_audit(mut st, "card", card.id, "external_conflict", "merge_queue", detail)
+                return (.None, .Some((409, "external_conflict", detail)))
+            }
+            .MergeConflict { detail } => {
+                updated_card.column_state = .NeedsYou
+                updated_card.risk_level = .HighRedline
+                updated_card.risk_reasons.push("sub-repo merge conflict: $detail")
+                record_audit(mut st, "card", card.id, "merge_conflict", "merge_queue", detail)
+                let _ = try db.upsert_card(mut st.store, updated_card)
+                return (.None, .Some((409, "merge_conflict", detail)))
+            }
+            .Failed { detail } => {
+                record_audit(mut st, "card", card.id, "merge_failed", "merge_queue", detail)
+                return (.None, .Some((500, "merge_failed", detail)))
+            }
+        }
+        let _ = try db.upsert_card(mut st.store, updated_card)
+        return (.Some(updated_card), .None)
+    }
+
+    // Branch B: Single Git worktree (plus optional staged external files)
     if updated_card.worktree_path is .Some(wt) {
         if updated_card.branch_name is .Some(br) {
             if repo_opt is .Some(repo) {
+                if !updated_card.external_changes.is_empty() {
+                    if git_ops.check_external_conflicts(updated_card.external_changes.view_of()) is .Some(detail) {
+                        record_audit(mut st, "card", card.id, "external_conflict", "merge_queue", detail)
+                        return (.None, .Some((409, "external_conflict", detail)))
+                    }
+                }
                 let target_branch = repo.delivery_policy.target_branch.clone()
                 let _ = try db.enqueue_merge_item(
                     mut st.store,
@@ -323,6 +444,21 @@ fn merge_single_card(
                 )
                 match outcome {
                     .Merged { base_sha, merge_sha, pr_url } => {
+                        if !updated_card.external_changes.is_empty() {
+                            match git_ops.apply_external_only(snap_dir, updated_card.external_changes.view_of()) {
+                                .Applied { snapshot_path, .. } => {
+                                    updated_card.snapshot_path = snapshot_path
+                                }
+                                .ExternalConflict { detail } => {
+                                    let _ = try git_ops.git_revert_merge(repo.root_path, merge_sha, repo.delivery_policy.target_branch)
+                                    return (.None, .Some((409, "external_conflict", detail)))
+                                }
+                                .Failed { detail } | .NonGitConflict { detail } | .MergeConflict { detail } => {
+                                    let _ = try git_ops.git_revert_merge(repo.root_path, merge_sha, repo.delivery_policy.target_branch)
+                                    return (.None, .Some((500, "merge_failed", detail)))
+                                }
+                            }
+                        }
                         updated_card.base_sha = .Some(base_sha.clone())
                         updated_card.merge_sha = .Some(merge_sha.clone())
                         updated_card.pr_url = pr_url
@@ -342,7 +478,6 @@ fn merge_single_card(
                                 updated_at: now_ms(),
                             },
                         )
-                        // Clean up worktree after successful merge.
                         let _ = try git_ops.git_remove_worktree(repo.root_path, wt)
                         record_audit(mut st, "card", card.id, "merged", actor, "Merged via serialized queue ($merge_sha)")
                         emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(card.id)},\"from\":\"needs_you\",\"to\":\"merged\",\"mergeSha\":${j_str(merge_sha)}}")
@@ -394,7 +529,19 @@ fn merge_single_card(
             }
         }
     } else {
-        // Card has no worktree attached yet — move to merged cleanly only after approval check.
+        if !updated_card.external_changes.is_empty() {
+            match git_ops.apply_external_only(snap_dir, updated_card.external_changes.view_of()) {
+                .Applied { snapshot_path, .. } => {
+                    updated_card.snapshot_path = snapshot_path
+                }
+                .ExternalConflict { detail } => {
+                    return (.None, .Some((409, "external_conflict", detail)))
+                }
+                .Failed { detail } | .NonGitConflict { detail } | .MergeConflict { detail } => {
+                    return (.None, .Some((500, "merge_failed", detail)))
+                }
+            }
+        }
         updated_card.column_state = .Merged
         record_audit(mut st, "card", card.id, "approved", actor, "Approved card without worktree")
         emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(card.id)},\"from\":${j_str(domain.column_state_to_wire(card.column_state))},\"to\":\"merged\"}")
@@ -462,7 +609,7 @@ fn evaluate_and_persist_rule(
     rule
 }
 
-fn encode_card_detail(mut st: DaemonState, card: domain.Card) -> str needs { std.sys.Fs, std.sys.Process } {
+fn encode_card_detail(mut st: DaemonState, card: domain.Card) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let arts = db.list_artifacts_for_card(mut st.store, card.id) ?? []
     let arts_json = "["
     let first = true
@@ -540,7 +687,7 @@ fn encode_factory_detail(mut st: DaemonState, f: domain.Factory) -> str needs { 
     "{\"factory\":${encode_factory(f)},\"repo\":$repo_json,\"cards\":$cj,\"activeRuns\":$rj,\"memoryRules\":$rule_j,\"leadMessages\":$mj}"
 }
 
-fn handle_approve_all(mut st: DaemonState, factory_id: Option<str>) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+fn handle_approve_all(mut st: DaemonState, factory_id: Option<str>) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let cards = match factory_id {
         .Some(fid) => db.list_cards_for_factory(mut st.store, fid) ?? []
         .None => db.list_all_cards(mut st.store) ?? []
@@ -609,14 +756,62 @@ pub fn dispatch_http(
     if method == "GET" && segs.len() == 2 && s1 == "dashboard" {
         let repo_filter = parse_query_param(query, "repoId")
         let repos = db.list_repos(mut st.store) ?? []
-        let factories = db.list_factories(mut st.store, repo_filter) ?? []
+        let factories = db.list_factories(mut st.store, repo_filter.clone()) ?? []
         let all_cards = db.list_all_cards(mut st.store) ?? []
-        let merged_total: u64 = 0
-        let reverted_total: u64 = 0
+        let scoped_cards: Vec<domain.Card> = []
         for c in all_cards {
+            let keep = match repo_filter {
+                .Some(rid) => rid.is_empty() || c.repo_id == rid
+                .None => true
+            }
+            if keep {
+                scoped_cards.push(c.clone())
+            }
+        }
+
+        let now = now_ms()
+        let today = match local_date_from_ms(now) {
+            .Some(d) => d
+            .None => std.time.utc(std.time.Timestamp { ns: now * 1_000_000 }).date
+        }
+        let today_iso = std.time.format_date(today)
+        let today_ym = if today_iso.len() >= 7 { today_iso[0..7].clone() } else { today_iso.clone() }
+        let day_keys: Vec<str> = []
+        let day_counts: Vec<u64> = []
+        let offset_i: i64 = -6
+        while offset_i <= 0 {
+            let d = std.time.add_days(today, offset_i)
+            day_keys.push(std.time.format_date(d))
+            day_counts.push(0)
+            offset_i += 1
+        }
+
+        let merged_total: u64 = 0
+        let merged_this_month: u64 = 0
+        let reverted_total: u64 = 0
+        for c in scoped_cards {
             if c.column_state == .Merged {
                 merged_total += 1
-                if c.reverted { reverted_total += 1 }
+                if c.reverted {
+                    reverted_total += 1
+                } else {
+                    let c_date = match local_date_from_ms(c.updated_at) {
+                        .Some(d) => d
+                        .None => std.time.utc(std.time.Timestamp { ns: c.updated_at * 1_000_000 }).date
+                    }
+                    let c_iso = std.time.format_date(c_date)
+                    if c_iso.len() >= 7 && c_iso[0..7] == today_ym {
+                        merged_this_month += 1
+                    }
+                    let di: u64 = 0
+                    while di < day_keys.len() {
+                        if day_keys[di] == c_iso {
+                            day_counts[di] = day_counts[di] + 1
+                            break
+                        }
+                        di += 1
+                    }
+                }
             }
         }
         let rollback_pct = if merged_total == 0 {
@@ -632,24 +827,21 @@ pub fn dispatch_http(
         let lj = "["
         let ff = true
         for f in factories {
+            let norm_av = normalize_lead_avatar(f.lead_name, f.lead_avatar)
+            let f_out = f
+            f_out.lead_avatar = norm_av.clone()
             if !ff {
                 fj.push(",")
                 lj.push(",")
             }
-            fj.push(encode_factory(f))
-            let color = match f.lead_avatar {
-                "crumb" => "#F97316"
-                "matcha" => "#22C55E"
-                "gyoza" => "#38BDF8"
-                "katsu" => "#A78BFA"
-                _ => "#F59E0B"
-            }
-            let ac = f.spec.roles.len()
+            fj.push(encode_factory(f_out))
+            let color = lead_avatar_color(norm_av)
+            let ac = f_out.spec.roles.len()
             total_agents += ac
-            working_total += f.working_count
-            needs_you_total += f.needs_you_count
-            redline_total += f.redline_count
-            lj.push("{\"name\":${j_str(f.lead_name)},\"role\":${j_str(f.lead_role)},\"avatar\":${j_str(f.lead_avatar)},\"color\":${j_str(color)},\"agentCount\":$ac,\"statusText\":${j_str(f.active_activity)},\"activeCount\":${f.working_count},\"needsYouCount\":${f.needs_you_count},\"factoryId\":${j_str(f.id)}}")
+            working_total += f_out.working_count
+            needs_you_total += f_out.needs_you_count
+            redline_total += f_out.redline_count
+            lj.push("{\"name\":${j_str(f_out.lead_name)},\"role\":${j_str(f_out.lead_role)},\"avatar\":${j_str(norm_av)},\"color\":${j_str(color)},\"agentCount\":$ac,\"statusText\":${j_str(f_out.active_activity)},\"activeCount\":${f_out.working_count},\"needsYouCount\":${f_out.needs_you_count},\"factoryId\":${j_str(f_out.id)}}")
             ff = false
         }
         fj.push("]")
@@ -662,9 +854,28 @@ pub fn dispatch_http(
             rf = false
         }
         rj.push("]")
+        let series = "["
+        let si: u64 = 0
+        while si < day_keys.len() {
+            if si > 0 { series.push(",") }
+            let dk = day_keys[si]
+            let cnt = day_counts[si]
+            series.push("{\"date\":${j_str(dk)},\"label\":${j_str(dk)},\"count\":$cnt}")
+            si += 1
+        }
+        series.push("]")
         let brain = "[{\"id\":\"verify-redline\",\"name\":\"pkg/verify Proof\",\"subtitle\":\"15,376 states exhausted\",\"badge\":\"PROVED\",\"kind\":\"verify\"},{\"id\":\"rule-steward\",\"name\":\"Rule Steward\",\"subtitle\":\"AUTO_APPLY / NEEDS_YOU / REJECT\",\"badge\":\"ACTIVE\",\"kind\":\"rules\"},{\"id\":\"official-runners\",\"name\":\"4 Official Engines\",\"subtitle\":\"agy · codex · claude · zcode\",\"badge\":\"COMPLIANT\",\"kind\":\"runner\"},{\"id\":\"ego-prover\",\"name\":\"ego-browser Prover\",\"subtitle\":\"H.264 before/after + Breaker\",\"badge\":\"REAL\",\"kind\":\"skill\"}]"
-        let series = "[{\"label\":\"Today\",\"count\":$merged_total}]"
-        return json_ok("{\"mergedTotal\":$merged_total,\"mergedThisMonth\":$merged_total,\"rollbackRatePct\":$rollback_pct,\"throughputSeries\":$series,\"repos\":$rj,\"factories\":$fj,\"leadBots\":$lj,\"workingCount\":$working_total,\"needsYouCount\":$needs_you_total,\"redlineCount\":$redline_total,\"totalAgents\":$total_agents,\"brainAssets\":$brain}")
+        return json_ok("{\"mergedTotal\":$merged_total,\"mergedThisMonth\":$merged_this_month,\"rollbackRatePct\":$rollback_pct,\"throughputSeries\":$series,\"repos\":$rj,\"factories\":$fj,\"leadBots\":$lj,\"workingCount\":$working_total,\"needsYouCount\":$needs_you_total,\"redlineCount\":$redline_total,\"totalAgents\":$total_agents,\"brainAssets\":$brain}")
+    }
+
+    // POST /v1/projects/inspect (strictly read-only)
+    if s1 == "projects" && segs.len() == 3 && segs[2] == "inspect" && method == "POST" {
+        let root_path = json_str_or(body, "rootPath", "").trim().clone()
+        if root_path.is_empty() {
+            return json_err(400, "invalid_request", "rootPath is required")
+        }
+        let info = git_ops.inspect_directory(root_path)
+        return json_ok(encode_project_inspect(info))
     }
 
     // --- Repos ---
@@ -687,8 +898,41 @@ pub fn dispatch_http(
             if name.is_empty() || root_path.is_empty() {
                 return json_err(400, "invalid_request", "name and rootPath are required")
             }
-            let def_branch = json_str_or(body, "defaultBranch", "main")
-            let kind = domain.repo_kind_from_wire(json_str_or(body, "repoKind", "web"))
+            let inspected_opt: Option<domain.ProjectInspect> = .None
+            let ws_opt = json_opt_str(body, "workspaceKind")
+            let workspace_kind = match ws_opt {
+                .Some(ws) => {
+                    if ws.trim().is_empty() {
+                        let info = git_ops.inspect_directory(root_path)
+                        let wk = info.workspace_kind
+                        inspected_opt = .Some(info)
+                        wk
+                    } else {
+                        domain.workspace_kind_from_wire(ws.trim())
+                    }
+                }
+                .None => {
+                    let info = git_ops.inspect_directory(root_path)
+                    let wk = info.workspace_kind
+                    inspected_opt = .Some(info)
+                    wk
+                }
+            }
+            let def_branch = match json_opt_str(body, "defaultBranch") {
+                .Some(b) => if b.trim().is_empty() { "main" } else { b.trim().clone() }
+                .None => match inspected_opt {
+                    .Some(info) => (info.default_branch ?? "main").clone()
+                    .None => "main"
+                }
+            }
+            let kind = match json_opt_str(body, "repoKind") {
+                .Some(k) => domain.repo_kind_from_wire(k)
+                .None => match inspected_opt {
+                    .Some(info) => info.suggested_repo_kind
+                    .None => domain.RepoKind.Web
+                }
+            }
+            let extra_dirs = json_str_vec(body, "extraDirs") ?? []
             let dp_c = std.json.Cursor.new(body)
             let dp_opt = dp_c.opt_field("deliveryPolicy") ?? .None
             let target_branch = def_branch.clone()
@@ -707,6 +951,8 @@ pub fn dispatch_http(
                 root_path,
                 default_branch: def_branch,
                 repo_kind: kind,
+                workspace_kind,
+                extra_dirs,
                 dev_command: json_opt_str(body, "devCommand"),
                 dev_url: json_opt_str(body, "devUrl"),
                 test_command: json_opt_str(body, "testCommand"),
@@ -723,17 +969,42 @@ pub fn dispatch_http(
             let rid = segs[2]
             let existing = db.get_repo(mut st.store, rid) ?? .None
             if existing is .Some(r) {
+                let new_root = json_str_or(body, "rootPath", r.root_path)
+                let new_ws = match json_opt_str(body, "workspaceKind") {
+                    .Some(ws) => if ws.trim().is_empty() { r.workspace_kind } else { domain.workspace_kind_from_wire(ws.trim()) }
+                    .None => if new_root != r.root_path { git_ops.inspect_directory(new_root).workspace_kind } else { r.workspace_kind }
+                }
+                let new_extra = json_str_vec(body, "extraDirs") ?? r.extra_dirs
+                let dp_target = r.delivery_policy.target_branch.clone()
+                let dp_commit = r.delivery_policy.auto_commit
+                let dp_push = r.delivery_policy.auto_push
+                let dp_pr = r.delivery_policy.open_pr
+                let dp_c = std.json.Cursor.new(body)
+                if (dp_c.opt_field("deliveryPolicy") ?? .None) is .Some(dpc) {
+                    dp_target = dpc.str_or("targetBranch", dp_target) ?? dp_target.clone()
+                    dp_commit = dpc.bool_or("autoCommit", dp_commit) ?? dp_commit
+                    dp_push = dpc.bool_or("autoPush", dp_push) ?? dp_push
+                    dp_pr = dpc.bool_or("openPr", dp_pr) ?? dp_pr
+                }
+                let dp = domain.DeliveryPolicy {
+                    target_branch: dp_target,
+                    auto_commit: dp_commit,
+                    auto_push: dp_push,
+                    open_pr: dp_pr,
+                }
                 let updated = domain.Repo {
                     id: r.id.clone(),
                     name: json_str_or(body, "name", r.name),
-                    root_path: json_str_or(body, "rootPath", r.root_path),
+                    root_path: new_root,
                     default_branch: json_str_or(body, "defaultBranch", r.default_branch),
                     repo_kind: domain.repo_kind_from_wire(json_str_or(body, "repoKind", domain.repo_kind_to_wire(r.repo_kind))),
+                    workspace_kind: new_ws,
+                    extra_dirs: new_extra,
                     dev_command: if json_opt_str(body, "devCommand") is .Some(v) { .Some(v) } else { r.dev_command },
                     dev_url: if json_opt_str(body, "devUrl") is .Some(v) { .Some(v) } else { r.dev_url },
                     test_command: if json_opt_str(body, "testCommand") is .Some(v) { .Some(v) } else { r.test_command },
                     lint_command: if json_opt_str(body, "lintCommand") is .Some(v) { .Some(v) } else { r.lint_command },
-                    delivery_policy: r.delivery_policy.clone(),
+                    delivery_policy: dp,
                     created_at: r.created_at,
                 }
                 let save_res = try db.upsert_repo(mut st.store, updated)
@@ -789,13 +1060,19 @@ pub fn dispatch_http(
                 return json_err(404, "not_found", "Repo not found: $repo_id")
             }
             let spec = domain.compile_spec_from_prompt(goal, repo_kind, st.routing_config)
+            let lead_name_raw = json_str_or(body, "leadName", "Daifuku").trim().clone()
+            let lead_name = if lead_name_raw.is_empty() { "Daifuku" } else { lead_name_raw }
+            let lead_avatar = match json_opt_str(body, "leadAvatar") {
+                .Some(av) => if av.trim().is_empty() { std.text.ascii_lower_str(lead_name) } else { std.text.ascii_lower_str(av.trim()) }
+                .None => std.text.ascii_lower_str(lead_name)
+            }
             let f = domain.Factory {
                 id: next_id(mut st, "fac"),
                 repo_id,
                 name,
                 preset: domain.factory_preset_from_wire(json_str_or(body, "preset", "build_loop")),
-                lead_name: json_str_or(body, "leadName", "Daifuku"),
-                lead_avatar: json_str_or(body, "leadAvatar", "daifuku"),
+                lead_name,
+                lead_avatar,
                 lead_role: json_str_or(body, "leadRole", "Lead"),
                 goal: if goal.is_empty() { spec.goal.clone() } else { goal },
                 status: .Idle,
@@ -824,13 +1101,22 @@ pub fn dispatch_http(
             }
             if method == "PATCH" {
                 if (db.get_factory(mut st.store, fid) ?? .None) is .Some(f) {
+                    let new_lead_name = json_str_or(body, "leadName", f.lead_name)
+                    let new_lead_avatar = match json_opt_str(body, "leadAvatar") {
+                        .Some(av) => if av.trim().is_empty() { f.lead_avatar.clone() } else { std.text.ascii_lower_str(av.trim()) }
+                        .None => if new_lead_name != f.lead_name {
+                            std.text.ascii_lower_str(new_lead_name.trim())
+                        } else {
+                            f.lead_avatar.clone()
+                        }
+                    }
                     let updated = domain.Factory {
                         id: f.id.clone(),
                         repo_id: f.repo_id.clone(),
                         name: json_str_or(body, "name", f.name),
                         preset: f.preset,
-                        lead_name: json_str_or(body, "leadName", f.lead_name),
-                        lead_avatar: json_str_or(body, "leadAvatar", f.lead_avatar),
+                        lead_name: new_lead_name,
+                        lead_avatar: new_lead_avatar,
                         lead_role: json_str_or(body, "leadRole", f.lead_role),
                         goal: json_str_or(body, "goal", f.goal),
                         status: domain.factory_status_from_wire(json_str_or(body, "status", domain.factory_status_to_wire(f.status))),
@@ -913,6 +1199,10 @@ pub fn dispatch_http(
                             assigned_role: json_opt_str(body, "assignedRole"),
                             worktree_path: .None,
                             branch_name: .None,
+                            sandbox_mode: .None,
+                            snapshot_path: .None,
+                            external_changes: [],
+                            sub_repo_commits: [],
                             risk_level: .Low,
                             risk_reasons: [],
                             retry_count: 0,
@@ -958,12 +1248,21 @@ pub fn dispatch_http(
                 let new_reasons = json_str_vec(body, "riskReasons") ?? c.risk_reasons
                 let wt_opt: Option<str> = if json_opt_str(body, "worktreePath") is .Some(v) { .Some(v) } else { c.worktree_path }
                 let br_opt: Option<str> = if json_opt_str(body, "branchName") is .Some(v) { .Some(v) } else { c.branch_name }
-                // If worktreePath is provided and repo exists, run deterministic redline scan automatically!
+                let sb_mode: Option<str> = if json_opt_str(body, "sandboxMode") is .Some(v) { .Some(v) } else { c.sandbox_mode }
                 let scanned_risk = new_risk
                 let scanned_reasons = new_reasons
+                let updated_ext = c.external_changes.clone()
                 if wt_opt is .Some(wt) {
                     if (db.get_repo(mut st.store, c.repo_id) ?? .None) is .Some(repo) {
-                        if (try git_ops.git_scan_worktree_redlines(wt, repo.default_branch, st.redline_config)) is .Ok(sr) {
+                        if sb_mode == .Some("apfs_sandbox") {
+                            if (try git_ops.scan_sandbox(repo.root_path, wt, st.redline_config, updated_ext.view_of())) is .Ok(sr) {
+                                updated_ext = sr.updated_external_changes
+                                if sr.scan.risk_level == .HighRedline {
+                                    scanned_risk = .HighRedline
+                                    scanned_reasons = sr.scan.reasons
+                                }
+                            }
+                        } else if (try git_ops.git_scan_worktree_redlines(wt, repo.default_branch, st.redline_config)) is .Ok(sr) {
                             if sr.risk_level == .HighRedline {
                                 scanned_risk = .HighRedline
                                 scanned_reasons = sr.reasons
@@ -982,6 +1281,10 @@ pub fn dispatch_http(
                     assigned_role: if json_opt_str(body, "assignedRole") is .Some(v) { .Some(v) } else { c.assigned_role },
                     worktree_path: wt_opt,
                     branch_name: br_opt,
+                    sandbox_mode: sb_mode,
+                    snapshot_path: c.snapshot_path.clone(),
+                    external_changes: updated_ext,
+                    sub_repo_commits: c.sub_repo_commits.clone(),
                     risk_level: scanned_risk,
                     risk_reasons: scanned_reasons,
                     retry_count: c.retry_count,
@@ -1041,6 +1344,10 @@ pub fn dispatch_http(
                         assigned_role: card.assigned_role.clone(),
                         worktree_path: card.worktree_path.clone(),
                         branch_name: card.branch_name.clone(),
+                        sandbox_mode: card.sandbox_mode.clone(),
+                        snapshot_path: card.snapshot_path.clone(),
+                        external_changes: card.external_changes.clone(),
+                        sub_repo_commits: card.sub_repo_commits.clone(),
                         risk_level: card.risk_level,
                         risk_reasons: card.risk_reasons.clone(),
                         retry_count: card.retry_count + 1,
@@ -1071,66 +1378,193 @@ pub fn dispatch_http(
                     return json_ok(encode_card(updated))
                 }
                 if action == "rollback" {
-                    let sha_opt = card.merge_sha
-                    if sha_opt is .Some(msha) {
+                    if card.reverted {
+                        return json_err(409, "already_reverted", "Card has already been reverted")
+                    }
+                    let has_target = card.merge_sha.is_some() || !card.sub_repo_commits.is_empty() || card.snapshot_path.is_some()
+                    if !has_target {
+                        return json_err(400, "no_merge_sha", "Card has no mergeSha, subRepoCommits, or snapshotPath to rollback")
+                    }
+                    let details = ""
+                    if card.merge_sha is .Some(msha) {
                         if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
                             let rev_res = try git_ops.git_revert_merge(repo.root_path, msha, repo.delivery_policy.target_branch)
                             if rev_res is .Err(ge) {
                                 return json_err(500, "rollback_failed", ge.message)
                             }
                             let rev_sha = match rev_res { .Ok(s) => s, _ => "" }
-                            card.reverted = true
+                            details.push("Reverted $msha -> $rev_sha")
+                        } else {
+                            return json_err(404, "not_found", "Repo not found for card")
+                        }
+                    }
+                    for sr in card.sub_repo_commits {
+                        let rev_res = try git_ops.git_revert_merge(sr.root_path, sr.merge_sha, sr.target_branch)
+                        if rev_res is .Err(ge) {
+                            return json_err(500, "rollback_failed", "sub-repo ${sr.rel_path}: ${ge.message}")
+                        }
+                        if !details.is_empty() { details.push("; ") }
+                        details.push("Reverted sub-repo ${sr.rel_path} (${sr.merge_sha})")
+                    }
+                    if card.snapshot_path is .Some(snap_dir) {
+                        let snap_res = try git_ops.rollback_snapshot(snap_dir)
+                        if snap_res is .Err(ge) {
+                            return json_err(500, "rollback_failed", ge.message)
+                        }
+                        if !details.is_empty() { details.push("; ") }
+                        details.push("Restored snapshot $snap_dir")
+                    }
+                    card.reverted = true
+                    card.updated_at = now_ms()
+                    let _ = try db.upsert_card(mut st.store, card)
+                    record_audit(mut st, "card", cid, "rollback", "human", details)
+                    emit_ws(mut st, "card.updated", encode_card(card))
+                    return json_ok(encode_card(card))
+                }
+                if action == "sandbox" || action == "worktree" {
+                    if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
+                        if repo.workspace_kind == .GitRepo {
+                            let wt_path = std.path.join(st.data_dir, "worktrees/${card.id}")
+                            let branch = "sol/card-${card.seq_number}-${card.id}"
+                            let wt_res = try git_ops.git_create_worktree(repo.root_path, wt_path, branch, repo.default_branch)
+                            if wt_res is .Err(ge) {
+                                return json_err(500, "worktree_failed", ge.message)
+                            }
+                            let base_sha = git_ops.git_head_sha(repo.root_path) ?? ""
+                            card.worktree_path = .Some(wt_path)
+                            card.branch_name = .Some(branch)
+                            card.sandbox_mode = .Some("git_worktree")
+                            card.base_sha = if base_sha.is_empty() { .None } else { .Some(base_sha) }
+                            card.column_state = .Building
                             card.updated_at = now_ms()
                             let _ = try db.upsert_card(mut st.store, card)
-                            record_audit(mut st, "card", cid, "rollback", "human", "Reverted $msha -> $rev_sha")
-                            emit_ws(mut st, "card.updated", encode_card(card))
+                            record_audit(mut st, "card", cid, "worktree_created", "daemon", "Created git worktree at ${card.worktree_path ?? ""}")
+                            emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":\"planned\",\"to\":\"building\"}")
+                            return json_ok(encode_card(card))
+                        } else {
+                            let sb_path = std.path.join(st.data_dir, "sandboxes/${card.id}")
+                            let sb_res = try git_ops.create_apfs_sandbox(repo.root_path, sb_path)
+                            if sb_res is .Err(ge) {
+                                return json_err(500, "sandbox_failed", ge.message)
+                            }
+                            card.worktree_path = .Some(sb_path)
+                            card.branch_name = .None
+                            card.sandbox_mode = .Some("apfs_sandbox")
+                            card.base_sha = .None
+                            card.column_state = .Building
+                            card.updated_at = now_ms()
+                            let _ = try db.upsert_card(mut st.store, card)
+                            record_audit(mut st, "card", cid, "sandbox_created", "daemon", "Created APFS CoW sandbox at ${card.worktree_path ?? ""}")
+                            emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":\"planned\",\"to\":\"building\"}")
                             return json_ok(encode_card(card))
                         }
-                        return json_err(404, "not_found", "Repo not found for card")
-                    }
-                    return json_err(400, "no_merge_sha", "Card has no mergeSha to rollback")
-                }
-                if action == "worktree" {
-                    if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
-                        let wt_path = std.path.join(st.data_dir, "worktrees/${card.id}")
-                        let branch = "sol/card-${card.seq_number}-${card.id}"
-                        let wt_res = try git_ops.git_create_worktree(repo.root_path, wt_path, branch, repo.default_branch)
-                        if wt_res is .Err(ge) {
-                            return json_err(500, "worktree_failed", ge.message)
-                        }
-                        let base_sha = git_ops.git_head_sha(repo.root_path) ?? ""
-                        card.worktree_path = .Some(wt_path)
-                        card.branch_name = .Some(branch)
-                        card.base_sha = if base_sha.is_empty() { .None } else { .Some(base_sha) }
-                        card.column_state = .Building
-                        card.updated_at = now_ms()
-                        let _ = try db.upsert_card(mut st.store, card)
-                        record_audit(mut st, "card", cid, "worktree_created", "daemon", "Created worktree at ${card.worktree_path ?? ""}")
-                        emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":\"planned\",\"to\":\"building\"}")
-                        return json_ok(encode_card(card))
                     }
                     return json_err(404, "not_found", "Repo not found")
                 }
-                if action == "scan-redlines" {
-                    if card.worktree_path is .Some(wt) {
-                        if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
-                            let sr = git_ops.git_scan_worktree_redlines(wt, repo.default_branch, st.redline_config) catch {
-                                ge => return json_err(500, "scan_failed", ge.message)
-                            }
-                            card.risk_level = sr.risk_level
-                            card.risk_reasons = sr.reasons
-                            let (gk_st, gk_notes, _eng) = run_gatekeeper_audit(st, card, "codex", .None)
-                            card.gatekeeper_status = .Some(gk_st)
-                            card.gatekeeper_notes = .Some(gk_notes)
-                            card.column_state = .NeedsYou
-                            card.updated_at = now_ms()
-                            let _ = try db.upsert_card(mut st.store, card)
-                            emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"to\":\"needs_you\"}")
-                            emit_ws(mut st, "approval.requested", "{\"cardId\":${j_str(cid)},\"factoryId\":${j_str(card.factory_id)},\"title\":${j_str(card.title)},\"riskLevel\":${j_str(domain.risk_level_to_wire(card.risk_level))},\"riskReasons\":${j_str_array(card.risk_reasons.view_of())}}")
-                            return json_ok(encode_card(card))
+                if action == "stage-external" {
+                    let target_path = json_str_or(body, "targetPath", "").trim().clone()
+                    let op = json_str_or(body, "op", "").trim().clone()
+                    let content = json_str_or(body, "content", "")
+                    if target_path.is_empty() {
+                        return json_err(400, "invalid_request", "targetPath is required")
+                    }
+                    if op != "create" && op != "modify" && op != "delete" {
+                        return json_err(400, "invalid_request", "op must be create, modify, or delete")
+                    }
+                    let sb_base = match card.worktree_path {
+                        .Some(p) => p.clone()
+                        .None => std.path.join(st.data_dir, "sandboxes/${card.id}")
+                    }
+                    let staged_res = try git_ops.stage_external_file(sb_base, target_path, op, content)
+                    let staged = match staged_res {
+                        .Ok(ch) => ch
+                        .Err(ge) => return json_err(500, "stage_external_failed", ge.message)
+                    }
+                    let next_ext: Vec<domain.ExternalFileChange> = []
+                    let replaced = false
+                    for existing_ext in card.external_changes {
+                        if existing_ext.target_path == staged.target_path {
+                            next_ext.push(staged.clone())
+                            replaced = true
+                        } else {
+                            next_ext.push(existing_ext.clone())
                         }
                     }
-                    return json_err(400, "no_worktree", "Card has no worktree attached")
+                    if !replaced {
+                        next_ext.push(staged.clone())
+                    }
+                    card.external_changes = next_ext
+                    if staged.reason_code is .Some(rc) {
+                        card.risk_level = .HighRedline
+                        if !card.risk_reasons.contains(rc) {
+                            card.risk_reasons.push(rc.clone())
+                        }
+                    }
+                    card.updated_at = now_ms()
+                    let _ = try db.upsert_card(mut st.store, card)
+                    record_audit(mut st, "card", cid, "external_staged", "daemon", "Staged external $op for ${staged.target_path}")
+                    emit_ws(mut st, "card.updated", encode_card(card))
+                    return json_ok(encode_card(card))
+                }
+                if action == "scan-redlines" {
+                    let .Some(repo) = (db.get_repo(mut st.store, card.repo_id) ?? .None) else {
+                        return json_err(404, "not_found", "Repo not found")
+                    }
+                    if card.sandbox_mode == .Some("apfs_sandbox") {
+                        let .Some(sb) = card.worktree_path else {
+                            return json_err(400, "no_sandbox", "Card has no sandbox attached")
+                        }
+                        let sr = git_ops.scan_sandbox(repo.root_path, sb, st.redline_config, card.external_changes.view_of()) catch {
+                            ge => return json_err(500, "scan_failed", ge.message)
+                        }
+                        card.external_changes = sr.updated_external_changes
+                        card.risk_level = sr.scan.risk_level
+                        card.risk_reasons = sr.scan.reasons
+                    } else if card.worktree_path is .Some(wt) {
+                        let sr = git_ops.git_scan_worktree_redlines(wt, repo.default_branch, st.redline_config) catch {
+                            ge => return json_err(500, "scan_failed", ge.message)
+                        }
+                        let reasons = sr.reasons
+                        let updated_ext: Vec<domain.ExternalFileChange> = []
+                        for ext in card.external_changes {
+                            let re = git_ops.classify_external_change(ext.target_path, ext.staged_path.clone(), ext.op)
+                            if re.reason_code is .Some(rc) {
+                                if !reasons.contains(rc) {
+                                    reasons.push(rc.clone())
+                                }
+                            }
+                            updated_ext.push(re)
+                        }
+                        card.external_changes = updated_ext
+                        card.risk_reasons = reasons
+                        card.risk_level = if card.risk_reasons.is_empty() { domain.RiskLevel.Low } else { domain.RiskLevel.HighRedline }
+                    } else if !card.external_changes.is_empty() {
+                        let reasons: Vec<str> = []
+                        let updated_ext: Vec<domain.ExternalFileChange> = []
+                        for ext in card.external_changes {
+                            let re = git_ops.classify_external_change(ext.target_path, ext.staged_path.clone(), ext.op)
+                            if re.reason_code is .Some(rc) {
+                                if !reasons.contains(rc) {
+                                    reasons.push(rc.clone())
+                                }
+                            }
+                            updated_ext.push(re)
+                        }
+                        card.external_changes = updated_ext
+                        card.risk_reasons = reasons
+                        card.risk_level = if card.risk_reasons.is_empty() { domain.RiskLevel.Low } else { domain.RiskLevel.HighRedline }
+                    } else {
+                        return json_err(400, "no_worktree", "Card has no worktree or sandbox attached")
+                    }
+                    let (gk_st, gk_notes, _eng) = run_gatekeeper_audit(st, card, "codex", .None)
+                    card.gatekeeper_status = .Some(gk_st)
+                    card.gatekeeper_notes = .Some(gk_notes)
+                    card.column_state = .NeedsYou
+                    card.updated_at = now_ms()
+                    let _ = try db.upsert_card(mut st.store, card)
+                    emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"to\":\"needs_you\"}")
+                    emit_ws(mut st, "approval.requested", "{\"cardId\":${j_str(cid)},\"factoryId\":${j_str(card.factory_id)},\"title\":${j_str(card.title)},\"riskLevel\":${j_str(domain.risk_level_to_wire(card.risk_level))},\"riskReasons\":${j_str_array(card.risk_reasons.view_of())}}")
+                    return json_ok(encode_card(card))
                 }
                 if action == "artifacts" {
                     let file_path = json_str_or(body, "filePath", "")
@@ -1209,6 +1643,10 @@ pub fn dispatch_http(
                 assigned_role: .Some("Builder"),
                 worktree_path: .None,
                 branch_name: .None,
+                sandbox_mode: .None,
+                snapshot_path: .None,
+                external_changes: [],
+                sub_repo_commits: [],
                 risk_level: .Low,
                 risk_reasons: [],
                 retry_count: 0,

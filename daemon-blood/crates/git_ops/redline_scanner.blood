@@ -80,3 +80,146 @@ pub fn scan_diff_for_redlines(
     let risk_level = if reasons.is_empty() { domain.RiskLevel.Low } else { domain.RiskLevel.HighRedline }
     RedlineScanResult { risk_level, reasons, file_count, changed_lines }
 }
+
+pub fn normalize_external_path(raw_path: str) -> str needs { std.sys.Env } {
+    let trimmed = raw_path.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    let expanded = if trimmed == "~" {
+        std.sys.Env.var("HOME") ?? "~"
+    } else if trimmed.starts_with("~/") {
+        let rest = trimmed[2..trimmed.len()].clone()
+        if std.sys.Env.var("HOME") is .Some(home) {
+            if !home.is_empty() {
+                std.path.join(home, rest)
+            } else {
+                trimmed.clone()
+            }
+        } else {
+            trimmed.clone()
+        }
+    } else {
+        trimmed.clone()
+    }
+    std.path.normalize(expanded)
+}
+
+fn path_has_prefix(norm_lower: str, prefix_lower: str) -> bool {
+    norm_lower == prefix_lower || norm_lower.starts_with("$prefix_lower/")
+}
+
+pub fn is_sensitive_external_path(raw_path: str) -> bool needs { std.sys.Env } {
+    let norm = normalize_external_path(raw_path)
+    if norm.is_empty() {
+        return false
+    }
+    let norm_lower = std.text.ascii_lower_str(norm)
+
+    let system_prefixes: [str; 4] = [
+        "/etc",
+        "/private/etc",
+        "/system",
+        "/library",
+    ]
+    for pref in system_prefixes {
+        if path_has_prefix(norm_lower, pref) {
+            return true
+        }
+    }
+
+    let home_sub_dirs: [str; 5] = [
+        "/.ssh",
+        "/.aws",
+        "/.gnupg",
+        "/.gemini",
+        "/library",
+    ]
+    if std.sys.Env.var("HOME") is .Some(home_raw) {
+        let home_norm = std.path.normalize(home_raw)
+        if !home_norm.is_empty() {
+            let home_lower = std.text.ascii_lower_str(home_norm)
+            for sub in home_sub_dirs {
+                let full = "${home_lower}${sub}"
+                if path_has_prefix(norm_lower, full) {
+                    return true
+                }
+            }
+        }
+    }
+
+    let tilde_prefixes: [str; 5] = [
+        "~/.ssh",
+        "~/.aws",
+        "~/.gnupg",
+        "~/.gemini",
+        "~/library",
+    ]
+    let raw_lower = std.text.ascii_lower_str(raw_path.trim())
+    for tp in tilde_prefixes {
+        if path_has_prefix(raw_lower, tp) {
+            return true
+        }
+    }
+
+    if (try std.path.file_name(norm)) is .Ok(base) {
+        let base_lower = std.text.ascii_lower_str(base)
+        if base_lower == ".env" || base_lower.starts_with(".env.") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn is_sensitive_external_path_fs(raw_path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if is_sensitive_external_path(raw_path) {
+        return true
+    }
+    let norm = normalize_external_path(raw_path)
+    if norm.is_empty() {
+        return false
+    }
+    if (try std.sys.Fs.resolve(norm)) is .Ok(resolved) {
+        if is_sensitive_external_path(resolved) {
+            return true
+        }
+    }
+    if (try std.path.parent(norm)) is .Ok(parent) {
+        if (try std.sys.Fs.resolve(parent)) is .Ok(res_parent) {
+            if (try std.path.file_name(norm)) is .Ok(name) {
+                let joined = std.path.join(res_parent, name)
+                if is_sensitive_external_path(joined) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn classify_external_change(
+    target_path: str,
+    staged_path: Option<str>,
+    op: str,
+) -> domain.ExternalFileChange needs { std.sys.Env, std.sys.Fs } {
+    let norm = normalize_external_path(target_path)
+    let exists_at_target = std.sys.Fs.exists(norm) ?? false
+    let sensitive = is_sensitive_external_path_fs(norm)
+    let reason_code: Option<str> = if sensitive {
+        .Some("external_sensitive_path:$norm")
+    } else if op == "delete" {
+        .Some("external_delete:$norm")
+    } else if op == "modify" || exists_at_target {
+        .Some("external_overwrite:$norm")
+    } else {
+        .None
+    }
+    domain.ExternalFileChange {
+        target_path: norm,
+        staged_path: staged_path.clone(),
+        op: op.clone(),
+        sensitive,
+        exists_at_target,
+        reason_code,
+    }
+}

@@ -62,6 +62,20 @@ pub fn git_current_branch(repo_path: str) -> str needs { std.sys.Process } fails
     run_git_ok(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"])?
 }
 
+pub fn git_detect_branch(repo_path: str) -> str needs { std.sys.Process } {
+    if (try run_git_ok(repo_path, ["symbolic-ref", "--short", "HEAD"])) is .Ok(b) {
+        if !b.is_empty() && b != "HEAD" {
+            return b
+        }
+    }
+    if (try run_git_ok(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"])) is .Ok(b2) {
+        if !b2.is_empty() && b2 != "HEAD" {
+            return b2
+        }
+    }
+    "main"
+}
+
 pub fn git_head_sha(repo_path: str) -> str needs { std.sys.Process } fails { GitError } {
     run_git_ok(repo_path, ["rev-parse", "HEAD"])?
 }
@@ -225,6 +239,68 @@ pub fn git_merge_card(
         std.sys.arg(mut cmd, commit_message)
         std.sys.arg(mut cmd, "--body")
         std.sys.arg(mut cmd, "Merged via Sol Software Factory ($branch_name)")
+        if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
+            if exit_ok(out.status) && !out.stdout.trim().is_empty() {
+                pr_url = .Some(out.stdout.trim().clone())
+            }
+        }
+    }
+    .Merged { base_sha, merge_sha, pr_url }
+}
+
+pub fn git_fetch_and_merge_subrepo(
+    real_sub_repo: str,
+    sandbox_sub_repo: str,
+    target_branch: str,
+    commit_message: str,
+    auto_push: bool,
+    open_pr: bool,
+) -> MergeOutcome needs { std.sys.Process } {
+    let base_sha = git_head_sha(real_sub_repo) catch {
+        e => return .Failed { detail: "could not read sub-repo base sha: ${e.message}" }
+    }
+    let _c = git_commit_all(sandbox_sub_repo, commit_message) catch {
+        e => return .Failed { detail: "commit in sandbox sub-repo failed: ${e.message}" }
+    }
+    let sb_head = git_head_sha(sandbox_sub_repo) catch {
+        e => return .Failed { detail: "could not read sandbox sub-repo head: ${e.message}" }
+    }
+    if sb_head == base_sha {
+        return .Merged { base_sha: base_sha.clone(), merge_sha: base_sha, pr_url: .None }
+    }
+    let _co = run_git_ok(real_sub_repo, ["checkout", target_branch.clone()]) catch {
+        e => return .Failed { detail: "checkout $target_branch in sub-repo failed: ${e.message}" }
+    }
+    let _ft = run_git_ok(real_sub_repo, ["fetch", sandbox_sub_repo.clone(), "HEAD"]) catch {
+        e => return .Failed { detail: "fetch from sandbox sub-repo failed: ${e.message}" }
+    }
+    let merge_out = run_git(real_sub_repo, ["merge", "--no-ff", "FETCH_HEAD", "-m", commit_message.clone()]) catch {
+        e => return .Failed { detail: "merge spawn in sub-repo failed: ${e.message}" }
+    }
+    if !exit_ok(merge_out.status) {
+        let _abort = try run_git(real_sub_repo, ["merge", "--abort"])
+        let detail = "${merge_out.stderr.trim()} ${merge_out.stdout.trim()}".trim().clone()
+        return .Conflict { detail }
+    }
+    let merge_sha = git_head_sha(real_sub_repo) catch {
+        e => return .Failed { detail: "could not read sub-repo merge sha: ${e.message}" }
+    }
+    if auto_push {
+        let push_res = try run_git_ok(real_sub_repo, ["push", "origin", target_branch.clone()])
+        if push_res is .Err(e) {
+            return .Failed { detail: "sub-repo push failed: ${e.message}" }
+        }
+    }
+    let pr_url: Option<str> = .None
+    if open_pr && auto_push {
+        let cmd = std.sys.command("gh")
+        std.sys.in_dir(mut cmd, real_sub_repo)
+        std.sys.arg(mut cmd, "pr")
+        std.sys.arg(mut cmd, "create")
+        std.sys.arg(mut cmd, "--title")
+        std.sys.arg(mut cmd, commit_message)
+        std.sys.arg(mut cmd, "--body")
+        std.sys.arg(mut cmd, "Merged nested sub-repo via Sol Software Factory")
         if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
             if exit_ok(out.status) && !out.stdout.trim().is_empty() {
                 pr_url = .Some(out.stdout.trim().clone())

@@ -89,9 +89,49 @@ pub fn encode_engine_status(e: domain.EngineStatus) -> str {
     parts.push("\"available\":${j_bool(e.available)},")
     parts.push("\"authMode\":${j_str(e.auth_mode)},")
     parts.push("\"nightShiftAllowed\":${j_bool(e.night_shift_allowed)},")
-    parts.push("\"complianceNote\":${j_str(e.compliance_note)}")
+    parts.push("\"complianceNote\":${j_str(e.compliance_note)},")
+    parts.push("\"complianceCode\":${j_str(e.compliance_code)}")
     parts.push("}")
     parts
+}
+
+pub fn encode_detected_sub_repo(s: domain.DetectedSubRepo) -> str {
+    "{\"name\":${j_str(s.name)},\"relPath\":${j_str(s.rel_path)},\"rootPath\":${j_str(s.root_path)},\"defaultBranch\":${j_str(s.default_branch)},\"repoKind\":${j_str(domain.repo_kind_to_wire(s.repo_kind))}}"
+}
+
+pub fn encode_project_inspect(p: domain.ProjectInspect) -> str {
+    let sr_json = "["
+    let first = true
+    for sr in p.sub_repos {
+        if !first { sr_json.push(",") }
+        sr_json.push(encode_detected_sub_repo(sr))
+        first = false
+    }
+    sr_json.push("]")
+    let out = "{"
+    out.push("\"rootPath\":${j_str(p.root_path)},")
+    out.push("\"exists\":${j_bool(p.exists)},")
+    out.push("\"isDir\":${j_bool(p.is_dir)},")
+    out.push("\"suggestedName\":${j_str(p.suggested_name)},")
+    out.push("\"workspaceKind\":${j_str(domain.workspace_kind_to_wire(p.workspace_kind))},")
+    out.push("\"hasGitRoot\":${j_bool(p.has_git_root)},")
+    out.push("\"defaultBranch\":${j_opt_str(p.default_branch)},")
+    out.push("\"suggestedRepoKind\":${j_str(domain.repo_kind_to_wire(p.suggested_repo_kind))},")
+    out.push("\"suggestedDevCommand\":${j_opt_str(p.suggested_dev_command)},")
+    out.push("\"suggestedDevUrl\":${j_opt_str(p.suggested_dev_url)},")
+    out.push("\"suggestedTestCommand\":${j_opt_str(p.suggested_test_command)},")
+    out.push("\"suggestedLintCommand\":${j_opt_str(p.suggested_lint_command)},")
+    out.push("\"subRepos\":$sr_json")
+    out.push("}")
+    out
+}
+
+pub fn encode_external_file_change(c: domain.ExternalFileChange) -> str {
+    "{\"targetPath\":${j_str(c.target_path)},\"stagedPath\":${j_opt_str(c.staged_path)},\"op\":${j_str(c.op)},\"sensitive\":${j_bool(c.sensitive)},\"existsAtTarget\":${j_bool(c.exists_at_target)},\"reasonCode\":${j_opt_str(c.reason_code)}}"
+}
+
+pub fn encode_sub_repo_commit(c: domain.SubRepoCommitRecord) -> str {
+    "{\"relPath\":${j_str(c.rel_path)},\"rootPath\":${j_str(c.root_path)},\"targetBranch\":${j_str(c.target_branch)},\"baseSha\":${j_str(c.base_sha)},\"mergeSha\":${j_str(c.merge_sha)}}"
 }
 
 pub fn encode_delivery_policy(p: domain.DeliveryPolicy) -> str {
@@ -105,6 +145,8 @@ pub fn encode_repo(r: domain.Repo) -> str {
     out.push("\"rootPath\":${j_str(r.root_path)},")
     out.push("\"defaultBranch\":${j_str(r.default_branch)},")
     out.push("\"repoKind\":${j_str(domain.repo_kind_to_wire(r.repo_kind))},")
+    out.push("\"workspaceKind\":${j_str(domain.workspace_kind_to_wire(r.workspace_kind))},")
+    out.push("\"extraDirs\":${j_str_array(r.extra_dirs.view_of())},")
     out.push("\"devCommand\":${j_opt_str(r.dev_command)},")
     out.push("\"devUrl\":${j_opt_str(r.dev_url)},")
     out.push("\"testCommand\":${j_opt_str(r.test_command)},")
@@ -168,6 +210,22 @@ pub fn encode_card(c: domain.Card) -> str {
         .Some(s) => j_str(domain.gatekeeper_status_to_wire(s))
         .None => "null"
     }
+    let ext_json = "["
+    let ef = true
+    for ec in c.external_changes {
+        if !ef { ext_json.push(",") }
+        ext_json.push(encode_external_file_change(ec))
+        ef = false
+    }
+    ext_json.push("]")
+    let sub_json = "["
+    let sf = true
+    for sc in c.sub_repo_commits {
+        if !sf { sub_json.push(",") }
+        sub_json.push(encode_sub_repo_commit(sc))
+        sf = false
+    }
+    sub_json.push("]")
     let out = "{"
     out.push("\"id\":${j_str(c.id)},")
     out.push("\"factoryId\":${j_str(c.factory_id)},")
@@ -179,6 +237,10 @@ pub fn encode_card(c: domain.Card) -> str {
     out.push("\"assignedRole\":${j_opt_str(c.assigned_role)},")
     out.push("\"worktreePath\":${j_opt_str(c.worktree_path)},")
     out.push("\"branchName\":${j_opt_str(c.branch_name)},")
+    out.push("\"sandboxMode\":${j_opt_str(c.sandbox_mode)},")
+    out.push("\"snapshotPath\":${j_opt_str(c.snapshot_path)},")
+    out.push("\"externalChanges\":$ext_json,")
+    out.push("\"subRepoCommits\":$sub_json,")
     out.push("\"riskLevel\":${j_str(domain.risk_level_to_wire(c.risk_level))},")
     out.push("\"riskReasons\":${j_str_array(c.risk_reasons.view_of())},")
     out.push("\"retryCount\":${c.retry_count},")

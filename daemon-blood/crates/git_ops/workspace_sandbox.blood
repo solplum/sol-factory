@@ -1,0 +1,1481 @@
+namespace git_ops
+
+pub const SANDBOX_META_FILE: str = ".sol-sandbox-meta.json"
+pub const SANDBOX_EXTERNAL_DIR: str = ".sol-external"
+
+pub fn is_sandbox_ignored_entry(name: str) -> bool {
+    match name {
+        "node_modules"
+        | "target"
+        | "dist"
+        | "build"
+        | ".next"
+        | ".venv"
+        | "__pycache__"
+        | ".cache"
+        | ".DS_Store"
+        | ".turbo"
+        | ".parcel-cache"
+        | ".pytest_cache"
+        | ".sol-sandbox-meta.json"
+        | ".sol-external" => true
+        _ => false
+    }
+}
+
+@derive(Eq, Show)
+pub struct InitialSubRepoMeta {
+    pub rel_path: str
+    pub base_sha: str
+    pub target_branch: str
+}
+
+@derive(Eq, Show)
+pub struct SandboxMeta {
+    pub root_path: str
+    pub initial_sub_repos: Vec<InitialSubRepoMeta>
+    pub baseline_files: std.Map<str, str>
+}
+
+@derive(Eq, Show)
+pub struct SandboxScanResult {
+    pub scan: RedlineScanResult
+    pub diff_patch: str
+    pub updated_external_changes: Vec<domain.ExternalFileChange>
+    pub new_git_inits: Vec<str>
+    pub added_files: Vec<str>
+    pub modified_files: Vec<str>
+    pub deleted_files: Vec<str>
+    pub dirty_sub_repos: Vec<InitialSubRepoMeta>
+}
+
+@derive(Eq, Show)
+pub enum SandboxApplyOutcome {
+    Applied {
+        snapshot_path: Option<str>
+        sub_repo_commits: Vec<domain.SubRepoCommitRecord>
+        pr_url: Option<str>
+    }
+    NonGitConflict { detail: str }
+    ExternalConflict { detail: str }
+    MergeConflict { detail: str }
+    Failed { detail: str }
+}
+
+priv struct DetectedCommands {
+    pub repo_kind: domain.RepoKind
+    pub dev_command: Option<str>
+    pub dev_url: Option<str>
+    pub test_command: Option<str>
+    pub lint_command: Option<str>
+}
+
+priv fn infer_dev_url_from_script(script: str, has_vite: bool, has_next: bool, has_astro: bool) -> str {
+    let port_opt: Option<str> = .None
+    let parts = script.split(" ")
+    let i: u64 = 0
+    while i < parts.len() {
+        let tok = parts[i].trim()
+        if (tok == "--port" || tok == "-p") && i + 1 < parts.len() {
+            let p = parts[i + 1].trim()
+            let parsed: Option<u64> = try std.num.parse_u64(p)
+            if parsed is .Some(v) {
+                if v > 0 && v < 65536 {
+                    port_opt = .Some(p.clone())
+                }
+            }
+        } else if tok.starts_with("--port=") {
+            let p = tok[7..tok.len()].trim()
+            let parsed: Option<u64> = try std.num.parse_u64(p)
+            if parsed is .Some(v) {
+                if v > 0 && v < 65536 {
+                    port_opt = .Some(p.clone())
+                }
+            }
+        }
+        i += 1
+    }
+    if port_opt is .Some(port) {
+        return "http://127.0.0.1:$port"
+    }
+    if has_vite || script.contains("vite") {
+        return "http://127.0.0.1:5173"
+    }
+    if has_astro || script.contains("astro") {
+        return "http://127.0.0.1:4321"
+    }
+    if has_next || script.contains("next") {
+        return "http://127.0.0.1:3000"
+    }
+    "http://127.0.0.1:3000"
+}
+
+priv fn has_dep_key(cur: std.json.Cursor, key: str) -> bool {
+    if (cur.opt_field("dependencies") ?? .None) is .Some(deps) {
+        if (deps.opt_field(key) ?? .None).is_some() {
+            return true
+        }
+    }
+    if (cur.opt_field("devDependencies") ?? .None) is .Some(dev_deps) {
+        if (dev_deps.opt_field(key) ?? .None).is_some() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn detect_project_commands(dir_path: str) -> DetectedCommands needs { std.sys.Fs } {
+    let has_pkg_json = std.sys.Fs.exists(std.path.join(dir_path, "package.json")) ?? false
+    let has_cargo = std.sys.Fs.exists(std.path.join(dir_path, "Cargo.toml")) ?? false
+    let has_blood_ws = std.sys.Fs.exists(std.path.join(dir_path, "workspace.blood")) ?? false
+    let has_blood_pkg = std.sys.Fs.exists(std.path.join(dir_path, "package.blood")) ?? false
+    let has_pyproject = std.sys.Fs.exists(std.path.join(dir_path, "pyproject.toml")) ?? false
+    let has_gomod = std.sys.Fs.exists(std.path.join(dir_path, "go.mod")) ?? false
+    let has_index_html = std.sys.Fs.exists(std.path.join(dir_path, "index.html")) ?? false
+    let has_src_tauri = std.sys.Fs.exists(std.path.join(dir_path, "src-tauri")) ?? false
+
+    let dev_cmd: Option<str> = .None
+    let dev_url: Option<str> = .None
+    let test_cmd: Option<str> = .None
+    let lint_cmd: Option<str> = .None
+    let is_web = has_index_html
+    let is_cli = false
+
+    if has_pkg_json {
+        let pm = if std.sys.Fs.exists(std.path.join(dir_path, "pnpm-lock.yaml")) ?? false {
+            "pnpm"
+        } else if std.sys.Fs.exists(std.path.join(dir_path, "yarn.lock")) ?? false {
+            "yarn"
+        } else if (std.sys.Fs.exists(std.path.join(dir_path, "bun.lockb")) ?? false) || (std.sys.Fs.exists(std.path.join(dir_path, "bun.lock")) ?? false) {
+            "bun"
+        } else {
+            "npm"
+        }
+        let raw_opt: Option<str> = try std.sys.Fs.read_text(std.path.join(dir_path, "package.json"))
+        if raw_opt is .Some(raw) {
+            let bytes = std.bytes.of_str(raw)
+            let cur = std.json.Cursor.new(bytes.view_of())
+            let has_vite = has_dep_key(cur, "vite")
+            let has_next = has_dep_key(cur, "next")
+            let has_astro = has_dep_key(cur, "astro")
+            if has_vite || has_next || has_astro || has_dep_key(cur, "react") || has_dep_key(cur, "vue") || has_dep_key(cur, "svelte") || has_dep_key(cur, "nuxt") {
+                is_web = true
+            }
+            if (cur.opt_field("bin") ?? .None).is_some() {
+                is_cli = true
+            }
+            if (cur.opt_field("scripts") ?? .None) is .Some(sc) {
+                if (sc.opt_str("dev") ?? .None) is .Some(dev_s) {
+                    if !dev_s.trim().is_empty() {
+                        dev_cmd = .Some("$pm run dev")
+                        dev_url = .Some(infer_dev_url_from_script(dev_s, has_vite, has_next, has_astro))
+                        is_web = true
+                    }
+                }
+                if (sc.opt_str("test") ?? .None) is .Some(test_s) {
+                    if !test_s.trim().is_empty() {
+                        test_cmd = .Some(if pm == "npm" { "npm test" } else { "$pm test" })
+                    }
+                }
+                if (sc.opt_str("lint") ?? .None) is .Some(lint_s) {
+                    if !lint_s.trim().is_empty() {
+                        lint_cmd = .Some("$pm run lint")
+                    }
+                }
+            }
+        }
+    }
+
+    if has_cargo {
+        if test_cmd.is_none() { test_cmd = .Some("cargo test") }
+        if lint_cmd.is_none() { lint_cmd = .Some("cargo clippy") }
+        if std.sys.Fs.exists(std.path.join(dir_path, "src/main.rs")) ?? false {
+            is_cli = true
+        }
+    }
+
+    if has_blood_ws || has_blood_pkg {
+        if test_cmd.is_none() { test_cmd = .Some("blood test") }
+        if lint_cmd.is_none() { lint_cmd = .Some("blood lint") }
+        is_cli = true
+    }
+
+    if has_pyproject {
+        if test_cmd.is_none() { test_cmd = .Some("pytest") }
+        if lint_cmd.is_none() { lint_cmd = .Some("ruff check .") }
+        is_cli = true
+    }
+
+    if has_gomod {
+        if test_cmd.is_none() { test_cmd = .Some("go test ./...") }
+        if lint_cmd.is_none() { lint_cmd = .Some("go vet ./...") }
+        is_cli = true
+    }
+
+    let has_backend = has_cargo || has_blood_ws || has_blood_pkg || has_pyproject || has_gomod || has_src_tauri
+    let repo_kind = if is_web && has_backend {
+        domain.RepoKind.Fullstack
+    } else if is_web {
+        domain.RepoKind.Web
+    } else if is_cli {
+        domain.RepoKind.Cli
+    } else {
+        domain.RepoKind.Library
+    }
+
+    DetectedCommands {
+        repo_kind,
+        dev_command: dev_cmd,
+        dev_url,
+        test_command: test_cmd,
+        lint_command: lint_cmd,
+    }
+}
+
+priv fn scan_sub_repos_recursive(
+    root_path: str,
+    cur_dir: str,
+    rel_prefix: str,
+    depth: u64,
+    mut out: Vec<domain.DetectedSubRepo>,
+) needs { std.sys.Fs, std.sys.Process } {
+    if depth > 2 {
+        return
+    }
+    let entries = std.sys.Fs.list(cur_dir) catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if entry.kind != .Dir {
+            continue
+        }
+        if entry.name.starts_with(".") || is_sandbox_ignored_entry(entry.name) {
+            continue
+        }
+        let child_full = std.path.join(cur_dir, entry.name)
+        let child_rel = if rel_prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            "$rel_prefix/${entry.name}"
+        }
+        let has_git = std.sys.Fs.exists(std.path.join(child_full, ".git")) ?? false
+        if has_git {
+            let branch = git_detect_branch(child_full)
+            let detected = detect_project_commands(child_full)
+            out.push(domain.DetectedSubRepo {
+                name: entry.name.clone(),
+                rel_path: child_rel,
+                root_path: child_full,
+                default_branch: branch,
+                repo_kind: detected.repo_kind,
+            })
+        } else if depth < 2 {
+            scan_sub_repos_recursive(root_path, child_full, child_rel, depth + 1, mut out)
+        }
+    }
+}
+
+pub fn inspect_directory(raw_root_path: str) -> domain.ProjectInspect needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let norm = normalize_external_path(raw_root_path)
+    let suggested_name = if (try std.path.file_name(norm)) is .Ok(n) {
+        if n.is_empty() { "project" } else { n }
+    } else {
+        "project"
+    }
+
+    let exists = std.sys.Fs.exists(norm) ?? false
+    let is_dir = if exists {
+        match (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(norm))) {
+            .Ok(st) => st.kind == .Dir
+            .Err(_) => false
+        }
+    } else {
+        false
+    }
+
+    if !exists || !is_dir {
+        return domain.ProjectInspect {
+            root_path: norm,
+            exists,
+            is_dir,
+            suggested_name,
+            workspace_kind: .PlainDir,
+            has_git_root: false,
+            default_branch: .None,
+            suggested_repo_kind: .Library,
+            suggested_dev_command: .None,
+            suggested_dev_url: .None,
+            suggested_test_command: .None,
+            suggested_lint_command: .None,
+            sub_repos: [],
+        }
+    }
+
+    // Direct .git check at rootPath only; never walks parent directories or mutates disk.
+    let has_git_root = std.sys.Fs.exists(std.path.join(norm, ".git")) ?? false
+    let sub_repos: Vec<domain.DetectedSubRepo> = []
+    let default_branch: Option<str> = .None
+    let workspace_kind = if has_git_root {
+        default_branch = .Some(git_detect_branch(norm))
+        domain.WorkspaceKind.GitRepo
+    } else {
+        scan_sub_repos_recursive(norm, norm, "", 1, mut sub_repos)
+        if !sub_repos.is_empty() {
+            domain.WorkspaceKind.MixedWorkspace
+        } else {
+            domain.WorkspaceKind.PlainDir
+        }
+    }
+
+    let cmds = detect_project_commands(norm)
+    let final_kind = cmds.repo_kind
+    if workspace_kind == .MixedWorkspace && final_kind == .Library && !sub_repos.is_empty() {
+        let saw_web = false
+        let saw_other = false
+        for sr in sub_repos {
+            if sr.repo_kind == .Web || sr.repo_kind == .Fullstack {
+                saw_web = true
+            } else {
+                saw_other = true
+            }
+        }
+        if saw_web && saw_other {
+            final_kind = .Fullstack
+        } else if saw_web {
+            final_kind = .Web
+        } else if sub_repos.len() == 1 {
+            final_kind = sub_repos[0].repo_kind
+        }
+    }
+
+    domain.ProjectInspect {
+        root_path: norm,
+        exists: true,
+        is_dir: true,
+        suggested_name,
+        workspace_kind,
+        has_git_root,
+        default_branch,
+        suggested_repo_kind: final_kind,
+        suggested_dev_command: cmds.dev_command,
+        suggested_dev_url: cmds.dev_url,
+        suggested_test_command: cmds.test_command,
+        suggested_lint_command: cmds.lint_command,
+        sub_repos,
+    }
+}
+
+priv fn run_cp(args: [str]) needs { std.sys.Process } fails { GitError } {
+    let cmd = std.sys.command("/bin/cp")
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => fail GitError { command: "/bin/cp", message: "failed to spawn /bin/cp: ${e.path}" }
+    }
+    if !exit_ok(out.status) {
+        fail GitError {
+            command: "/bin/cp",
+            message: "${out.stderr.trim()} ${out.stdout.trim()}".trim().clone(),
+        }
+    }
+}
+
+priv fn hash_entry_blake3(path: str, kind: std.sys.FileKind) -> str needs { std.sys.Fs } fails { GitError } {
+    if kind == .Symlink {
+        let target = std.sys.Fs.read_link(path) catch {
+            e => fail GitError { command: "read_link", message: "failed reading symlink ${e.path}" }
+        }
+        let payload = "symlink:$target"
+        let digest = std.hash.blake3(std.bytes.of_str(payload).view_of())
+        return std.enc.hex_str(digest)
+    }
+    let data = std.sys.Fs.read(path) catch {
+        e => fail GitError { command: "read", message: "failed reading ${e.path}" }
+    }
+    let digest = std.hash.blake3(data.view_of())
+    std.enc.hex_str(digest)
+}
+
+priv fn hash_path_blake3(path: str) -> str needs { std.sys.Fs } fails { GitError } {
+    let st = std.sys.Fs.stat(path) catch {
+        e => fail GitError { command: "stat", message: "failed stating ${e.path}" }
+    }
+    hash_entry_blake3(path, st.kind)?
+}
+
+priv fn clone_subrepo_worktree_apfs(src_dir: str, dst_dir: str) needs { std.sys.Fs, std.sys.Process } fails { GitError } {
+    let entries = std.sys.Fs.list(src_dir) catch {
+        e => fail GitError { command: "list", message: "failed listing ${e.path}" }
+    }
+    for entry in entries {
+        if entry.name == ".git" || is_sandbox_ignored_entry(entry.name) {
+            continue
+        }
+        let src_item = std.path.join(src_dir, entry.name)
+        let dst_item = std.path.join(dst_dir, entry.name)
+        match entry.kind {
+            .Dir => {
+                std.sys.Fs.make_dir_all(dst_item) catch {
+                    e => fail GitError { command: "mkdir", message: "failed creating ${e.path}" }
+                }
+                clone_subrepo_worktree_apfs(src_item, dst_item)?
+            }
+            .File | .Symlink => {
+                run_cp(["-cP", src_item, dst_item])?
+            }
+            .Other => {}
+        }
+    }
+}
+
+priv fn clone_tree_apfs(
+    src_dir: str,
+    dst_dir: str,
+    rel_prefix: str,
+    mut sub_repos: Vec<InitialSubRepoMeta>,
+    mut baseline_files: std.Map<str, str>,
+) needs { std.sys.Fs, std.sys.Process } fails { GitError } {
+    let entries = std.sys.Fs.list(src_dir) catch {
+        e => fail GitError { command: "list", message: "failed listing ${e.path}" }
+    }
+    for entry in entries {
+        if is_sandbox_ignored_entry(entry.name) {
+            continue
+        }
+        let src_item = std.path.join(src_dir, entry.name)
+        let dst_item = std.path.join(dst_dir, entry.name)
+        let rel_item = if rel_prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            "$rel_prefix/${entry.name}"
+        }
+        match entry.kind {
+            .Dir => {
+                if entry.name == ".git" {
+                    continue
+                }
+                let src_git = std.path.join(src_item, ".git")
+                let is_subrepo = std.sys.Fs.exists(src_git) ?? false
+                if is_subrepo {
+                    let base_sha = git_head_sha(src_item) ?? ""
+                    let target_branch = git_detect_branch(src_item)
+                    sub_repos.push(InitialSubRepoMeta {
+                        rel_path: rel_item,
+                        base_sha,
+                        target_branch,
+                    })
+                    std.sys.Fs.make_dir_all(dst_item) catch {
+                        e => fail GitError { command: "mkdir", message: "failed creating ${e.path}" }
+                    }
+                    let dst_git = std.path.join(dst_item, ".git")
+                    run_cp(["-cR", src_git, dst_git])?
+                    clone_subrepo_worktree_apfs(src_item, dst_item)?
+                } else {
+                    std.sys.Fs.make_dir_all(dst_item) catch {
+                        e => fail GitError { command: "mkdir", message: "failed creating ${e.path}" }
+                    }
+                    clone_tree_apfs(src_item, dst_item, rel_item, mut sub_repos, mut baseline_files)?
+                }
+            }
+            .File | .Symlink => {
+                run_cp(["-cP", src_item.clone(), dst_item])?
+                let digest = hash_entry_blake3(src_item, entry.kind)?
+                baseline_files.insert(rel_item, digest)
+            }
+            .Other => {}
+        }
+    }
+}
+
+priv fn encode_sandbox_meta(meta: SandboxMeta) -> str {
+    let sr_json = "["
+    let sf = true
+    for sr in meta.initial_sub_repos {
+        if !sf { sr_json.push(",") }
+        sr_json.push("{\"relPath\":${std.json.encode(sr.rel_path)},\"baseSha\":${std.json.encode(sr.base_sha)},\"targetBranch\":${std.json.encode(sr.target_branch)}}")
+        sf = false
+    }
+    sr_json.push("]")
+
+    let bf_json = "{"
+    let bf = true
+    for k in meta.baseline_files.keys_view() {
+        if meta.baseline_files.get_view(k) is .Some(v) {
+            if !bf { bf_json.push(",") }
+            bf_json.push("${std.json.encode(k)}:${std.json.encode(v.to_owned())}")
+            bf = false
+        }
+    }
+    bf_json.push("}")
+
+    "{\"rootPath\":${std.json.encode(meta.root_path)},\"initialSubRepos\":$sr_json,\"baselineFiles\":$bf_json}"
+}
+
+priv fn decode_json_key_raw(key_raw: [u8]) -> str {
+    let buf = std.bytes.Bytes.with_capacity(key_raw.len() + 2)
+    buf.push_byte(34)
+    buf.push_bytes(key_raw)
+    buf.push_byte(34)
+    let c = std.json.Cursor.new(buf.view_of())
+    c.as_str() ?? (std.text.from_utf8_slice(key_raw) ?? "")
+}
+
+pub fn load_sandbox_meta(sandbox_path: str) -> SandboxMeta needs { std.sys.Fs } fails { GitError } {
+    let meta_path = std.path.join(sandbox_path, SANDBOX_META_FILE)
+    let raw = std.sys.Fs.read_text(meta_path) catch {
+        std.sys.IoError { path, .. } => fail GitError { command: "read_meta", message: "missing sandbox metadata at $path" }
+        _ => fail GitError { command: "read_meta", message: "sandbox metadata is not valid UTF-8" }
+    }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let root_path = cur.str_or("rootPath", "") ?? ""
+
+    let initial_sub_repos: Vec<InitialSubRepoMeta> = []
+    if (cur.opt_field("initialSubRepos") ?? .None) is .Some(sr_c) {
+        let arr = sr_c
+        while true {
+            let next_opt = arr.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                let rel_path = el.str_or("relPath", "") ?? ""
+                if !rel_path.is_empty() {
+                    initial_sub_repos.push(InitialSubRepoMeta {
+                        rel_path,
+                        base_sha: el.str_or("baseSha", "") ?? "",
+                        target_branch: el.str_or("targetBranch", "main") ?? "main",
+                    })
+                }
+            } else {
+                break
+            }
+        }
+    }
+
+    let baseline_files: std.Map<str, str> = std.Map.new()
+    if (cur.opt_field("baselineFiles") ?? .None) is .Some(bf_c) {
+        let obj = bf_c
+        while true {
+            let next_opt = obj.next_field() ?? .None
+            if next_opt is .Some(f) {
+                let k = decode_json_key_raw(f.key_raw)
+                if (try f.value.as_str()) is .Ok(v) {
+                    baseline_files.insert(k, v)
+                }
+            } else {
+                break
+            }
+        }
+    }
+
+    SandboxMeta { root_path, initial_sub_repos, baseline_files }
+}
+
+pub fn create_apfs_sandbox(
+    root_path: str,
+    sandbox_path: str,
+) -> SandboxMeta needs { std.sys.Fs, std.sys.Process } fails { GitError } {
+    if !(std.sys.Fs.exists(root_path) ?? false) {
+        fail GitError { command: "sandbox", message: "source directory does not exist: $root_path" }
+    }
+    std.sys.Fs.remove_tree(sandbox_path) catch {
+        e => fail GitError { command: "remove_tree", message: "failed cleaning sandbox dir ${e.path}" }
+    }
+    std.sys.Fs.make_dir_all(sandbox_path) catch {
+        e => fail GitError { command: "mkdir", message: "failed creating sandbox dir ${e.path}" }
+    }
+    let sub_repos: Vec<InitialSubRepoMeta> = []
+    let baseline_files: std.Map<str, str> = std.Map.new()
+    clone_tree_apfs(root_path, sandbox_path, "", mut sub_repos, mut baseline_files)?
+
+    let meta = SandboxMeta {
+        root_path: root_path.clone(),
+        initial_sub_repos: sub_repos,
+        baseline_files,
+    }
+    let meta_path = std.path.join(sandbox_path, SANDBOX_META_FILE)
+    let encoded = encode_sandbox_meta(meta)
+    std.sys.Fs.write_atomic(meta_path, std.bytes.of_str(encoded).view_of()) catch {
+        e => fail GitError { command: "write_meta", message: "failed writing sandbox meta ${e.path}" }
+    }
+    meta
+}
+
+pub fn stage_external_file(
+    sandbox_base_dir: str,
+    target_path: str,
+    op: str,
+    content: str,
+) -> domain.ExternalFileChange needs { std.sys.Env, std.sys.Fs } fails { GitError } {
+    let norm = normalize_external_path(target_path)
+    if norm.is_empty() {
+        fail GitError { command: "stage_external", message: "targetPath cannot be empty" }
+    }
+    let staged_path: Option<str> = if op == "delete" {
+        .None
+    } else {
+        let ext_dir = std.path.join(sandbox_base_dir, SANDBOX_EXTERNAL_DIR)
+        std.sys.Fs.make_dir_all(ext_dir) catch {
+            e => fail GitError { command: "stage_external", message: "failed creating external stage dir ${e.path}" }
+        }
+        let key_hash = std.enc.hex_str(std.hash.blake3(std.bytes.of_str(norm).view_of()))
+        let st_file = std.path.join(ext_dir, "${key_hash}.staged")
+        std.sys.Fs.write_atomic(st_file, std.bytes.of_str(content).view_of()) catch {
+            e => fail GitError { command: "stage_external", message: "failed writing staged file ${e.path}" }
+        }
+        .Some(st_file)
+    }
+    classify_external_change(norm, staged_path, op)
+}
+
+priv fn walk_sandbox_non_git(
+    cur_dir: str,
+    rel_prefix: str,
+    initial_sub_repo_set: std.Set<str>,
+    mut current_files: std.Map<str, str>,
+    mut new_git_inits: Vec<str>,
+) needs { std.sys.Fs } fails { GitError } {
+    let entries = std.sys.Fs.list(cur_dir) catch {
+        e => fail GitError { command: "list", message: "failed listing sandbox dir ${e.path}" }
+    }
+    for entry in entries {
+        if is_sandbox_ignored_entry(entry.name) {
+            continue
+        }
+        let full = std.path.join(cur_dir, entry.name)
+        let rel = if rel_prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            "$rel_prefix/${entry.name}"
+        }
+        if entry.name == ".git" {
+            if !initial_sub_repo_set.contains(rel_prefix) {
+                new_git_inits.push(rel)
+            }
+            continue
+        }
+        match entry.kind {
+            .Dir => {
+                if initial_sub_repo_set.contains(rel) {
+                    continue
+                }
+                walk_sandbox_non_git(full, rel, initial_sub_repo_set, mut current_files, mut new_git_inits)?
+            }
+            .File | .Symlink => {
+                let digest = hash_entry_blake3(full, entry.kind)?
+                current_files.insert(rel, digest)
+            }
+            .Other => {}
+        }
+    }
+}
+
+priv fn unified_diff_paths(
+    path_a: str,
+    path_b: str,
+    label_a: str,
+    label_b: str,
+) -> str needs { std.sys.Fs, std.sys.Process } {
+    let a_is_link = if path_a != "/dev/null" {
+        match (try std.sys.Fs.stat(path_a)) { .Ok(s) => s.kind == .Symlink, .Err(_) => false }
+    } else {
+        false
+    }
+    let b_is_link = if path_b != "/dev/null" {
+        match (try std.sys.Fs.stat(path_b)) { .Ok(s) => s.kind == .Symlink, .Err(_) => false }
+    } else {
+        false
+    }
+    if a_is_link || b_is_link {
+        let out = "--- $label_a\n+++ $label_b\n@@ -1 +1 @@\n"
+        if a_is_link {
+            let t = std.sys.Fs.read_link(path_a) ?? "?"
+            out.push("-symlink -> $t\n")
+        }
+        if b_is_link {
+            let t = std.sys.Fs.read_link(path_b) ?? "?"
+            out.push("+symlink -> $t\n")
+        }
+        return out
+    }
+    let cmd = std.sys.command("/usr/bin/diff")
+    std.sys.arg(mut cmd, "-u")
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, label_a)
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, label_b)
+    std.sys.arg(mut cmd, path_a)
+    std.sys.arg(mut cmd, path_b)
+    if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
+        return out.stdout
+    }
+    ""
+}
+
+priv fn collect_subrepo_changes(
+    sandbox_path: str,
+    sr: InitialSubRepoMeta,
+    mut changed_files: Vec<str>,
+    mut seen_files: std.Set<str>,
+    mut diff_buf: str,
+) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let sb_sr = std.path.join(sandbox_path, sr.rel_path)
+    if !(std.sys.Fs.exists(sb_sr) ?? false) {
+        return false
+    }
+    let is_dirty = false
+    let status_out = try run_git(sb_sr, ["status", "--porcelain"])
+    if status_out is .Ok(out) {
+        if exit_ok(out.status) && !out.stdout.trim().is_empty() {
+            is_dirty = true
+        }
+    }
+    if !sr.base_sha.is_empty() {
+        if (try git_head_sha(sb_sr)) is .Ok(cur_head) {
+            if cur_head != sr.base_sha {
+                is_dirty = true
+            }
+        }
+    }
+    if !is_dirty {
+        return false
+    }
+
+    // Tracked changes (committed + staged + unstaged) relative to baseSha.
+    if !sr.base_sha.is_empty() {
+        if (try run_git(sb_sr, ["diff", "--name-only", sr.base_sha.clone()])) is .Ok(out) {
+            if exit_ok(out.status) {
+                for line in out.stdout.lines() {
+                    let p = line.trim()
+                    if !p.is_empty() {
+                        let prefixed = "${sr.rel_path}/$p"
+                        if !seen_files.contains(prefixed) {
+                            seen_files.insert(prefixed.clone())
+                            changed_files.push(prefixed)
+                        }
+                    }
+                }
+            }
+        }
+        let src_pref = "--src-prefix=a/${sr.rel_path}/"
+        let dst_pref = "--dst-prefix=b/${sr.rel_path}/"
+        if (try run_git(sb_sr, ["diff", src_pref, dst_pref, sr.base_sha.clone()])) is .Ok(dout) {
+            if exit_ok(dout.status) && !dout.stdout.is_empty() {
+                if !diff_buf.is_empty() { diff_buf.push("\n") }
+                diff_buf.push(dout.stdout)
+            }
+        }
+    }
+
+    // Untracked files inside sandbox sub-repo.
+    if (try run_git(sb_sr, ["ls-files", "--others", "--exclude-standard"])) is .Ok(uout) {
+        if exit_ok(uout.status) {
+            for line in uout.stdout.lines() {
+                let p = line.trim()
+                if !p.is_empty() {
+                    let prefixed = "${sr.rel_path}/$p"
+                    if !seen_files.contains(prefixed) {
+                        seen_files.insert(prefixed.clone())
+                        changed_files.push(prefixed.clone())
+                    }
+                    let ufull = std.path.join(sb_sr, p)
+                    let udiff = unified_diff_paths("/dev/null", ufull, "/dev/null", "b/$prefixed")
+                    if !udiff.is_empty() {
+                        if !diff_buf.is_empty() { diff_buf.push("\n") }
+                        diff_buf.push(udiff)
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+pub fn scan_sandbox(
+    root_path: str,
+    sandbox_path: str,
+    config: domain.RedlineConfig,
+    external_changes: [domain.ExternalFileChange],
+) -> SandboxScanResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitError } {
+    let meta = load_sandbox_meta(sandbox_path)?
+    let sub_repo_set: std.Set<str> = std.Set.new()
+    for sr in meta.initial_sub_repos {
+        sub_repo_set.insert(sr.rel_path.clone())
+    }
+
+    let current_files: std.Map<str, str> = std.Map.new()
+    let new_git_inits: Vec<str> = []
+    walk_sandbox_non_git(sandbox_path, "", sub_repo_set, mut current_files, mut new_git_inits)?
+    new_git_inits.sort()
+
+    let changed_files: Vec<str> = []
+    let seen_files: std.Set<str> = std.Set.new()
+    let diff_buf = ""
+
+    // (a) Existing nested Git sub-repos
+    let dirty_sub_repos: Vec<InitialSubRepoMeta> = []
+    for sr in meta.initial_sub_repos {
+        if collect_subrepo_changes(sandbox_path, sr, mut changed_files, mut seen_files, mut diff_buf) {
+            dirty_sub_repos.push(sr.clone())
+        }
+    }
+
+    // (b) Non-Git added / modified / deleted files vs baselineFiles
+    let added_files: Vec<str> = []
+    let modified_files: Vec<str> = []
+    let deleted_files: Vec<str> = []
+
+    for rel in current_files.keys_view() {
+        if current_files.get_view(rel) is .Some(cur_hash) {
+            if meta.baseline_files.get_view(rel) is .Some(base_hash) {
+                if cur_hash.to_owned() != base_hash.to_owned() {
+                    modified_files.push(rel.clone())
+                }
+            } else {
+                added_files.push(rel.clone())
+            }
+        }
+    }
+    for rel in meta.baseline_files.keys_view() {
+        if !current_files.contains(rel) {
+            deleted_files.push(rel.clone())
+        }
+    }
+    added_files.sort()
+    modified_files.sort()
+    deleted_files.sort()
+
+    for rel in added_files {
+        if !seen_files.contains(rel) {
+            seen_files.insert(rel.clone())
+            changed_files.push(rel.clone())
+        }
+        let sb_f = std.path.join(sandbox_path, rel)
+        let d = unified_diff_paths("/dev/null", sb_f, "/dev/null", "b/$rel")
+        if !d.is_empty() {
+            if !diff_buf.is_empty() { diff_buf.push("\n") }
+            diff_buf.push(d)
+        }
+    }
+    for rel in modified_files {
+        if !seen_files.contains(rel) {
+            seen_files.insert(rel.clone())
+            changed_files.push(rel.clone())
+        }
+        let orig_f = std.path.join(root_path, rel)
+        let sb_f = std.path.join(sandbox_path, rel)
+        let d = unified_diff_paths(orig_f, sb_f, "a/$rel", "b/$rel")
+        if !d.is_empty() {
+            if !diff_buf.is_empty() { diff_buf.push("\n") }
+            diff_buf.push(d)
+        }
+    }
+    for rel in deleted_files {
+        if !seen_files.contains(rel) {
+            seen_files.insert(rel.clone())
+            changed_files.push(rel.clone())
+        }
+        let orig_f = std.path.join(root_path, rel)
+        let d = unified_diff_paths(orig_f, "/dev/null", "a/$rel", "/dev/null")
+        if !d.is_empty() {
+            if !diff_buf.is_empty() { diff_buf.push("\n") }
+            diff_buf.push(d)
+        }
+    }
+
+    // (c) Staged external file changes
+    let updated_external: Vec<domain.ExternalFileChange> = []
+    let extra_reasons: Vec<str> = []
+    for rel in new_git_inits {
+        extra_reasons.push("sandbox_git_init:$rel")
+    }
+    for ext in external_changes {
+        let re = classify_external_change(ext.target_path, ext.staged_path, ext.op)
+        if re.reason_code is .Some(rc) {
+            extra_reasons.push(rc.clone())
+        }
+        if re.op == "delete" {
+            if std.sys.Fs.exists(re.target_path) ?? false {
+                let d = unified_diff_paths(re.target_path, "/dev/null", "a/${re.target_path}", "/dev/null")
+                if !d.is_empty() {
+                    if !diff_buf.is_empty() { diff_buf.push("\n") }
+                    diff_buf.push(d)
+                }
+            }
+        } else if re.staged_path is .Some(sp) {
+            let src_a = if std.sys.Fs.exists(re.target_path) ?? false { re.target_path.clone() } else { "/dev/null" }
+            let lbl_a = if src_a == "/dev/null" { "/dev/null" } else { "a/${re.target_path}" }
+            let d = unified_diff_paths(src_a, sp, lbl_a, "b/${re.target_path}")
+            if !d.is_empty() {
+                if !diff_buf.is_empty() { diff_buf.push("\n") }
+                diff_buf.push(d)
+            }
+        }
+        updated_external.push(re)
+    }
+
+    let base_scan = scan_diff_for_redlines(changed_files.view_of(), diff_buf, config)
+    let merged_reasons: Vec<str> = []
+    let seen_r: std.Set<str> = std.Set.new()
+    for r in base_scan.reasons {
+        if !seen_r.contains(r) {
+            seen_r.insert(r.clone())
+            merged_reasons.push(r.clone())
+        }
+    }
+    for r in extra_reasons {
+        if !seen_r.contains(r) {
+            seen_r.insert(r.clone())
+            merged_reasons.push(r.clone())
+        }
+    }
+    let final_risk = if merged_reasons.is_empty() {
+        domain.RiskLevel.Low
+    } else {
+        domain.RiskLevel.HighRedline
+    }
+    let scan = RedlineScanResult {
+        risk_level: final_risk,
+        reasons: merged_reasons,
+        file_count: base_scan.file_count,
+        changed_lines: base_scan.changed_lines,
+    }
+
+    SandboxScanResult {
+        scan,
+        diff_patch: diff_buf,
+        updated_external_changes: updated_external,
+        new_git_inits,
+        added_files,
+        modified_files,
+        deleted_files,
+        dirty_sub_repos,
+    }
+}
+
+pub fn diff_sandbox(
+    root_path: str,
+    sandbox_path: str,
+    external_changes: [domain.ExternalFileChange],
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitError } {
+    let res = scan_sandbox(root_path, sandbox_path, domain.default_redline_config(), external_changes)?
+    res.diff_patch
+}
+
+pub fn check_external_conflicts(
+    external_changes: [domain.ExternalFileChange],
+) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for ext in external_changes {
+        let norm = normalize_external_path(ext.target_path)
+        let exists_now = std.sys.Fs.exists(norm) ?? false
+        if ext.op == "create" && !ext.exists_at_target && exists_now {
+            return .Some("External target already exists on disk (refusing silent overwrite): $norm")
+        }
+        if ext.op != "delete" {
+            match ext.staged_path {
+                .Some(sp) => {
+                    if !(std.sys.Fs.exists(sp) ?? false) {
+                        return .Some("Staged external content missing on disk: $sp")
+                    }
+                }
+                .None => {
+                    return .Some("Staged external path missing for target: $norm")
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv struct SnapshotRestoreEntry {
+    pub target_path: str
+    pub backup_file: str
+    pub is_symlink: bool
+    pub symlink_target: Option<str>
+}
+
+priv fn write_snapshot_manifest(
+    snapshot_dir: str,
+    restores: [SnapshotRestoreEntry],
+    created_paths: [str],
+) needs { std.sys.Fs } fails { GitError } {
+    let rj = "["
+    let rf = true
+    for r in restores {
+        if !rf { rj.push(",") }
+        let sym = if r.is_symlink { "true" } else { "false" }
+        let sym_t = match r.symlink_target {
+            .Some(s) => std.json.encode(s)
+            .None => "null"
+        }
+        rj.push("{\"targetPath\":${std.json.encode(r.target_path)},\"backupFile\":${std.json.encode(r.backup_file)},\"isSymlink\":$sym,\"symlinkTarget\":$sym_t}")
+        rf = false
+    }
+    rj.push("]")
+
+    let cj = "["
+    let cf = true
+    for p in created_paths {
+        if !cf { cj.push(",") }
+        cj.push(std.json.encode(p))
+        cf = false
+    }
+    cj.push("]")
+
+    let manifest = "{\"restores\":$rj,\"createdPaths\":$cj}"
+    let mpath = std.path.join(snapshot_dir, "manifest.json")
+    std.sys.Fs.write_atomic(mpath, std.bytes.of_str(manifest).view_of()) catch {
+        e => fail GitError { command: "snapshot", message: "failed writing snapshot manifest ${e.path}" }
+    }
+}
+
+priv fn backup_existing_path(
+    target_path: str,
+    files_dir: str,
+    backup_name: str,
+    mut restores: Vec<SnapshotRestoreEntry>,
+) needs { std.sys.Fs } fails { GitError } {
+    let st = std.sys.Fs.stat(target_path) catch {
+        e => fail GitError { command: "snapshot", message: "failed stating backup source ${e.path}" }
+    }
+    if st.kind == .Symlink {
+        let sym_target = std.sys.Fs.read_link(target_path) catch {
+            e => fail GitError { command: "snapshot", message: "failed reading symlink ${e.path}" }
+        }
+        restores.push(SnapshotRestoreEntry {
+            target_path: target_path.clone(),
+            backup_file: "",
+            is_symlink: true,
+            symlink_target: .Some(sym_target),
+        })
+    } else {
+        let data = std.sys.Fs.read(target_path) catch {
+            e => fail GitError { command: "snapshot", message: "failed reading backup source ${e.path}" }
+        }
+        let dst = std.path.join(files_dir, backup_name)
+        std.sys.Fs.write_atomic(dst, data.view_of()) catch {
+            e => fail GitError { command: "snapshot", message: "failed writing backup file ${e.path}" }
+        }
+        restores.push(SnapshotRestoreEntry {
+            target_path: target_path.clone(),
+            backup_file: backup_name.clone(),
+            is_symlink: false,
+            symlink_target: .None,
+        })
+    }
+}
+
+priv fn apply_single_external_write(ext: domain.ExternalFileChange) needs { std.sys.Env, std.sys.Fs } fails { GitError } {
+    let norm = normalize_external_path(ext.target_path)
+    if ext.op == "delete" {
+        std.sys.Fs.remove_tree(norm) catch {
+            e => fail GitError { command: "external_delete", message: "failed removing external target ${e.path}" }
+        }
+        return
+    }
+    let .Some(sp) = ext.staged_path else {
+        fail GitError { command: "external_write", message: "missing stagedPath for $norm" }
+    }
+    let data = std.sys.Fs.read(sp) catch {
+        e => fail GitError { command: "external_write", message: "failed reading staged file ${e.path}" }
+    }
+    if (try std.path.parent(norm)) is .Ok(parent) {
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent) catch {
+                e => fail GitError { command: "external_write", message: "failed creating parent dir ${e.path}" }
+            }
+        }
+    }
+    std.sys.Fs.write_atomic(norm, data.view_of()) catch {
+        e => fail GitError { command: "external_write", message: "failed writing external file ${e.path}" }
+    }
+}
+
+pub fn apply_external_only(
+    snapshot_dir: str,
+    external_changes: [domain.ExternalFileChange],
+) -> SandboxApplyOutcome needs { std.sys.Env, std.sys.Fs } {
+    if external_changes.is_empty() {
+        return .Applied { snapshot_path: .None, sub_repo_commits: [], pr_url: .None }
+    }
+    if check_external_conflicts(external_changes) is .Some(detail) {
+        return .ExternalConflict { detail }
+    }
+    let files_dir = std.path.join(snapshot_dir, "files")
+    let _ = try std.sys.Fs.remove_tree(snapshot_dir)
+    if (try std.sys.Fs.make_dir_all(files_dir)) is .Err(e) {
+        return .Failed { detail: "failed creating snapshot dir ${e.path}" }
+    }
+    let restores: Vec<SnapshotRestoreEntry> = []
+    let created_paths: Vec<str> = []
+    let idx: u64 = 0
+    for ext in external_changes {
+        let norm = normalize_external_path(ext.target_path)
+        let exists = std.sys.Fs.exists(norm) ?? false
+        if exists {
+            if (try backup_existing_path(norm, files_dir, "ext_$idx", mut restores)) is .Err(ge) {
+                return .Failed { detail: ge.message }
+            }
+        } else if ext.op != "delete" {
+            created_paths.push(norm)
+        }
+        idx += 1
+    }
+    if (try write_snapshot_manifest(snapshot_dir, restores.view_of(), created_paths.view_of())) is .Err(ge) {
+        return .Failed { detail: ge.message }
+    }
+    for ext in external_changes {
+        if (try apply_single_external_write(ext)) is .Err(ge) {
+            return .Failed { detail: ge.message }
+        }
+    }
+    .Applied {
+        snapshot_path: .Some(snapshot_dir.clone()),
+        sub_repo_commits: [],
+        pr_url: .None,
+    }
+}
+
+pub fn apply_sandbox_changes(
+    root_path: str,
+    sandbox_path: str,
+    snapshot_dir: str,
+    card_seq: u64,
+    card_title: str,
+    external_changes: [domain.ExternalFileChange],
+    auto_push: bool,
+    open_pr: bool,
+) -> SandboxApplyOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let meta = load_sandbox_meta(sandbox_path) catch {
+        ge => return .Failed { detail: ge.message }
+    }
+    let scan_res = scan_sandbox(root_path, sandbox_path, domain.default_redline_config(), external_changes) catch {
+        ge => return .Failed { detail: ge.message }
+    }
+
+    // 1. Pre-flight conflict check BEFORE ANY target write (409 Fail-Fast).
+    for rel in scan_res.modified_files {
+        let target = std.path.join(root_path, rel)
+        let expected_opt = meta.baseline_files.get_view(rel)
+        let expected = match expected_opt {
+            .Some(v) => v.to_owned()
+            .None => ""
+        }
+        if !(std.sys.Fs.exists(target) ?? false) {
+            return .NonGitConflict { detail: "Target file was deleted externally since sandbox creation: $rel" }
+        }
+        let live_hash = hash_path_blake3(target) catch {
+            ge => return .Failed { detail: ge.message }
+        }
+        if live_hash != expected {
+            return .NonGitConflict { detail: "Target file was modified externally since sandbox creation: $rel" }
+        }
+    }
+    for rel in scan_res.deleted_files {
+        let target = std.path.join(root_path, rel)
+        let expected_opt = meta.baseline_files.get_view(rel)
+        let expected = match expected_opt {
+            .Some(v) => v.to_owned()
+            .None => ""
+        }
+        if !(std.sys.Fs.exists(target) ?? false) {
+            return .NonGitConflict { detail: "Target file already deleted externally since sandbox creation: $rel" }
+        }
+        let live_hash = hash_path_blake3(target) catch {
+            ge => return .Failed { detail: ge.message }
+        }
+        if live_hash != expected {
+            return .NonGitConflict { detail: "Target file was modified externally before sandbox deletion: $rel" }
+        }
+    }
+    for rel in scan_res.added_files {
+        let target = std.path.join(root_path, rel)
+        if std.sys.Fs.exists(target) ?? false {
+            return .NonGitConflict { detail: "Target file already exists on disk (unexpected collision): $rel" }
+        }
+    }
+    for rel in scan_res.new_git_inits {
+        let target = std.path.join(root_path, rel)
+        if std.sys.Fs.exists(target) ?? false {
+            return .NonGitConflict { detail: "Target .git already exists on disk: $rel" }
+        }
+    }
+    if check_external_conflicts(external_changes) is .Some(detail) {
+        return .ExternalConflict { detail }
+    }
+
+    // 2. Build lossless snapshot manifest BEFORE mutating targets.
+    let need_snapshot = !scan_res.added_files.is_empty()
+        || !scan_res.modified_files.is_empty()
+        || !scan_res.deleted_files.is_empty()
+        || !scan_res.new_git_inits.is_empty()
+        || !external_changes.is_empty()
+
+    let saved_snapshot: Option<str> = .None
+    if need_snapshot {
+        let files_dir = std.path.join(snapshot_dir, "files")
+        let _ = try std.sys.Fs.remove_tree(snapshot_dir)
+        if (try std.sys.Fs.make_dir_all(files_dir)) is .Err(e) {
+            return .Failed { detail: "failed creating snapshot dir ${e.path}" }
+        }
+        let restores: Vec<SnapshotRestoreEntry> = []
+        let created_paths: Vec<str> = []
+        let idx: u64 = 0
+        for rel in scan_res.modified_files {
+            let target = std.path.join(root_path, rel)
+            if (try backup_existing_path(target, files_dir, "ng_$idx", mut restores)) is .Err(ge) {
+                return .Failed { detail: ge.message }
+            }
+            idx += 1
+        }
+        for rel in scan_res.deleted_files {
+            let target = std.path.join(root_path, rel)
+            if (try backup_existing_path(target, files_dir, "ng_$idx", mut restores)) is .Err(ge) {
+                return .Failed { detail: ge.message }
+            }
+            idx += 1
+        }
+        for rel in scan_res.added_files {
+            created_paths.push(std.path.join(root_path, rel))
+        }
+        for rel in scan_res.new_git_inits {
+            created_paths.push(std.path.join(root_path, rel))
+        }
+        let eidx: u64 = 0
+        for ext in external_changes {
+            let norm = normalize_external_path(ext.target_path)
+            if std.sys.Fs.exists(norm) ?? false {
+                if (try backup_existing_path(norm, files_dir, "ext_$eidx", mut restores)) is .Err(ge) {
+                    return .Failed { detail: ge.message }
+                }
+            } else if ext.op != "delete" {
+                created_paths.push(norm)
+            }
+            eidx += 1
+        }
+        if (try write_snapshot_manifest(snapshot_dir, restores.view_of(), created_paths.view_of())) is .Err(ge) {
+            return .Failed { detail: ge.message }
+        }
+        saved_snapshot = .Some(snapshot_dir.clone())
+    }
+
+    // 3. Nested Git sub-repo pipeline (commit in sandbox -> fetch + merge --no-ff in real sub-repo).
+    let commit_msg = "sol(#$card_seq): $card_title"
+    let sub_commits: Vec<domain.SubRepoCommitRecord> = []
+    let final_pr_url: Option<str> = .None
+    for sr in scan_res.dirty_sub_repos {
+        let sb_sr = std.path.join(sandbox_path, sr.rel_path)
+        let real_sr = std.path.join(root_path, sr.rel_path)
+        let outcome = git_fetch_and_merge_subrepo(
+            real_sr,
+            sb_sr,
+            sr.target_branch,
+            commit_msg,
+            auto_push,
+            open_pr,
+        )
+        match outcome {
+            .Merged { base_sha, merge_sha, pr_url } => {
+                if merge_sha != base_sha {
+                    sub_commits.push(domain.SubRepoCommitRecord {
+                        rel_path: sr.rel_path.clone(),
+                        root_path: real_sr,
+                        target_branch: sr.target_branch.clone(),
+                        base_sha,
+                        merge_sha,
+                    })
+                }
+                if pr_url.is_some() && final_pr_url.is_none() {
+                    final_pr_url = pr_url
+                }
+            }
+            .Conflict { detail } => {
+                for prev in sub_commits {
+                    let _ = try git_revert_merge(prev.root_path, prev.merge_sha, prev.target_branch)
+                }
+                return .MergeConflict { detail: "sub-repo ${sr.rel_path}: $detail" }
+            }
+            .Failed { detail } => {
+                for prev in sub_commits {
+                    let _ = try git_revert_merge(prev.root_path, prev.merge_sha, prev.target_branch)
+                }
+                return .Failed { detail: "sub-repo ${sr.rel_path}: $detail" }
+            }
+        }
+    }
+
+    // 4. Apply non-Git additions & modifications atomically.
+    for rel in scan_res.added_files {
+        let src = std.path.join(sandbox_path, rel)
+        let dst = std.path.join(root_path, rel)
+        if (try std.path.parent(dst)) is .Ok(parent) {
+            if !parent.is_empty() {
+                if (try std.sys.Fs.make_dir_all(parent)) is .Err(e) {
+                    return .Failed { detail: "mkdir failed for ${e.path}" }
+                }
+            }
+        }
+        let st = match (try std.sys.Fs.stat(src)) {
+            .Ok(s) => s
+            .Err(e) => return .Failed { detail: "stat failed for ${e.path}" }
+        }
+        if st.kind == .Symlink {
+            let sym_t = match (try std.sys.Fs.read_link(src)) {
+                .Ok(t) => t
+                .Err(e) => return .Failed { detail: "read_link failed for ${e.path}" }
+            }
+            if (try std.sys.Fs.symlink(sym_t, dst)) is .Err(e) {
+                return .Failed { detail: "symlink failed for ${e.path}" }
+            }
+        } else {
+            let data = match (try std.sys.Fs.read(src)) {
+                .Ok(bs) => bs
+                .Err(e) => return .Failed { detail: "read failed for ${e.path}" }
+            }
+            if (try std.sys.Fs.write_atomic(dst, data.view_of())) is .Err(e) {
+                return .Failed { detail: "atomic write failed for ${e.path}" }
+            }
+        }
+    }
+    for rel in scan_res.modified_files {
+        let src = std.path.join(sandbox_path, rel)
+        let dst = std.path.join(root_path, rel)
+        let st = match (try std.sys.Fs.stat(src)) {
+            .Ok(s) => s
+            .Err(e) => return .Failed { detail: "stat failed for ${e.path}" }
+        }
+        if st.kind == .Symlink {
+            let sym_t = match (try std.sys.Fs.read_link(src)) {
+                .Ok(t) => t
+                .Err(e) => return .Failed { detail: "read_link failed for ${e.path}" }
+            }
+            let _ = try std.sys.Fs.remove_tree(dst)
+            if (try std.sys.Fs.symlink(sym_t, dst)) is .Err(e) {
+                return .Failed { detail: "symlink failed for ${e.path}" }
+            }
+        } else {
+            let data = match (try std.sys.Fs.read(src)) {
+                .Ok(bs) => bs
+                .Err(e) => return .Failed { detail: "read failed for ${e.path}" }
+            }
+            if (try std.sys.Fs.write_atomic(dst, data.view_of())) is .Err(e) {
+                return .Failed { detail: "atomic write failed for ${e.path}" }
+            }
+        }
+    }
+    for rel in scan_res.deleted_files {
+        let dst = std.path.join(root_path, rel)
+        if (try std.sys.Fs.remove(dst)) is .Err(e) {
+            return .Failed { detail: "remove failed for ${e.path}" }
+        }
+    }
+    for rel in scan_res.new_git_inits {
+        let src = std.path.join(sandbox_path, rel)
+        let dst = std.path.join(root_path, rel)
+        if (try std.path.parent(dst)) is .Ok(parent) {
+            if !parent.is_empty() {
+                if (try std.sys.Fs.make_dir_all(parent)) is .Err(e) {
+                    return .Failed { detail: "mkdir failed for ${e.path}" }
+                }
+            }
+        }
+        let st = match (try std.sys.Fs.stat(src)) {
+            .Ok(s) => s
+            .Err(e) => return .Failed { detail: "stat failed for ${e.path}" }
+        }
+        if st.kind == .Dir {
+            if (try run_cp(["-cR", src, dst])) is .Err(ge) {
+                return .Failed { detail: ge.message }
+            }
+        } else {
+            let data = match (try std.sys.Fs.read(src)) {
+                .Ok(bs) => bs
+                .Err(e) => return .Failed { detail: "read failed for ${e.path}" }
+            }
+            if (try std.sys.Fs.write_atomic(dst, data.view_of())) is .Err(e) {
+                return .Failed { detail: "atomic write failed for ${e.path}" }
+            }
+        }
+    }
+
+    // 5. Apply staged external file writes/deletes.
+    for ext in external_changes {
+        if (try apply_single_external_write(ext)) is .Err(ge) {
+            return .Failed { detail: ge.message }
+        }
+    }
+
+    .Applied {
+        snapshot_path: saved_snapshot,
+        sub_repo_commits: sub_commits,
+        pr_url: final_pr_url,
+    }
+}
+
+pub fn rollback_snapshot(snapshot_dir: str) needs { std.sys.Fs } fails { GitError } {
+    let manifest_path = std.path.join(snapshot_dir, "manifest.json")
+    let raw = std.sys.Fs.read_text(manifest_path) catch {
+        std.sys.IoError { path, .. } => fail GitError { command: "rollback", message: "missing snapshot manifest: $path" }
+        _ => fail GitError { command: "rollback", message: "snapshot manifest is not valid UTF-8" }
+    }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    // 1. Delete all newly created files/dirs (including any explicitly-confirmed git init dirs).
+    if (cur.opt_field("createdPaths") ?? .None) is .Some(cp_c) {
+        let arr = cp_c
+        while true {
+            let next_opt = arr.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                if (try el.as_str()) is .Ok(p) {
+                    if !p.is_empty() {
+                        std.sys.Fs.remove_tree(p) catch {
+                            e => fail GitError { command: "rollback", message: "failed deleting created path ${e.path}" }
+                        }
+                    }
+                }
+            } else {
+                break
+            }
+        }
+    }
+
+    // 2. Atomically restore all backed-up pre-existing files & symlinks.
+    let files_dir = std.path.join(snapshot_dir, "files")
+    if (cur.opt_field("restores") ?? .None) is .Some(rs_c) {
+        let arr = rs_c
+        while true {
+            let next_opt = arr.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                let target_path = el.str_or("targetPath", "") ?? ""
+                let backup_file = el.str_or("backupFile", "") ?? ""
+                let is_symlink = el.bool_or("isSymlink", false) ?? false
+                let symlink_target = el.opt_str("symlinkTarget") ?? .None
+                if !target_path.is_empty() {
+                    if (try std.path.parent(target_path)) is .Ok(parent) {
+                        if !parent.is_empty() {
+                            std.sys.Fs.make_dir_all(parent) catch {
+                                e => fail GitError { command: "rollback", message: "failed creating parent dir ${e.path}" }
+                            }
+                        }
+                    }
+                    if is_symlink {
+                        if symlink_target is .Some(sym_t) {
+                            let _ = try std.sys.Fs.remove_tree(target_path)
+                            std.sys.Fs.symlink(sym_t, target_path) catch {
+                                e => fail GitError { command: "rollback", message: "failed restoring symlink ${e.path}" }
+                            }
+                        }
+                    } else if !backup_file.is_empty() {
+                        let bk_path = std.path.join(files_dir, backup_file)
+                        let data = std.sys.Fs.read(bk_path) catch {
+                            e => fail GitError { command: "rollback", message: "failed reading backup ${e.path}" }
+                        }
+                        std.sys.Fs.write_atomic(target_path, data.view_of()) catch {
+                            e => fail GitError { command: "rollback", message: "failed restoring ${e.path}" }
+                        }
+                    }
+                }
+            } else {
+                break
+            }
+        }
+    }
+}

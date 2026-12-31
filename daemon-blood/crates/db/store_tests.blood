@@ -10,6 +10,8 @@ test "db memory crud and crash recovery" {
                 root_path: "/tmp/demo-web",
                 default_branch: "main",
                 repo_kind: .Web,
+                workspace_kind: .GitRepo,
+                extra_dirs: [],
                 dev_command: .Some("npm run dev"),
                 dev_url: .Some("http://127.0.0.1:4173"),
                 test_command: .Some("npm test"),
@@ -61,6 +63,10 @@ test "db memory crud and crash recovery" {
                 assigned_role: .Some("Builder"),
                 worktree_path: .Some("/tmp/wt1"),
                 branch_name: .Some("sol/card-1"),
+                sandbox_mode: .Some("git_worktree"),
+                snapshot_path: .None,
+                external_changes: [],
+                sub_repo_commits: [],
                 risk_level: .HighRedline,
                 risk_reasons: ["path matched redline pattern: auth", "content matched: DROP TABLE"],
                 retry_count: 0,
@@ -170,6 +176,171 @@ test "db file persistence across reopen" {
             .Ok(v) => assert v == .Some("yes-123")
             .Err(e) => {
                 dbg("db read failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "db migrates legacy schema without workspace_kind or sandbox columns" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-db-mig-")?
+        let db_path = std.path.join(dir.path(), "legacy.db")
+
+        let raw_db_res = try bsqlite.Database.open_rw(db_path)
+        let raw_db = match raw_db_res {
+            .Ok(d) => d
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let legacy_setup = try {
+            let _ = raw_db.exec("CREATE TABLE repos (id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL, default_branch TEXT NOT NULL, repo_kind TEXT NOT NULL, dev_command TEXT, dev_url TEXT, test_command TEXT, lint_command TEXT, target_branch TEXT NOT NULL, auto_commit INTEGER NOT NULL, auto_push INTEGER NOT NULL, open_pr INTEGER NOT NULL, created_at INTEGER NOT NULL)")?
+            let _ = raw_db.exec("CREATE TABLE cards (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, repo_id TEXT NOT NULL, seq_number INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, column_state TEXT NOT NULL, assigned_role TEXT, worktree_path TEXT, branch_name TEXT, risk_level TEXT NOT NULL, risk_reasons TEXT NOT NULL, retry_count INTEGER NOT NULL, base_sha TEXT, merge_sha TEXT, pr_url TEXT, gatekeeper_status TEXT, gatekeeper_notes TEXT, explicit_human_approved INTEGER NOT NULL, reverted INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")?
+            let _ = raw_db.exec("INSERT INTO repos VALUES ('repo_old', 'legacy-app', '/tmp/legacy-app', 'main', 'web', NULL, NULL, NULL, NULL, 'main', 1, 0, 0, 100)")?
+            let _ = raw_db.exec("INSERT INTO cards VALUES ('card_old', 'fac_old', 'repo_old', 1, 'Old card', 'desc', 'planned', NULL, NULL, NULL, 'low', '', 0, NULL, NULL, NULL, NULL, NULL, 0, 0, 101, 102)")?
+            true
+        }
+        bsqlite.Database.close(move raw_db)
+        if legacy_setup is .Err(_) {
+            let _ = try dir.close()
+            assert false
+            return
+        }
+
+        let s1_res = try open_file(db_path)
+        let s1 = match s1_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_file migration failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let check1 = try {
+            let repo_opt = get_repo(mut s1, "repo_old")?
+            let .Some(r) = repo_opt else { fail DbError { message: "missing migrated repo" } }
+            assert r.name == "legacy-app"
+            assert r.workspace_kind == .GitRepo
+            assert r.extra_dirs.is_empty()
+
+            let card_opt = get_card(mut s1, "card_old")?
+            let .Some(c) = card_opt else { fail DbError { message: "missing migrated card" } }
+            assert c.title == "Old card"
+            assert c.sandbox_mode.is_none()
+            assert c.snapshot_path.is_none()
+            assert c.external_changes.is_empty()
+            assert c.sub_repo_commits.is_empty()
+
+            let updated_r = domain.Repo {
+                id: r.id,
+                name: r.name,
+                root_path: r.root_path,
+                default_branch: r.default_branch,
+                repo_kind: r.repo_kind,
+                workspace_kind: .MixedWorkspace,
+                extra_dirs: ["/tmp/extra-a", "/tmp/extra-b"],
+                dev_command: r.dev_command,
+                dev_url: r.dev_url,
+                test_command: r.test_command,
+                lint_command: r.lint_command,
+                delivery_policy: r.delivery_policy,
+                created_at: r.created_at,
+            }
+            upsert_repo(mut s1, updated_r)?
+
+            let updated_c = domain.Card {
+                id: c.id,
+                factory_id: c.factory_id,
+                repo_id: c.repo_id,
+                seq_number: c.seq_number,
+                title: c.title,
+                description: c.description,
+                column_state: c.column_state,
+                assigned_role: c.assigned_role,
+                worktree_path: .Some("/tmp/sb/card_old"),
+                branch_name: .None,
+                sandbox_mode: .Some("apfs_sandbox"),
+                snapshot_path: .Some("/tmp/snaps/card_old"),
+                external_changes: [
+                    domain.ExternalFileChange {
+                        target_path: "/tmp/out.txt",
+                        staged_path: .Some("/tmp/sb/card_old/.sol-external/0"),
+                        op: "create",
+                        sensitive: false,
+                        exists_at_target: false,
+                        reason_code: .None,
+                    },
+                ],
+                sub_repo_commits: [
+                    domain.SubRepoCommitRecord {
+                        rel_path: "backend",
+                        root_path: "/tmp/legacy-app/backend",
+                        target_branch: "main",
+                        base_sha: "abc111",
+                        merge_sha: "def222",
+                    },
+                ],
+                risk_level: c.risk_level,
+                risk_reasons: c.risk_reasons,
+                retry_count: c.retry_count,
+                base_sha: c.base_sha,
+                merge_sha: c.merge_sha,
+                pr_url: c.pr_url,
+                gatekeeper_status: c.gatekeeper_status,
+                gatekeeper_notes: c.gatekeeper_notes,
+                explicit_human_approved: c.explicit_human_approved,
+                reverted: c.reverted,
+                created_at: c.created_at,
+                updated_at: 200,
+            }
+            upsert_card(mut s1, updated_c)?
+            true
+        }
+        close_store(move s1)
+        if check1 is .Err(e) {
+            let _ = try dir.close()
+            dbg("migration step 1 failed: ${e.message}")
+            assert false
+            return
+        }
+
+        // Reopen to prove migration is idempotent and new columns round-trip cleanly.
+        let s2_res = try open_file(db_path)
+        let s2 = match s2_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_file reopen failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let check2 = try {
+            let .Some(r2_repo) = get_repo(mut s2, "repo_old")? else { fail DbError { message: "missing repo on reopen" } }
+            assert r2_repo.workspace_kind == .MixedWorkspace
+            assert r2_repo.extra_dirs.len() == 2
+            assert r2_repo.extra_dirs[0] == "/tmp/extra-a"
+
+            let .Some(c2) = get_card(mut s2, "card_old")? else { fail DbError { message: "missing card on reopen" } }
+            assert c2.sandbox_mode == .Some("apfs_sandbox")
+            assert c2.snapshot_path == .Some("/tmp/snaps/card_old")
+            assert c2.external_changes.len() == 1
+            assert c2.external_changes[0].target_path == "/tmp/out.txt"
+            assert c2.sub_repo_commits.len() == 1
+            assert c2.sub_repo_commits[0].rel_path == "backend"
+            assert c2.sub_repo_commits[0].merge_sha == "def222"
+            true
+        }
+        close_store(move s2)
+        let _ = try dir.close()
+        match check2 {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("migration reopen verify failed: ${e.message}")
                 assert false
             }
         }

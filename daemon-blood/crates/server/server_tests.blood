@@ -109,6 +109,10 @@ test "morning briefing excludes explicitly human-approved and high_redline cards
             assigned_role: .Some("Builder"),
             worktree_path: .None,
             branch_name: .None,
+            sandbox_mode: .None,
+            snapshot_path: .None,
+            external_changes: [],
+            sub_repo_commits: [],
             risk_level: .Low,
             risk_reasons: [],
             retry_count: 0,
@@ -133,6 +137,10 @@ test "morning briefing excludes explicitly human-approved and high_redline cards
             assigned_role: .Some("Builder"),
             worktree_path: .None,
             branch_name: .None,
+            sandbox_mode: .None,
+            snapshot_path: .None,
+            external_changes: [],
+            sub_repo_commits: [],
             risk_level: .HighRedline,
             risk_reasons: ["path matched auth"],
             retry_count: 0,
@@ -157,6 +165,10 @@ test "morning briefing excludes explicitly human-approved and high_redline cards
             assigned_role: .Some("Builder"),
             worktree_path: .None,
             branch_name: .None,
+            sandbox_mode: .None,
+            snapshot_path: .None,
+            external_changes: [],
+            sub_repo_commits: [],
             risk_level: .Low,
             risk_reasons: [],
             retry_count: 0,
@@ -181,6 +193,10 @@ test "morning briefing excludes explicitly human-approved and high_redline cards
             assigned_role: .Some("Builder"),
             worktree_path: .None,
             branch_name: .None,
+            sandbox_mode: .None,
+            snapshot_path: .None,
+            external_changes: [],
+            sub_repo_commits: [],
             risk_level: .HighRedline,
             risk_reasons: ["path matched auth"],
             retry_count: 0,
@@ -210,6 +226,454 @@ test "morning briefing excludes explicitly human-approved and high_redline cards
         assert !body_text.contains("card_redline_human")
         assert !body_text.contains("card_low_human")
         assert body_text.contains("card_pending_redline")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+fn resp_body_text(r: http.Response) -> str {
+    match r.body {
+        .Text(s) => s.clone()
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+        _ => ""
+    }
+}
+
+fn must_read_text(path: str) -> str needs { std.sys.Fs } {
+    let opt: Option<str> = try std.sys.Fs.read_text(path)
+    match opt {
+        .Some(s) => s
+        .None => {
+            assert false
+            "missing:$path"
+        }
+    }
+}
+
+test "dashboard 7-day ISO throughput, mergedThisMonth, repoId filter, leadAvatar normalization, and health complianceCode" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-dash-test-")?
+        let store_res = try db.open_memory()
+        let store = match store_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_memory failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let tok = "abcdef0123456789abcdef0123456789"
+        let st = init_daemon_state(move store, dir.path(), tok)
+        let auth: Option<str> = .Some("Bearer $tok")
+
+        // Verify /v1/health exposes complianceCode
+        let h_resp = dispatch_http(mut st, "GET", "/v1/health", [], auth, .None)
+        assert h_resp.status == 200
+        let h_txt = resp_body_text(h_resp)
+        assert h_txt.contains("\"complianceCode\":\"agy_acp_protocol\"")
+        assert h_txt.contains("\"complianceCode\":\"codex_protocol\"")
+        assert h_txt.contains("\"complianceCode\":\"zcode_protocol\"")
+
+        // Register two repos
+        let dir_a = std.path.join(dir.path(), "repo-a")
+        let dir_b = std.path.join(dir.path(), "repo-b")
+        let _ = try std.sys.Fs.make_dir_all(dir_a)
+        let _ = try std.sys.Fs.make_dir_all(dir_b)
+        let ra_resp = dispatch_http(mut st, "POST", "/v1/repos", std.bytes.of_str("{\"name\":\"alpha\",\"rootPath\":${j_str(dir_a)},\"extraDirs\":[\"/tmp/extra\"]}").view_of(), auth, .None)
+        assert ra_resp.status == 200
+        let ra_txt = resp_body_text(ra_resp)
+        let ra_id = json_str_or(std.bytes.of_str(ra_txt).view_of(), "id", "")
+        assert ra_txt.contains("\"workspaceKind\":\"plain_dir\"")
+        assert ra_txt.contains("\"/tmp/extra\"")
+
+        let rb_resp = dispatch_http(mut st, "POST", "/v1/repos", std.bytes.of_str("{\"name\":\"beta\",\"rootPath\":${j_str(dir_b)}}").view_of(), auth, .None)
+        assert rb_resp.status == 200
+        let rb_id = json_str_or(std.bytes.of_str(resp_body_text(rb_resp)).view_of(), "id", "")
+
+        // POST /v1/factories defaults leadAvatar to lowercase leadName
+        let f1_resp = dispatch_http(mut st, "POST", "/v1/factories", std.bytes.of_str("{\"repoId\":${j_str(ra_id)},\"name\":\"F1\",\"leadName\":\"Matcha\",\"goal\":\"g1\"}").view_of(), auth, .None)
+        assert f1_resp.status == 200
+        let f1_txt = resp_body_text(f1_resp)
+        let f1_id = json_str_or(std.bytes.of_str(f1_txt).view_of(), "id", "")
+        assert json_str_or(std.bytes.of_str(f1_txt).view_of(), "leadAvatar", "") == "matcha"
+
+        // PATCH /v1/factories updates leadAvatar when leadName changes without explicit leadAvatar
+        let f1_patch = dispatch_http(mut st, "PATCH", "/v1/factories/$f1_id", std.bytes.of_str("{\"leadName\":\"Gyoza\"}").view_of(), auth, .None)
+        assert f1_patch.status == 200
+        assert json_str_or(std.bytes.of_str(resp_body_text(f1_patch)).view_of(), "leadAvatar", "") == "gyoza"
+
+        // Seed legacy mismatched factories (Matcha/Crumb with legacy "daifuku" avatar) + Daifuku
+        let spec = domain.compile_spec_from_prompt("g", .Web, st.routing_config)
+        let leg_matcha = domain.Factory {
+            id: "fac_leg_matcha",
+            repo_id: ra_id.clone(),
+            name: "Legacy Matcha",
+            preset: .BuildLoop,
+            lead_name: "Matcha",
+            lead_avatar: "daifuku",
+            lead_role: "Lead",
+            goal: "g",
+            status: .Idle,
+            approval_mode: .HumanGate,
+            max_concurrency: 2,
+            spec: spec.clone(),
+            working_count: 0,
+            needs_you_count: 0,
+            redline_count: 0,
+            merged_today: 0,
+            active_activity: "idle",
+            created_at: 10,
+        }
+        let leg_crumb = domain.Factory {
+            id: "fac_leg_crumb",
+            repo_id: rb_id.clone(),
+            name: "Legacy Crumb",
+            preset: .BuildLoop,
+            lead_name: "Crumb",
+            lead_avatar: "daifuku",
+            lead_role: "Lead",
+            goal: "g",
+            status: .Idle,
+            approval_mode: .HumanGate,
+            max_concurrency: 2,
+            spec: spec.clone(),
+            working_count: 0,
+            needs_you_count: 0,
+            redline_count: 0,
+            merged_today: 0,
+            active_activity: "idle",
+            created_at: 11,
+        }
+        let _ = try db.upsert_factory(mut st.store, leg_matcha)
+        let _ = try db.upsert_factory(mut st.store, leg_crumb)
+
+        // Seed merged cards across dates and repos
+        let now = now_ms()
+        let day_ms: i64 = 86_400_000
+        let cards_to_seed: Vec<(str, str, str, bool, i64)> = [
+            ("c_a_today_1", f1_id.clone(), ra_id.clone(), false, now),
+            ("c_a_today_2", f1_id.clone(), ra_id.clone(), false, now),
+            ("c_a_2d_ago", f1_id.clone(), ra_id.clone(), false, now - (2 * day_ms)),
+            ("c_a_reverted", f1_id.clone(), ra_id.clone(), true, now),
+            ("c_a_old_45d", f1_id.clone(), ra_id.clone(), false, now - (45 * day_ms)),
+            ("c_b_today_1", "fac_leg_crumb", rb_id.clone(), false, now),
+        ]
+        let seq: u64 = 1
+        for item in cards_to_seed {
+            let c = domain.Card {
+                id: item.0.clone(),
+                factory_id: item.1.clone(),
+                repo_id: item.2.clone(),
+                seq_number: seq,
+                title: item.0.clone(),
+                description: "d",
+                column_state: .Merged,
+                assigned_role: .None,
+                worktree_path: .None,
+                branch_name: .None,
+                sandbox_mode: .None,
+                snapshot_path: .None,
+                external_changes: [],
+                sub_repo_commits: [],
+                risk_level: .Low,
+                risk_reasons: [],
+                retry_count: 0,
+                base_sha: .None,
+                merge_sha: .Some("aaa"),
+                pr_url: .None,
+                gatekeeper_status: .Some(.Pass),
+                gatekeeper_notes: .None,
+                explicit_human_approved: true,
+                reverted: item.3,
+                created_at: item.4,
+                updated_at: item.4,
+            }
+            let _ = try db.upsert_card(mut st.store, c)
+            seq += 1
+        }
+
+        // Unfiltered dashboard
+        let dash_all = dispatch_http(mut st, "GET", "/v1/dashboard", [], auth, .None)
+        assert dash_all.status == 200
+        let dash_txt = resp_body_text(dash_all)
+        let dash_bytes = std.bytes.of_str(dash_txt)
+        assert json_u64_or(dash_bytes.view_of(), "mergedTotal", 0) == 6
+        // Verify legacy avatar + unified color map normalization
+        assert dash_txt.contains("\"name\":\"Matcha\",\"role\":\"Lead\",\"avatar\":\"matcha\",\"color\":\"#22C55E\"")
+        assert dash_txt.contains("\"name\":\"Crumb\",\"role\":\"Lead\",\"avatar\":\"crumb\",\"color\":\"#F59E0B\"")
+        assert dash_txt.contains("\"name\":\"Gyoza\",\"role\":\"Lead\",\"avatar\":\"gyoza\",\"color\":\"#38BDF8\"")
+
+        // Verify 7-day ISO series structure & today bucket = 3 (2 in alpha + 1 in beta, excluding reverted)
+        let cur = std.json.Cursor.new(dash_bytes.view_of())
+        let ts_opt = cur.opt_field("throughputSeries") ?? .None
+        assert ts_opt.is_some()
+        if ts_opt is .Some(arr_c) {
+            let arr = arr_c
+            let dates: Vec<str> = []
+            let counts: Vec<u64> = []
+            while true {
+                let next_opt = arr.next_elem() ?? .None
+                if next_opt is .Some(el) {
+                    let d = el.str_or("date", "") ?? ""
+                    let lbl = el.str_or("label", "") ?? ""
+                    let cnt = el.u64_or("count", 999) ?? 999
+                    assert d.len() == 10
+                    assert d == lbl
+                    dates.push(d)
+                    counts.push(cnt)
+                } else {
+                    break
+                }
+            }
+            assert dates.len() == 7
+            assert counts[6] == 3
+            assert counts[4] == 1
+        }
+
+        // Filtered by ?repoId=ra_id
+        let dash_a = dispatch_http(mut st, "GET", "/v1/dashboard?repoId=$ra_id", [], auth, .None)
+        assert dash_a.status == 200
+        let da_txt = resp_body_text(dash_a)
+        let da_bytes = std.bytes.of_str(da_txt)
+        assert json_u64_or(da_bytes.view_of(), "mergedTotal", 0) == 5
+        let cur_a = std.json.Cursor.new(da_bytes.view_of())
+        if (cur_a.opt_field("throughputSeries") ?? .None) is .Some(arr_a) {
+            let arr = arr_a
+            let counts_a: Vec<u64> = []
+            while true {
+                let next_opt = arr.next_elem() ?? .None
+                if next_opt is .Some(el) {
+                    counts_a.push(el.u64_or("count", 999) ?? 999)
+                } else {
+                    break
+                }
+            }
+            assert counts_a.len() == 7
+            assert counts_a[6] == 2
+            assert counts_a[4] == 1
+        } else {
+            assert false
+        }
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "http unified sandbox, inspect, external tiered security, 409 conflict, git init lock, and rollback" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-http-sb-")?
+        let base = dir.path()
+        let data_dir = std.path.join(base, "data")
+        let plain_root = std.path.join(base, "plain-proj")
+        let ext_dir = std.path.join(base, "ext-area")
+        let _ = try std.sys.Fs.make_dir_all(data_dir)
+        let _ = try std.sys.Fs.make_dir_all(plain_root)
+        let _ = try std.sys.Fs.make_dir_all(ext_dir)
+        let _ = try std.sys.write_text(std.path.join(plain_root, "note.txt"), "v1\n")
+
+        let store_res = try db.open_memory()
+        let store = match store_res {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let tok = "abcdef0123456789abcdef0123456789"
+        let st = init_daemon_state(move store, data_dir, tok)
+        let auth: Option<str> = .Some("Bearer $tok")
+
+        // 1. POST /v1/projects/inspect (read-only)
+        let insp_resp = dispatch_http(mut st, "POST", "/v1/projects/inspect", std.bytes.of_str("{\"rootPath\":${j_str(plain_root)}}").view_of(), auth, .None)
+        assert insp_resp.status == 200
+        let insp_txt = resp_body_text(insp_resp)
+        assert insp_txt.contains("\"workspaceKind\":\"plain_dir\"")
+        assert insp_txt.contains("\"hasGitRoot\":false")
+        assert !(std.sys.Fs.exists(std.path.join(plain_root, ".git")) ?? true)
+
+        // 2. Register repo (auto-detects plain_dir) + factory + card
+        let repo_resp = dispatch_http(mut st, "POST", "/v1/repos", std.bytes.of_str("{\"name\":\"notes\",\"rootPath\":${j_str(plain_root)}}").view_of(), auth, .None)
+        assert repo_resp.status == 200
+        let repo_id = json_str_or(std.bytes.of_str(resp_body_text(repo_resp)).view_of(), "id", "")
+
+        let fac_resp = dispatch_http(mut st, "POST", "/v1/factories", std.bytes.of_str("{\"repoId\":${j_str(repo_id)},\"name\":\"Docs\",\"goal\":\"edit notes\"}").view_of(), auth, .None)
+        assert fac_resp.status == 200
+        let fac_id = json_str_or(std.bytes.of_str(resp_body_text(fac_resp)).view_of(), "id", "")
+
+        let card_resp = dispatch_http(mut st, "POST", "/v1/factories/$fac_id/cards", std.bytes.of_str("{\"title\":\"Update note and export\"}").view_of(), auth, .None)
+        assert card_resp.status == 200
+        let card_id = json_str_or(std.bytes.of_str(resp_body_text(card_resp)).view_of(), "id", "")
+
+        // 3. Create APFS sandbox via POST /v1/cards/:id/sandbox
+        let sb_resp = dispatch_http(mut st, "POST", "/v1/cards/$card_id/sandbox", [], auth, .None)
+        assert sb_resp.status == 200
+        let sb_txt = resp_body_text(sb_resp)
+        assert sb_txt.contains("\"sandboxMode\":\"apfs_sandbox\"")
+        let sb_path = json_str_or(std.bytes.of_str(sb_txt).view_of(), "worktreePath", "")
+        assert !sb_path.is_empty()
+
+        // Edit file inside sandbox
+        let _ = try std.sys.write_text(std.path.join(sb_path, "note.txt"), "v2\n")
+
+        // 4. Stage low-risk non-sensitive external create
+        let ext_new = std.path.join(ext_dir, "export.txt")
+        let stg_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/cards/$card_id/stage-external",
+            std.bytes.of_str("{\"targetPath\":${j_str(ext_new)},\"op\":\"create\",\"content\":\"exported\\n\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert stg_resp.status == 200
+        let stg_txt = resp_body_text(stg_resp)
+        assert stg_txt.contains("\"riskLevel\":\"low\"")
+        assert !(std.sys.Fs.exists(ext_new) ?? true)
+
+        // 5. Scan redlines -> stays low risk, GET /v1/cards/:id returns sandbox diffPatch
+        let scan_resp = dispatch_http(mut st, "POST", "/v1/cards/$card_id/scan-redlines", [], auth, .None)
+        assert scan_resp.status == 200
+        assert resp_body_text(scan_resp).contains("\"riskLevel\":\"low\"")
+
+        let detail_resp = dispatch_http(mut st, "GET", "/v1/cards/$card_id", [], auth, .None)
+        assert detail_resp.status == 200
+        assert resp_body_text(detail_resp).contains("-v1")
+        assert resp_body_text(detail_resp).contains("+v2")
+
+        // 6. External conflict (target appears before approve) -> 409 external_conflict
+        let _ = try std.sys.write_text(ext_new, "surprise\n")
+        let conf_resp = dispatch_http(mut st, "POST", "/v1/cards/$card_id/approve", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert conf_resp.status == 409
+        assert resp_body_text(conf_resp).contains("\"error\":\"external_conflict\"")
+        let _ = try std.sys.Fs.remove(ext_new)
+
+        // 7. Approve succeeds -> writes note.txt & ext_new atomically; rollback restores & deletes ext_new
+        let app_resp = dispatch_http(mut st, "POST", "/v1/cards/$card_id/approve", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert app_resp.status == 200
+        assert must_read_text(std.path.join(plain_root, "note.txt")) == "v2\n"
+        assert must_read_text(ext_new) == "exported\n"
+
+        let rb_resp = dispatch_http(mut st, "POST", "/v1/cards/$card_id/rollback", [], auth, .None)
+        assert rb_resp.status == 200
+        assert must_read_text(std.path.join(plain_root, "note.txt")) == "v1\n"
+        assert !(std.sys.Fs.exists(ext_new) ?? true)
+
+        // 8. Second card: external overwrite + sensitive path escalates to high_redline and blocks unconfirmed approve
+        let card2_resp = dispatch_http(mut st, "POST", "/v1/factories/$fac_id/cards", std.bytes.of_str("{\"title\":\"Sensitive external\"}").view_of(), auth, .None)
+        let card2_id = json_str_or(std.bytes.of_str(resp_body_text(card2_resp)).view_of(), "id", "")
+        let ext_existing = std.path.join(ext_dir, "keep.txt")
+        let _ = try std.sys.write_text(ext_existing, "orig\n")
+        let stg2 = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/cards/$card2_id/stage-external",
+            std.bytes.of_str("{\"targetPath\":${j_str(ext_existing)},\"op\":\"modify\",\"content\":\"overwritten\\n\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert stg2.status == 200
+        let stg2_txt = resp_body_text(stg2)
+        assert stg2_txt.contains("\"riskLevel\":\"high_redline\"")
+        assert stg2_txt.contains("external_overwrite:")
+
+        // Unconfirmed approve -> 403
+        let blk_resp = dispatch_http(mut st, "POST", "/v1/cards/$card2_id/approve", std.bytes.of_str("{\"explicitRedlineConfirm\":false}").view_of(), auth, .None)
+        assert blk_resp.status == 403
+        assert must_read_text(ext_existing) == "orig\n"
+
+        // Explicit confirm -> 200, then rollback restores orig
+        let ok2_resp = dispatch_http(mut st, "POST", "/v1/cards/$card2_id/approve", std.bytes.of_str("{\"explicitRedlineConfirm\":true}").view_of(), auth, .None)
+        assert ok2_resp.status == 200
+        assert must_read_text(ext_existing) == "overwritten\n"
+        let rb2_resp = dispatch_http(mut st, "POST", "/v1/cards/$card2_id/rollback", [], auth, .None)
+        assert rb2_resp.status == 200
+        assert must_read_text(ext_existing) == "orig\n"
+
+        // Stage sensitive path (~/.ssh/...) -> external_sensitive_path redline
+        let card3_resp = dispatch_http(mut st, "POST", "/v1/factories/$fac_id/cards", std.bytes.of_str("{\"title\":\"SSH write\"}").view_of(), auth, .None)
+        let card3_id = json_str_or(std.bytes.of_str(resp_body_text(card3_resp)).view_of(), "id", "")
+        let stg3 = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/cards/$card3_id/stage-external",
+            std.bytes.of_str("{\"targetPath\":\"~/.ssh/sol-never-written\",\"op\":\"create\",\"content\":\"k\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert stg3.status == 200
+        let stg3_txt = resp_body_text(stg3)
+        assert stg3_txt.contains("\"riskLevel\":\"high_redline\"")
+        assert stg3_txt.contains("external_sensitive_path:")
+        let blk3 = dispatch_http(mut st, "POST", "/v1/cards/$card3_id/approve", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert blk3.status == 403
+
+        // 9. External delete -> high_redline (external_delete:), explicit confirm deletes, rollback restores
+        let ext_del = std.path.join(ext_dir, "deleteme.txt")
+        let _ = try std.sys.write_text(ext_del, "precious\n")
+        let card4_resp = dispatch_http(mut st, "POST", "/v1/factories/$fac_id/cards", std.bytes.of_str("{\"title\":\"Delete external\"}").view_of(), auth, .None)
+        let card4_id = json_str_or(std.bytes.of_str(resp_body_text(card4_resp)).view_of(), "id", "")
+        let stg4 = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/cards/$card4_id/stage-external",
+            std.bytes.of_str("{\"targetPath\":${j_str(ext_del)},\"op\":\"delete\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert stg4.status == 200
+        let stg4_txt = resp_body_text(stg4)
+        assert stg4_txt.contains("\"riskLevel\":\"high_redline\"")
+        assert stg4_txt.contains("external_delete:")
+        let app4 = dispatch_http(mut st, "POST", "/v1/cards/$card4_id/approve", std.bytes.of_str("{\"explicitRedlineConfirm\":true}").view_of(), auth, .None)
+        assert app4.status == 200
+        assert !(std.sys.Fs.exists(ext_del) ?? true)
+        let rb4 = dispatch_http(mut st, "POST", "/v1/cards/$card4_id/rollback", [], auth, .None)
+        assert rb4.status == 200
+        assert must_read_text(ext_del) == "precious\n"
+
+        // 10. HTTP sandbox git init lock (403 -> explicit confirm 200 -> rollback removes .git) + HTTP non_git_conflict 409
+        let card5_resp = dispatch_http(mut st, "POST", "/v1/factories/$fac_id/cards", std.bytes.of_str("{\"title\":\"Sandbox git init\"}").view_of(), auth, .None)
+        let card5_id = json_str_or(std.bytes.of_str(resp_body_text(card5_resp)).view_of(), "id", "")
+        let sb5_resp = dispatch_http(mut st, "POST", "/v1/cards/$card5_id/sandbox", [], auth, .None)
+        assert sb5_resp.status == 200
+        let sb5_path = json_str_or(std.bytes.of_str(resp_body_text(sb5_resp)).view_of(), "worktreePath", "")
+        let _ = try std.sys.write_text(std.path.join(sb5_path, "note.txt"), "v3\n")
+        let gi_cmd = std.sys.command("git")
+        std.sys.in_dir(mut gi_cmd, sb5_path)
+        std.sys.arg(mut gi_cmd, "init")
+        std.sys.arg(mut gi_cmd, "-b")
+        std.sys.arg(mut gi_cmd, "main")
+        let _ = try std.sys.Process.run_status(gi_cmd)
+
+        let scan5 = dispatch_http(mut st, "POST", "/v1/cards/$card5_id/scan-redlines", [], auth, .None)
+        assert scan5.status == 200
+        let scan5_txt = resp_body_text(scan5)
+        assert scan5_txt.contains("\"riskLevel\":\"high_redline\"")
+        assert scan5_txt.contains("sandbox_git_init:.git")
+
+        // Unconfirmed approve -> 403
+        let blk5 = dispatch_http(mut st, "POST", "/v1/cards/$card5_id/approve", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert blk5.status == 403
+
+        // Mutate real note.txt externally -> explicit confirm hits 409 non_git_conflict
+        let _ = try std.sys.write_text(std.path.join(plain_root, "note.txt"), "clash\n")
+        let conf5 = dispatch_http(mut st, "POST", "/v1/cards/$card5_id/approve", std.bytes.of_str("{\"explicitRedlineConfirm\":true}").view_of(), auth, .None)
+        assert conf5.status == 409
+        assert resp_body_text(conf5).contains("\"error\":\"non_git_conflict\"")
+        let _ = try std.sys.write_text(std.path.join(plain_root, "note.txt"), "v1\n")
+
+        // Explicit confirm now succeeds -> .git created, rollback removes .git and restores v1
+        let ok5 = dispatch_http(mut st, "POST", "/v1/cards/$card5_id/approve", std.bytes.of_str("{\"explicitRedlineConfirm\":true}").view_of(), auth, .None)
+        assert ok5.status == 200
+        assert std.sys.Fs.exists(std.path.join(plain_root, ".git")) ?? false
+        let rb5 = dispatch_http(mut st, "POST", "/v1/cards/$card5_id/rollback", [], auth, .None)
+        assert rb5.status == 200
+        assert !(std.sys.Fs.exists(std.path.join(plain_root, ".git")) ?? true)
+        assert must_read_text(std.path.join(plain_root, "note.txt")) == "v1\n"
 
         close_daemon_state(move st)
         let _ = try dir.close()

@@ -117,6 +117,7 @@ pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key
         auth_mode: if agy_bin.is_some() { "acp_session" } else { "missing" }
         night_shift_allowed: agy_bin.is_some()
         compliance_note: "Official unmodified `agy acp --stdio --process-per-session` JSON-RPC protocol."
+        compliance_code: "agy_acp_protocol"
     })
 
     res.push(domain.EngineStatus {
@@ -128,6 +129,7 @@ pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key
         auth_mode: if agy_bin.is_some() { "cli_login" } else { "missing" }
         night_shift_allowed: agy_bin.is_some()
         compliance_note: "Official unmodified `agy -p --output-format stream-json` headless execution."
+        compliance_code: "agy_headless_protocol"
     })
 
     res.push(domain.EngineStatus {
@@ -139,6 +141,7 @@ pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key
         auth_mode: if !codex_bin.is_some() { "missing" } else if has_openai { "api_key" } else { "cli_login" }
         night_shift_allowed: codex_bin.is_some()
         compliance_note: "Official unmodified `codex exec --json --cd <worktree>` and `codex exec review`."
+        compliance_code: "codex_protocol"
     })
 
     res.push(domain.EngineStatus {
@@ -154,6 +157,7 @@ pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key
         } else {
             "Consumer CLI login detected (no ANTHROPIC_API_KEY in memory). Unattended Night Shift blocked until API key is set."
         }
+        compliance_code: if has_anthropic { "claude_api_key_ready" } else { "claude_consumer_blocked" }
     })
 
     res.push(domain.EngineStatus {
@@ -165,6 +169,7 @@ pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key
         auth_mode: if zcode_bin.is_some() { "cli_login" } else { "missing" }
         night_shift_allowed: zcode_bin.is_some()
         compliance_note: "Official unmodified `zcode app-server` and `zcode -p <prompt> --cwd <worktree>`."
+        compliance_code: "zcode_protocol"
     })
 
     res

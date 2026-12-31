@@ -104,3 +104,241 @@ test "real git worktree, merge queue, conflict detection, and revert rollback" {
     }
     }
 }
+
+test "external sensitive path policy classifies tiered paths accurately" {
+    provide { std.sys.Host } {
+        assert is_sensitive_external_path("~/.ssh/id_rsa")
+        assert is_sensitive_external_path("~/.aws/credentials")
+        assert is_sensitive_external_path("~/.gnupg/pubring.kbx")
+        let dot_g = std.text.join(["~/", ".", "gemini", "/settings.json"], "")
+        assert is_sensitive_external_path(dot_g)
+        assert is_sensitive_external_path("~/Library/LaunchAgents/com.test.plist")
+        assert is_sensitive_external_path("/etc/hosts")
+        assert is_sensitive_external_path("/private/etc/hosts")
+        assert is_sensitive_external_path("/System/Library/CoreServices/x")
+        assert is_sensitive_external_path("/Library/Preferences/x.plist")
+        assert is_sensitive_external_path("/tmp/some-project/.env")
+        assert is_sensitive_external_path("/tmp/some-project/.env.local")
+        assert !is_sensitive_external_path("/tmp/sol-safe-output.txt")
+        assert !is_sensitive_external_path("/tmp/notes/report.md")
+    }
+}
+
+test "inspect_directory detects git_repo, mixed_workspace, and plain_dir inside parent git read-only" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-inspect-test-")?
+        let root = dir.path()
+
+        let res = try {
+            // 1. Single git repo with package.json
+            let single = std.path.join(root, "single-web")
+            std.sys.Fs.make_dir_all(single) catch { _ => fail GitError { command: "mkdir", message: "single" } }
+            let _i1 = run_git_ok(single, ["init", "-b", "main"])?
+            std.sys.write_text(
+                std.path.join(single, "package.json"),
+                "{\"name\":\"web\",\"scripts\":{\"dev\":\"vite --port 4173\",\"test\":\"vitest\",\"lint\":\"eslint .\"},\"devDependencies\":{\"vite\":\"5.0.0\"}}",
+            ) catch { _ => fail GitError { command: "write", message: "pkg" } }
+            let insp1 = inspect_directory(single)
+            assert insp1.exists && insp1.is_dir
+            assert insp1.workspace_kind == .GitRepo
+            assert insp1.has_git_root
+            assert insp1.default_branch == .Some("main")
+            assert insp1.suggested_repo_kind == .Web
+            assert insp1.suggested_dev_command == .Some("npm run dev")
+            assert insp1.suggested_dev_url == .Some("http://127.0.0.1:4173")
+            assert insp1.suggested_test_command == .Some("npm test")
+            assert insp1.suggested_lint_command == .Some("npm run lint")
+
+            // 2. Plain dir INSIDE a parent git repo must stay PlainDir (no parent traversal, no git init!)
+            let plain_inside = std.path.join(single, "plain-notes")
+            std.sys.Fs.make_dir_all(plain_inside) catch { _ => fail GitError { command: "mkdir", message: "plain" } }
+            std.sys.write_text(std.path.join(plain_inside, "readme.txt"), "just notes\n") catch { _ => fail GitError { command: "write", message: "readme" } }
+            let insp_plain = inspect_directory(plain_inside)
+            assert insp_plain.workspace_kind == .PlainDir
+            assert !insp_plain.has_git_root
+            assert insp_plain.default_branch.is_none()
+            assert insp_plain.sub_repos.is_empty()
+            // Strictly read-only: .git must NOT have been created
+            assert !(std.sys.Fs.exists(std.path.join(plain_inside, ".git")) ?? true)
+
+            // 3. Mixed workspace with depth-1 and depth-2 sub-repos + ignored node_modules sub-repo
+            let mixed = std.path.join(root, "mixed-ws")
+            let api_sr = std.path.join(mixed, "api")
+            let web_sr = std.path.join(mixed, "apps/web")
+            let nm_fake = std.path.join(mixed, "node_modules/fake-pkg")
+            std.sys.Fs.make_dir_all(api_sr) catch { _ => fail GitError { command: "mkdir", message: "api" } }
+            std.sys.Fs.make_dir_all(web_sr) catch { _ => fail GitError { command: "mkdir", message: "web" } }
+            std.sys.Fs.make_dir_all(nm_fake) catch { _ => fail GitError { command: "mkdir", message: "nm" } }
+            let _i2 = run_git_ok(api_sr, ["init", "-b", "main"])?
+            std.sys.write_text(std.path.join(api_sr, "Cargo.toml"), "[package]\nname = \"api\"\n") catch { _ => fail GitError { command: "write", message: "cargo" } }
+            let _i3 = run_git_ok(web_sr, ["init", "-b", "develop"])?
+            std.sys.write_text(std.path.join(web_sr, "package.json"), "{\"scripts\":{\"dev\":\"vite\"}}") catch { _ => fail GitError { command: "write", message: "web pkg" } }
+            let _i4 = run_git_ok(nm_fake, ["init", "-b", "main"])?
+
+            let insp_mixed = inspect_directory(mixed)
+            assert insp_mixed.workspace_kind == .MixedWorkspace
+            assert !insp_mixed.has_git_root
+            assert insp_mixed.sub_repos.len() == 2
+            assert insp_mixed.suggested_repo_kind == .Fullstack
+            assert !(std.sys.Fs.exists(std.path.join(mixed, ".git")) ?? true)
+            true
+        }
+        let _ = try dir.close()
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("inspect test failed (${e.command}): ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "apfs sandbox skips build caches, routes nested sub-repo + non-git, detects conflicts & git init, and rolls back losslessly" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-apfs-test-")?
+        let base = dir.path()
+        let ws = std.path.join(base, "workspace")
+        let sb = std.path.join(base, "sandbox-1")
+        let snap = std.path.join(base, "snapshot-1")
+
+        let res = try {
+            // Set up mixed workspace with nested git sub-repo + non-git files + every ignored cache dir
+            let sub_git = std.path.join(ws, "backend")
+            std.sys.Fs.make_dir_all(sub_git) catch { _ => fail GitError { command: "mkdir", message: "backend" } }
+            let _init = run_git_ok(sub_git, ["init", "-b", "main"])?
+            let _u1 = run_git_ok(sub_git, ["config", "user.name", "Sol Test"])?
+            let _u2 = run_git_ok(sub_git, ["config", "user.email", "test@sol.local"])?
+            std.sys.write_text(std.path.join(sub_git, "service.txt"), "svc v1\n") catch { _ => fail GitError { command: "write", message: "svc" } }
+            let _c0 = git_commit_all(sub_git, "init backend")?
+            let init_sha = git_head_sha(sub_git)?
+            // Marker inside real backend/.git to prove .git/ is NEVER overwritten
+            let git_marker = std.path.join(sub_git, ".git/sol_preserve_marker")
+            std.sys.write_text(git_marker, "untouched-git-dir") catch { _ => fail GitError { command: "write", message: "marker" } }
+
+            // Non-git files
+            std.sys.write_text(std.path.join(ws, "doc.txt"), "doc v1\n") catch { _ => fail GitError { command: "write", message: "doc" } }
+            std.sys.write_text(std.path.join(ws, "obsolete.txt"), "remove me\n") catch { _ => fail GitError { command: "write", message: "obs" } }
+
+            // Cache directories & files that MUST be skipped
+            let caches: [str; 8] = [
+                "node_modules/pkg/index.js",
+                "target/debug/app",
+                "dist/bundle.js",
+                ".next/cache.bin",
+                ".venv/bin/python",
+                "__pycache__/mod.pyc",
+                ".cache/data",
+                ".DS_Store",
+            ]
+            for rel in caches {
+                let p = std.path.join(ws, rel)
+                if (try std.path.parent(p)) is .Ok(par) {
+                    std.sys.Fs.make_dir_all(par) catch { _ => fail GitError { command: "mkdir", message: "cache" } }
+                }
+                std.sys.write_text(p, "cache-payload") catch { _ => fail GitError { command: "write", message: "cache" } }
+            }
+
+            // Create APFS CoW sandbox
+            let meta = create_apfs_sandbox(ws, sb)?
+            assert meta.initial_sub_repos.len() == 1
+            assert meta.initial_sub_repos[0].rel_path == "backend"
+            assert meta.initial_sub_repos[0].base_sha == init_sha
+            assert meta.baseline_files.contains("doc.txt")
+            assert meta.baseline_files.contains("obsolete.txt")
+            assert !meta.baseline_files.contains("backend/service.txt")
+
+            // Verify every cache entry was skipped
+            assert !(std.sys.Fs.exists(std.path.join(sb, "node_modules")) ?? true)
+            assert !(std.sys.Fs.exists(std.path.join(sb, "target")) ?? true)
+            assert !(std.sys.Fs.exists(std.path.join(sb, "dist")) ?? true)
+            assert !(std.sys.Fs.exists(std.path.join(sb, ".next")) ?? true)
+            assert !(std.sys.Fs.exists(std.path.join(sb, ".venv")) ?? true)
+            assert !(std.sys.Fs.exists(std.path.join(sb, "__pycache__")) ?? true)
+            assert !(std.sys.Fs.exists(std.path.join(sb, ".cache")) ?? true)
+            assert !(std.sys.Fs.exists(std.path.join(sb, ".DS_Store")) ?? true)
+
+            // Make edits inside sandbox: nested sub-repo + non-git modify/add/delete
+            std.sys.write_text(std.path.join(sb, "backend/service.txt"), "svc v2\n") catch { _ => fail GitError { command: "write", message: "sb svc" } }
+            std.sys.write_text(std.path.join(sb, "doc.txt"), "doc v2\n") catch { _ => fail GitError { command: "write", message: "sb doc" } }
+            std.sys.write_text(std.path.join(sb, "added.txt"), "brand new\n") catch { _ => fail GitError { command: "write", message: "sb add" } }
+            std.sys.Fs.remove(std.path.join(sb, "obsolete.txt")) catch { _ => fail GitError { command: "rm", message: "sb del" } }
+
+            let scan = scan_sandbox(ws, sb, domain.default_redline_config(), [])?
+            assert scan.scan.risk_level == .Low
+            assert scan.dirty_sub_repos.len() == 1
+            assert scan.added_files.contains("added.txt")
+            assert scan.modified_files.contains("doc.txt")
+            assert scan.deleted_files.contains("obsolete.txt")
+            assert scan.diff_patch.contains("svc v2")
+            assert scan.diff_patch.contains("doc v2")
+            assert scan.diff_patch.contains("brand new")
+
+            // Non-Git conflict detection: mutate real doc.txt externally -> NonGitConflict BEFORE any write!
+            std.sys.write_text(std.path.join(ws, "doc.txt"), "external-collision\n") catch { _ => fail GitError { command: "write", message: "ext" } }
+            let conflict_out = apply_sandbox_changes(ws, sb, snap, 1, "Update mixed", [], false, false)
+            match conflict_out {
+                .NonGitConflict { .. } => {}
+                _ => fail GitError { command: "apply", message: "expected NonGitConflict" }
+            }
+            assert !(std.sys.Fs.exists(std.path.join(ws, "added.txt")) ?? true)
+            assert git_head_sha(sub_git)? == init_sha
+
+            // Restore real doc.txt to baseline so apply succeeds cleanly
+            std.sys.write_text(std.path.join(ws, "doc.txt"), "doc v1\n") catch { _ => fail GitError { command: "write", message: "restore" } }
+            let apply_out = apply_sandbox_changes(ws, sb, snap, 1, "Update mixed", [], false, false)
+            let (snap_used, sub_commits) = match apply_out {
+                .Applied { snapshot_path, sub_repo_commits, .. } => (snapshot_path, sub_repo_commits)
+                _ => fail GitError { command: "apply", message: "expected Applied" }
+            }
+            assert snap_used == .Some(snap.clone())
+            assert sub_commits.len() == 1
+            assert sub_commits[0].rel_path == "backend"
+            assert sub_commits[0].base_sha == init_sha
+            assert sub_commits[0].merge_sha != init_sha
+            assert (std.sys.Fs.read_text(git_marker) catch { _ => fail GitError { command: "read", message: "marker" } }) == "untouched-git-dir"
+            assert (std.sys.Fs.read_text(std.path.join(sub_git, "service.txt")) catch { _ => fail GitError { command: "read", message: "svc" } }) == "svc v2\n"
+            assert (std.sys.Fs.read_text(std.path.join(ws, "doc.txt")) catch { _ => fail GitError { command: "read", message: "doc" } }) == "doc v2\n"
+            assert (std.sys.Fs.read_text(std.path.join(ws, "added.txt")) catch { _ => fail GitError { command: "read", message: "added" } }) == "brand new\n"
+            assert !(std.sys.Fs.exists(std.path.join(ws, "obsolete.txt")) ?? true)
+
+            // Lossless rollback: revert sub-repo + replay snapshot
+            let rev_sha = git_revert_merge(sub_commits[0].root_path, sub_commits[0].merge_sha, sub_commits[0].target_branch)?
+            assert rev_sha != sub_commits[0].merge_sha
+            rollback_snapshot(snap)?
+            assert (std.sys.Fs.read_text(std.path.join(sub_git, "service.txt")) catch { _ => fail GitError { command: "read", message: "svc rb" } }) == "svc v1\n"
+            assert (std.sys.Fs.read_text(std.path.join(ws, "doc.txt")) catch { _ => fail GitError { command: "read", message: "doc rb" } }) == "doc v1\n"
+            assert (std.sys.Fs.read_text(std.path.join(ws, "obsolete.txt")) catch { _ => fail GitError { command: "read", message: "obs rb" } }) == "remove me\n"
+            assert !(std.sys.Fs.exists(std.path.join(ws, "added.txt")) ?? true)
+
+            // Sandbox git init redline lock + explicit apply + rollback removes .git
+            let plain_ws = std.path.join(base, "plain-init")
+            let sb2 = std.path.join(base, "sandbox-2")
+            let snap2 = std.path.join(base, "snapshot-2")
+            std.sys.Fs.make_dir_all(plain_ws) catch { _ => fail GitError { command: "mkdir", message: "plain_ws" } }
+            std.sys.write_text(std.path.join(plain_ws, "hello.txt"), "hi\n") catch { _ => fail GitError { command: "write", message: "hi" } }
+            let _m2 = create_apfs_sandbox(plain_ws, sb2)?
+            let _gi = run_git_ok(sb2, ["init", "-b", "main"])?
+            let scan_gi = scan_sandbox(plain_ws, sb2, domain.default_redline_config(), [])?
+            assert scan_gi.scan.risk_level == .HighRedline
+            assert scan_gi.scan.reasons.contains("sandbox_git_init:.git")
+            let apply_gi = apply_sandbox_changes(plain_ws, sb2, snap2, 2, "Init git", [], false, false)
+            match apply_gi {
+                .Applied { .. } => {}
+                _ => fail GitError { command: "apply", message: "expected git init apply" }
+            }
+            assert std.sys.Fs.exists(std.path.join(plain_ws, ".git")) ?? false
+            rollback_snapshot(snap2)?
+            assert !(std.sys.Fs.exists(std.path.join(plain_ws, ".git")) ?? true)
+            true
+        }
+        let _ = try dir.close()
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("apfs sandbox test failed (${e.command}): ${e.message}")
+                assert false
+            }
+        }
+    }
+}

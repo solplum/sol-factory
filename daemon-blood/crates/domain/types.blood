@@ -58,6 +58,29 @@ pub fn repo_kind_from_wire(s: str) -> RepoKind {
 }
 
 @derive(Copy, Eq, Hash, Show)
+pub enum WorkspaceKind {
+    GitRepo
+    MixedWorkspace
+    PlainDir
+}
+
+pub fn workspace_kind_to_wire(w: WorkspaceKind) -> str {
+    match w {
+        .GitRepo => "git_repo"
+        .MixedWorkspace => "mixed_workspace"
+        .PlainDir => "plain_dir"
+    }
+}
+
+pub fn workspace_kind_from_wire(s: str) -> WorkspaceKind {
+    match s {
+        "mixed_workspace" => .MixedWorkspace
+        "plain_dir" => .PlainDir
+        _ => .GitRepo
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
 pub enum FactoryPreset {
     BuildLoop
     ProofLab
@@ -363,6 +386,52 @@ pub struct EngineStatus {
     pub auth_mode: str
     pub night_shift_allowed: bool
     pub compliance_note: str
+    pub compliance_code: str
+}
+
+@derive(Eq, Show)
+pub struct DetectedSubRepo {
+    pub name: str
+    pub rel_path: str
+    pub root_path: str
+    pub default_branch: str
+    pub repo_kind: RepoKind
+}
+
+@derive(Eq, Show)
+pub struct ProjectInspect {
+    pub root_path: str
+    pub exists: bool
+    pub is_dir: bool
+    pub suggested_name: str
+    pub workspace_kind: WorkspaceKind
+    pub has_git_root: bool
+    pub default_branch: Option<str>
+    pub suggested_repo_kind: RepoKind
+    pub suggested_dev_command: Option<str>
+    pub suggested_dev_url: Option<str>
+    pub suggested_test_command: Option<str>
+    pub suggested_lint_command: Option<str>
+    pub sub_repos: Vec<DetectedSubRepo>
+}
+
+@derive(Eq, Show)
+pub struct ExternalFileChange {
+    pub target_path: str
+    pub staged_path: Option<str>
+    pub op: str
+    pub sensitive: bool
+    pub exists_at_target: bool
+    pub reason_code: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct SubRepoCommitRecord {
+    pub rel_path: str
+    pub root_path: str
+    pub target_branch: str
+    pub base_sha: str
+    pub merge_sha: str
 }
 
 @derive(Eq, Show)
@@ -380,6 +449,8 @@ pub struct Repo {
     pub root_path: str
     pub default_branch: str
     pub repo_kind: RepoKind
+    pub workspace_kind: WorkspaceKind
+    pub extra_dirs: Vec<str>
     pub dev_command: Option<str>
     pub dev_url: Option<str>
     pub test_command: Option<str>
@@ -442,6 +513,10 @@ pub struct Card {
     pub assigned_role: Option<str>
     pub worktree_path: Option<str>
     pub branch_name: Option<str>
+    pub sandbox_mode: Option<str>
+    pub snapshot_path: Option<str>
+    pub external_changes: Vec<ExternalFileChange>
+    pub sub_repo_commits: Vec<SubRepoCommitRecord>
     pub risk_level: RiskLevel
     pub risk_reasons: Vec<str>
     pub retry_count: u64
