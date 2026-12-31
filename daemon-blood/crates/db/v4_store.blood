@@ -1,0 +1,391 @@
+namespace db
+
+priv fn v4_map_err(e: bsqlite.Error) -> DbError {
+    match e {
+        .Sql { at } => DbError { message: "SQL error at byte $at" }
+        .Io => DbError { message: "SQLite IO error" }
+        .Truncated => DbError { message: "SQLite file truncated" }
+        .Corrupt => DbError { message: "SQLite database corrupt" }
+        .InvalidHeader => DbError { message: "SQLite invalid header" }
+        .Unsupported => DbError { message: "SQLite unsupported feature" }
+        .NotFound => DbError { message: "SQLite row or object not found" }
+        .Usage => DbError { message: "SQLite usage error" }
+        .Ambiguous => DbError { message: "SQLite ambiguous reference" }
+        .IntegerOverflow => DbError { message: "SQLite integer overflow" }
+        .ResourceLimit => DbError { message: "SQLite resource limit" }
+        .Full => DbError { message: "SQLite database full" }
+        .BrokenPipe => DbError { message: "SQLite broken pipe" }
+        .Busy => DbError { message: "SQLite database busy" }
+        .Constraint => DbError { message: "SQLite constraint violation" }
+        .Mismatch => DbError { message: "SQLite type mismatch" }
+        .Transaction => DbError { message: "SQLite transaction error" }
+        .UnseededRandom => DbError { message: "SQLite unseeded random" }
+    }
+}
+
+priv fn v4_table_has_column(mut store: FactoryStore, table: str, col_name: str) -> bool needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query("PRAGMA table_info($table)") catch { e => fail v4_map_err(e) }
+    let i: u64 = 0
+    while i < rows.len() {
+        if cell_str(rows, i, 1) == col_name {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn v4_ensure_column(mut store: FactoryStore, table: str, col_name: str, col_def: str) needs { std.sys.Fs } fails { DbError } {
+    if !v4_table_has_column(mut store, table, col_name)? {
+        let _ = store.db.exec("ALTER TABLE $table ADD COLUMN $col_name $col_def") catch { e => fail v4_map_err(e) }
+    }
+}
+
+/// Strictly idempotent V4 SQLite migration safe on existing V1/V2/V3 databases with zero data loss.
+pub fn migrate_v4_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
+    let tables: [str; 4] = [
+        "CREATE TABLE IF NOT EXISTS merge_train_batches (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, repo_id TEXT NOT NULL, sandbox_mode TEXT NOT NULL DEFAULT 'git_worktree', sandbox_path TEXT, snapshot_path TEXT, target_branch TEXT NOT NULL DEFAULT 'main', status TEXT NOT NULL DEFAULT 'queued', night_shift INTEGER NOT NULL DEFAULT 0, verified_count INTEGER NOT NULL DEFAULT 0, evicted_count INTEGER NOT NULL DEFAULT 0, landed_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, landed_at INTEGER)",
+        "CREATE TABLE IF NOT EXISTS merge_train_items (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, card_id TEXT NOT NULL, card_seq INTEGER NOT NULL, card_title TEXT NOT NULL, order_index INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'queued', repair_rounds_used INTEGER NOT NULL DEFAULT 0, conflict_summary TEXT, conflict_decision_id TEXT, eviction_reason TEXT, verify_report_json TEXT, base_sha TEXT, merge_sha TEXT, updated_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS memory_weave_runs (id TEXT PRIMARY KEY, trigger_kind TEXT NOT NULL DEFAULT 'manual', started_at INTEGER NOT NULL, completed_at INTEGER NOT NULL, scanned_rules INTEGER NOT NULL DEFAULT 0, scanned_git_repos INTEGER NOT NULL DEFAULT 0, filtered_reverted_count INTEGER NOT NULL DEFAULT 0, auto_apply_count INTEGER NOT NULL DEFAULT 0, require_approval_count INTEGER NOT NULL DEFAULT 0, no_op_count INTEGER NOT NULL DEFAULT 0, l0_count_after INTEGER NOT NULL DEFAULT 0, l0_max_cap INTEGER NOT NULL DEFAULT 12, snapshot_path TEXT, reverted INTEGER NOT NULL DEFAULT 0, items_json TEXT NOT NULL DEFAULT '[]', briefing_line_zh TEXT NOT NULL DEFAULT '', briefing_line_en TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE IF NOT EXISTS model_discovery_cache (engine TEXT PRIMARY KEY, models_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL)",
+    ]
+    for sql in tables {
+        let _ = store.db.exec(sql) catch { e => fail v4_map_err(e) }
+    }
+
+    // cards V4 columns
+    v4_ensure_column(mut store, "cards", "merge_batch_id", "TEXT")?
+    v4_ensure_column(mut store, "cards", "merge_train_status", "TEXT")?
+    v4_ensure_column(mut store, "cards", "task_specialty", "TEXT")?
+    v4_ensure_column(mut store, "cards", "effective_engine", "TEXT")?
+    v4_ensure_column(mut store, "cards", "effective_model", "TEXT")?
+    v4_ensure_column(mut store, "cards", "effective_effort", "TEXT")?
+    v4_ensure_column(mut store, "cards", "channel_label", "TEXT")?
+    v4_ensure_column(mut store, "cards", "able_to_fail_mermaid", "TEXT")?
+
+    // repos V4 columns
+    v4_ensure_column(mut store, "repos", "stack_fingerprint", "TEXT NOT NULL DEFAULT ''")?
+    v4_ensure_column(mut store, "repos", "verifier_storage_scope", "TEXT NOT NULL DEFAULT 'factory_private'")?
+}
+
+// --- Merge Train Batches & Items ---
+
+pub fn upsert_merge_train_item(mut store: FactoryStore, item: domain.MergeTrainItem) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT INTO merge_train_items (id, batch_id, card_id, card_seq, card_title, order_index, status, repair_rounds_used, conflict_summary, conflict_decision_id, eviction_reason, verify_report_json, base_sha, merge_sha, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) ON CONFLICT(id) DO UPDATE SET batch_id=excluded.batch_id, card_id=excluded.card_id, card_seq=excluded.card_seq, card_title=excluded.card_title, order_index=excluded.order_index, status=excluded.status, repair_rounds_used=excluded.repair_rounds_used, conflict_summary=excluded.conflict_summary, conflict_decision_id=excluded.conflict_decision_id, eviction_reason=excluded.eviction_reason, verify_report_json=excluded.verify_report_json, base_sha=excluded.base_sha, merge_sha=excluded.merge_sha, updated_at=excluded.updated_at",
+        [
+            val_text(item.id),
+            val_text(item.batch_id),
+            val_text(item.card_id),
+            .Int(item.card_seq.to_i64()),
+            val_text(item.card_title),
+            .Int(item.order_index.to_i64()),
+            val_text(domain.merge_train_item_status_to_wire(item.status)),
+            .Int(item.repair_rounds_used.to_i64()),
+            val_opt_text(item.conflict_summary),
+            val_opt_text(item.conflict_decision_id),
+            val_opt_text(item.eviction_reason),
+            val_opt_text(item.verify_report_json),
+            val_opt_text(item.base_sha),
+            val_opt_text(item.merge_sha),
+            .Int(item.updated_at),
+        ],
+    ) catch { e => fail v4_map_err(e) }
+}
+
+pub fn upsert_merge_train_batch(mut store: FactoryStore, b: domain.MergeTrainBatch) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT INTO merge_train_batches (id, factory_id, repo_id, sandbox_mode, sandbox_path, snapshot_path, target_branch, status, night_shift, verified_count, evicted_count, landed_count, created_at, updated_at, landed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) ON CONFLICT(id) DO UPDATE SET factory_id=excluded.factory_id, repo_id=excluded.repo_id, sandbox_mode=excluded.sandbox_mode, sandbox_path=excluded.sandbox_path, snapshot_path=excluded.snapshot_path, target_branch=excluded.target_branch, status=excluded.status, night_shift=excluded.night_shift, verified_count=excluded.verified_count, evicted_count=excluded.evicted_count, landed_count=excluded.landed_count, created_at=excluded.created_at, updated_at=excluded.updated_at, landed_at=excluded.landed_at",
+        [
+            val_text(b.id),
+            val_text(b.factory_id),
+            val_text(b.repo_id),
+            val_text(b.sandbox_mode),
+            val_opt_text(b.sandbox_path),
+            val_opt_text(b.snapshot_path),
+            val_text(b.target_branch),
+            val_text(domain.merge_train_batch_status_to_wire(b.status)),
+            val_bool(b.night_shift),
+            .Int(b.verified_count.to_i64()),
+            .Int(b.evicted_count.to_i64()),
+            .Int(b.landed_count.to_i64()),
+            .Int(b.created_at),
+            .Int(b.updated_at),
+            val_opt_i64(b.landed_at),
+        ],
+    ) catch { e => fail v4_map_err(e) }
+    for item in b.items {
+        upsert_merge_train_item(mut store, item)?
+    }
+}
+
+priv fn read_merge_train_item_row(rows: bsqlite.RowSet, i: u64) -> domain.MergeTrainItem {
+    domain.MergeTrainItem {
+        id: cell_str(rows, i, 0),
+        batch_id: cell_str(rows, i, 1),
+        card_id: cell_str(rows, i, 2),
+        card_seq: cell_u64(rows, i, 3),
+        card_title: cell_str(rows, i, 4),
+        order_index: cell_u64(rows, i, 5),
+        status: domain.merge_train_item_status_from_wire(cell_str(rows, i, 6)),
+        repair_rounds_used: cell_u64(rows, i, 7),
+        conflict_summary: cell_opt_str(rows, i, 8),
+        conflict_decision_id: cell_opt_str(rows, i, 9),
+        eviction_reason: cell_opt_str(rows, i, 10),
+        verify_report_json: cell_opt_str(rows, i, 11),
+        base_sha: cell_opt_str(rows, i, 12),
+        merge_sha: cell_opt_str(rows, i, 13),
+        updated_at: cell_i64(rows, i, 14),
+    }
+}
+
+pub fn list_merge_train_items(mut store: FactoryStore, batch_id: str) -> Vec<domain.MergeTrainItem> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, batch_id, card_id, card_seq, card_title, order_index, status, repair_rounds_used, conflict_summary, conflict_decision_id, eviction_reason, verify_report_json, base_sha, merge_sha, updated_at FROM merge_train_items WHERE batch_id = ?1 ORDER BY order_index ASC",
+        [val_text(batch_id)],
+    ) catch { e => fail v4_map_err(e) }
+    let out: Vec<domain.MergeTrainItem> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_merge_train_item_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+priv fn read_merge_train_batch_row(mut store: FactoryStore, rows: bsqlite.RowSet, i: u64) -> domain.MergeTrainBatch needs { std.sys.Fs } fails { DbError } {
+    let id = cell_str(rows, i, 0)
+    let items = list_merge_train_items(mut store, id)?
+    domain.MergeTrainBatch {
+        id,
+        factory_id: cell_str(rows, i, 1),
+        repo_id: cell_str(rows, i, 2),
+        sandbox_mode: cell_str(rows, i, 3),
+        sandbox_path: cell_opt_str(rows, i, 4),
+        snapshot_path: cell_opt_str(rows, i, 5),
+        target_branch: cell_str(rows, i, 6),
+        status: domain.merge_train_batch_status_from_wire(cell_str(rows, i, 7)),
+        night_shift: cell_bool(rows, i, 8),
+        items,
+        verified_count: cell_u64(rows, i, 9),
+        evicted_count: cell_u64(rows, i, 10),
+        landed_count: cell_u64(rows, i, 11),
+        created_at: cell_i64(rows, i, 12),
+        updated_at: cell_i64(rows, i, 13),
+        landed_at: cell_opt_i64(rows, i, 14),
+    }
+}
+
+pub fn get_merge_train_batch(mut store: FactoryStore, id: str) -> Option<domain.MergeTrainBatch> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, repo_id, sandbox_mode, sandbox_path, snapshot_path, target_branch, status, night_shift, verified_count, evicted_count, landed_count, created_at, updated_at, landed_at FROM merge_train_batches WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail v4_map_err(e) }
+    if rows.is_empty() {
+        .None
+    } else {
+        .Some(read_merge_train_batch_row(mut store, rows, 0)?)
+    }
+}
+
+pub fn list_merge_train_batches(mut store: FactoryStore, factory_id: str) -> Vec<domain.MergeTrainBatch> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, repo_id, sandbox_mode, sandbox_path, snapshot_path, target_branch, status, night_shift, verified_count, evicted_count, landed_count, created_at, updated_at, landed_at FROM merge_train_batches WHERE factory_id = ?1 ORDER BY created_at DESC",
+        [val_text(factory_id)],
+    ) catch { e => fail v4_map_err(e) }
+    let out: Vec<domain.MergeTrainBatch> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_merge_train_batch_row(mut store, rows, i)?)
+        i += 1
+    }
+    out
+}
+
+pub fn list_landed_merge_train_batches(mut store: FactoryStore, limit: u64) -> Vec<domain.MergeTrainBatch> needs { std.sys.Fs } fails { DbError } {
+    let lim = if limit == 0 { 10 } else { limit }
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, repo_id, sandbox_mode, sandbox_path, snapshot_path, target_branch, status, night_shift, verified_count, evicted_count, landed_count, created_at, updated_at, landed_at FROM merge_train_batches WHERE status = 'landed' ORDER BY COALESCE(landed_at, updated_at) DESC LIMIT ?1",
+        [.Int(lim.to_i64())],
+    ) catch { e => fail v4_map_err(e) }
+    let out: Vec<domain.MergeTrainBatch> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_merge_train_batch_row(mut store, rows, i)?)
+        i += 1
+    }
+    out
+}
+
+// --- Memory Weave Runs ---
+
+pub fn upsert_memory_weave_run(mut store: FactoryStore, r: domain.WeaveRunReport) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT INTO memory_weave_runs (id, trigger_kind, started_at, completed_at, scanned_rules, scanned_git_repos, filtered_reverted_count, auto_apply_count, require_approval_count, no_op_count, l0_count_after, l0_max_cap, snapshot_path, reverted, items_json, briefing_line_zh, briefing_line_en) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) ON CONFLICT(id) DO UPDATE SET trigger_kind=excluded.trigger_kind, started_at=excluded.started_at, completed_at=excluded.completed_at, scanned_rules=excluded.scanned_rules, scanned_git_repos=excluded.scanned_git_repos, filtered_reverted_count=excluded.filtered_reverted_count, auto_apply_count=excluded.auto_apply_count, require_approval_count=excluded.require_approval_count, no_op_count=excluded.no_op_count, l0_count_after=excluded.l0_count_after, l0_max_cap=excluded.l0_max_cap, snapshot_path=excluded.snapshot_path, reverted=excluded.reverted, items_json=excluded.items_json, briefing_line_zh=excluded.briefing_line_zh, briefing_line_en=excluded.briefing_line_en",
+        [
+            val_text(r.id),
+            val_text(r.trigger),
+            .Int(r.started_at),
+            .Int(r.completed_at),
+            .Int(r.scanned_rules.to_i64()),
+            .Int(r.scanned_git_repos.to_i64()),
+            .Int(r.filtered_reverted_count.to_i64()),
+            .Int(r.auto_apply_count.to_i64()),
+            .Int(r.require_approval_count.to_i64()),
+            .Int(r.no_op_count.to_i64()),
+            .Int(r.l0_count_after.to_i64()),
+            .Int(r.l0_max_cap.to_i64()),
+            val_opt_text(r.snapshot_path),
+            val_bool(r.reverted),
+            val_text(r.items_json),
+            val_text(r.briefing_line_zh),
+            val_text(r.briefing_line_en),
+        ],
+    ) catch { e => fail v4_map_err(e) }
+}
+
+priv fn read_memory_weave_run_row(rows: bsqlite.RowSet, i: u64) -> domain.WeaveRunReport {
+    domain.WeaveRunReport {
+        id: cell_str(rows, i, 0),
+        trigger: cell_str(rows, i, 1),
+        started_at: cell_i64(rows, i, 2),
+        completed_at: cell_i64(rows, i, 3),
+        scanned_rules: cell_u64(rows, i, 4),
+        scanned_git_repos: cell_u64(rows, i, 5),
+        filtered_reverted_count: cell_u64(rows, i, 6),
+        auto_apply_count: cell_u64(rows, i, 7),
+        require_approval_count: cell_u64(rows, i, 8),
+        no_op_count: cell_u64(rows, i, 9),
+        l0_count_after: cell_u64(rows, i, 10),
+        l0_max_cap: cell_u64(rows, i, 11),
+        snapshot_path: cell_opt_str(rows, i, 12),
+        reverted: cell_bool(rows, i, 13),
+        items_json: cell_str(rows, i, 14),
+        briefing_line_zh: cell_str(rows, i, 15),
+        briefing_line_en: cell_str(rows, i, 16),
+    }
+}
+
+pub fn get_memory_weave_run(mut store: FactoryStore, id: str) -> Option<domain.WeaveRunReport> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, trigger_kind, started_at, completed_at, scanned_rules, scanned_git_repos, filtered_reverted_count, auto_apply_count, require_approval_count, no_op_count, l0_count_after, l0_max_cap, snapshot_path, reverted, items_json, briefing_line_zh, briefing_line_en FROM memory_weave_runs WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail v4_map_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_memory_weave_run_row(rows, 0)) }
+}
+
+pub fn list_memory_weave_runs(mut store: FactoryStore) -> Vec<domain.WeaveRunReport> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT id, trigger_kind, started_at, completed_at, scanned_rules, scanned_git_repos, filtered_reverted_count, auto_apply_count, require_approval_count, no_op_count, l0_count_after, l0_max_cap, snapshot_path, reverted, items_json, briefing_line_zh, briefing_line_en FROM memory_weave_runs ORDER BY completed_at DESC",
+    ) catch { e => fail v4_map_err(e) }
+    let out: Vec<domain.WeaveRunReport> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_memory_weave_run_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+// --- Model Discovery Cache ---
+
+pub fn put_model_discovery_cache(mut store: FactoryStore, engine: str, models_json: str, updated_at: i64) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT INTO model_discovery_cache (engine, models_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(engine) DO UPDATE SET models_json=excluded.models_json, updated_at=excluded.updated_at",
+        [val_text(engine), val_text(models_json), .Int(updated_at)],
+    ) catch { e => fail v4_map_err(e) }
+}
+
+pub fn get_model_discovery_cache(mut store: FactoryStore, engine: str) -> Option<(str, i64)> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT models_json, updated_at FROM model_discovery_cache WHERE engine = ?1",
+        [val_text(engine)],
+    ) catch { e => fail v4_map_err(e) }
+    if rows.is_empty() {
+        .None
+    } else {
+        .Some((cell_str(rows, 0, 0), cell_i64(rows, 0, 1)))
+    }
+}
+
+// --- Card & Repo V4 Metadata Helpers (Preserved across V1/V2/V3 upserts) ---
+
+pub fn load_card_v4_meta(mut store: FactoryStore, card_id: str) -> Option<domain.CardV4Meta> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, merge_batch_id, merge_train_status, task_specialty, effective_engine, effective_model, effective_effort, channel_label, able_to_fail_mermaid FROM cards WHERE id = ?1",
+        [val_text(card_id)],
+    ) catch { e => fail v4_map_err(e) }
+    if rows.is_empty() {
+        return .None
+    }
+    let mt_status: Option<domain.MergeTrainItemStatus> = match cell_opt_str(rows, 0, 2) {
+        .Some(s) => if s.is_empty() { Option.None } else { Option.Some(domain.merge_train_item_status_from_wire(s)) }
+        .None => Option.None
+    }
+    let specialty: Option<domain.TaskSpecialty> = match cell_opt_str(rows, 0, 3) {
+        .Some(s) => if s.is_empty() { Option.None } else { Option.Some(domain.task_specialty_from_wire(s)) }
+        .None => Option.None
+    }
+    .Some(domain.CardV4Meta {
+        card_id: cell_str(rows, 0, 0),
+        merge_batch_id: cell_opt_str(rows, 0, 1),
+        merge_train_status: mt_status,
+        task_specialty: specialty,
+        effective_engine: cell_opt_str(rows, 0, 4),
+        effective_model: cell_opt_str(rows, 0, 5),
+        effective_effort: cell_opt_str(rows, 0, 6),
+        channel_label: cell_opt_str(rows, 0, 7),
+        able_to_fail_mermaid: cell_opt_str(rows, 0, 8),
+    })
+}
+
+pub fn save_card_v4_meta(mut store: FactoryStore, m: domain.CardV4Meta) needs { std.sys.Fs } fails { DbError } {
+    let mt_wire: Option<str> = match m.merge_train_status {
+        .Some(s) => Option.Some(domain.merge_train_item_status_to_wire(s))
+        .None => Option.None
+    }
+    let sp_wire: Option<str> = match m.task_specialty {
+        .Some(s) => Option.Some(domain.task_specialty_to_wire(s))
+        .None => Option.None
+    }
+    let _ = store.db.exec_params(
+        "UPDATE cards SET merge_batch_id = ?1, merge_train_status = ?2, task_specialty = ?3, effective_engine = ?4, effective_model = ?5, effective_effort = ?6, channel_label = ?7, able_to_fail_mermaid = ?8 WHERE id = ?9",
+        [
+            val_opt_text(m.merge_batch_id),
+            val_opt_text(mt_wire),
+            val_opt_text(sp_wire),
+            val_opt_text(m.effective_engine),
+            val_opt_text(m.effective_model),
+            val_opt_text(m.effective_effort),
+            val_opt_text(m.channel_label),
+            val_opt_text(m.able_to_fail_mermaid),
+            val_text(m.card_id),
+        ],
+    ) catch { e => fail v4_map_err(e) }
+}
+
+pub fn load_repo_v4_meta(mut store: FactoryStore, repo_id: str) -> Option<domain.RepoV4Meta> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, stack_fingerprint, verifier_storage_scope FROM repos WHERE id = ?1",
+        [val_text(repo_id)],
+    ) catch { e => fail v4_map_err(e) }
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(domain.RepoV4Meta {
+        repo_id: cell_str(rows, 0, 0),
+        stack_fingerprint: decode_str_list(cell_str(rows, 0, 1)),
+        verifier_storage_scope: domain.verifier_storage_scope_from_wire(cell_str(rows, 0, 2)),
+    })
+}
+
+pub fn save_repo_v4_meta(mut store: FactoryStore, m: domain.RepoV4Meta) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "UPDATE repos SET stack_fingerprint = ?1, verifier_storage_scope = ?2 WHERE id = ?3",
+        [
+            val_text(encode_str_list(m.stack_fingerprint.view_of())),
+            val_text(domain.verifier_storage_scope_to_wire(m.verifier_storage_scope)),
+            val_text(m.repo_id),
+        ],
+    ) catch { e => fail v4_map_err(e) }
+}

@@ -1,137 +1,32 @@
 namespace runners
 
+pub struct RouteResolveInput {
+    pub specialty: Option<domain.TaskSpecialty>
+    pub tier: Option<domain.CapabilityTier>
+    pub rigor_tier: Option<domain.RigorTier>
+    pub author_engine: Option<str>
+    pub require_gatekeeper: bool
+    pub night_shift: bool
+    pub fast_service_tier_authorized: bool
+}
+
+pub struct RouteResolveError {
+    pub code: str
+    pub message: str
+}
+
+// --- Backward-Compatible Next-Gen Role Routing (Zero Legacy Hardcoded Models) ---
+
 pub fn default_role_routing() -> domain.RoleRoutingConfig {
-    let routes: Vec<domain.RoleRouteEntry> = []
-    routes.push(domain.RoleRouteEntry {
-        role: "lead"
-        engine: "agy_acp"
-        model: "gemini-2.5-pro"
-        effort: "high"
-    })
-    routes.push(domain.RoleRouteEntry {
-        role: "builder"
-        engine: "codex"
-        model: "gpt-5.4"
-        effort: "high"
-    })
-    routes.push(domain.RoleRouteEntry {
-        role: "prover"
-        engine: "agy_headless"
-        model: "gemini-2.5-flash"
-        effort: "medium"
-    })
-    routes.push(domain.RoleRouteEntry {
-        role: "gatekeeper"
-        engine: "claude"
-        model: "claude-sonnet-4"
-        effort: "high"
-    })
-    routes.push(domain.RoleRouteEntry {
-        role: "breaker"
-        engine: "zcode"
-        model: "default"
-        effort: "medium"
-    })
-    routes.push(domain.RoleRouteEntry {
-        role: "steward"
-        engine: "codex"
-        model: "gpt-5.4-mini"
-        effort: "medium"
-    })
-    domain.RoleRoutingConfig { routes }
+    domain.default_role_routing_config()
 }
 
-priv fn is_valid_engine_name(s: str) -> bool {
-    match s {
-        "agy_acp" | "agy_headless" | "codex" | "claude" | "zcode" => true
-        _ => false
-    }
-}
-
-priv fn is_valid_effort(s: str) -> bool {
-    match s {
-        "low" | "medium" | "high" | "xhigh" => true
-        _ => false
-    }
-}
-
-priv fn upsert_route(mut routes: Vec<domain.RoleRouteEntry>, move entry: domain.RoleRouteEntry) {
-    for i in 0..routes.len() {
-        if routes[i].role == entry.role {
-            routes[i] = move entry
-            return
-        }
-    }
-    routes.push(move entry)
-}
-
-// Pure read-only parser for optional `~/.agents/pstack-models.md` overrides.
-// Accepts markdown table rows like:
-//   | builder | codex | gpt-5.4 | high |
-// Never mutates any file.
-pub fn parse_pstack_overrides(markdown: str, base: domain.RoleRoutingConfig) -> domain.RoleRoutingConfig {
-    let routes: Vec<domain.RoleRouteEntry> = []
-    for i in 0..base.routes.len() {
-        let r = base.routes[i]
-        routes.push(domain.RoleRouteEntry {
-            role: r.role.clone()
-            engine: r.engine.clone()
-            model: r.model.clone()
-            effort: r.effort.clone()
-        })
-    }
-
-    let lines = markdown.lines()
-    for i in 0..lines.len() {
-        let line = lines[i].trim()
-        if !line.starts_with("|") {
-            continue
-        }
-        let cols = line.split("|")
-        if cols.len() < 5u64 {
-            continue
-        }
-        let role = std.text.ascii_lower_str(cols[1].trim())
-        let engine = std.text.ascii_lower_str(cols[2].trim())
-        let model = cols[3].trim()
-        let effort = std.text.ascii_lower_str(cols[4].trim())
-        if role.is_empty() || role == "role" || role.starts_with("-") {
-            continue
-        }
-        if !is_valid_engine_name(engine) {
-            continue
-        }
-        let clean_effort = if is_valid_effort(effort) { effort } else { "medium" }
-        let clean_model = if model.is_empty() { "default" } else { model }
-        upsert_route(mut routes, move domain.RoleRouteEntry {
-            role
-            engine
-            model: clean_model
-            effort: clean_effort
-        })
-    }
-
-    domain.RoleRoutingConfig { routes }
-}
-
-// Optionally reads `~/.agents/pstack-models.md` read-only if present.
+/// Preserved for existing callers in `server/routes.blood`; legacy static override table
+/// parsing has been permanently removed in V4.
 pub fn load_role_routing_with_overrides(move base: domain.RoleRoutingConfig) -> domain.RoleRoutingConfig needs { std.sys.Env, std.sys.Fs } {
-    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return base }
-    let path = "$home/.agents/pstack-models.md"
-    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
-    if !exists {
-        return base
-    }
-    let content_opt: Option<str> = try {
-        .Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        std.sys.IoError { .. } => .None
-        std.Malformed { .. } => .None
-    }
-    match content_opt {
-        .Some(text) => parse_pstack_overrides(text, base)
-        .None => base
-    }
+    let _ = std.sys.Env.var_non_empty("HOME")
+    let _ = std.sys.Fs.exists("/") catch { std.sys.IoError { .. } => false }
+    base
 }
 
 pub fn resolve_route(cfg: domain.RoleRoutingConfig, role_name: str) -> domain.RoleRouteEntry {
@@ -150,7 +45,981 @@ pub fn resolve_route(cfg: domain.RoleRoutingConfig, role_name: str) -> domain.Ro
     domain.RoleRouteEntry {
         role: role_name.clone()
         engine: "codex"
-        model: "gpt-5.4"
-        effort: "medium"
+        model: "gpt-6.3-astra"
+        effort: "high"
     }
+}
+
+// --- 4 Horizontal Task Specialties ---
+
+pub fn default_specialty_preferences() -> Vec<domain.SpecialtyPreference> {
+    [
+        domain.SpecialtyPreference {
+            specialty: .UiClean,
+            preferred_engine: .Some("agy_headless"),
+            preferred_model: .Some("gemini-4-neon-high"),
+            preferred_effort: .Some("high"),
+            tier: .T2Workhorse,
+        },
+        domain.SpecialtyPreference {
+            specialty: .LongHorizonDebug,
+            preferred_engine: .Some("codex"),
+            preferred_model: .Some("gpt-6.3-astra"),
+            preferred_effort: .Some("high"),
+            tier: .T1Flagship,
+        },
+        domain.SpecialtyPreference {
+            specialty: .ModelingAlgo,
+            preferred_engine: .Some("codex"),
+            preferred_model: .Some("gpt-6.3-astra"),
+            preferred_effort: .Some("high"),
+            tier: .T1Flagship,
+        },
+        domain.SpecialtyPreference {
+            specialty: .MechanicalVerify,
+            preferred_engine: .Some("agy_headless"),
+            preferred_model: .Some("gemini-helium-high"),
+            preferred_effort: .Some("high"),
+            tier: .T3Fast,
+        },
+    ]
+}
+
+pub fn merge_specialty_preferences(saved: [domain.SpecialtyPreference]) -> Vec<domain.SpecialtyPreference> {
+    let defaults = default_specialty_preferences()
+    let out: Vec<domain.SpecialtyPreference> = []
+    for def in defaults {
+        let matched: Option<domain.SpecialtyPreference> = .None
+        for s in saved {
+            if s.specialty == def.specialty {
+                matched = .Some(domain.SpecialtyPreference {
+                    specialty: s.specialty,
+                    preferred_engine: s.preferred_engine.clone(),
+                    preferred_model: s.preferred_model.clone(),
+                    preferred_effort: s.preferred_effort.clone(),
+                    tier: s.tier,
+                })
+            }
+        }
+        match matched {
+            .Some(m) => out.push(m)
+            .None => out.push(def.clone())
+        }
+    }
+    out
+}
+
+// --- 3 Vertical Capability Tier Pools (Auto-Assembled Strictly from Real Logged-In Models) ---
+
+priv fn provider_family(engine_id: str) -> str {
+    match std.text.ascii_lower_str(engine_id.trim()) {
+        "agy_acp" | "agy_headless" | "agy" => "agy"
+        "codex" => "codex"
+        "claude" => "claude"
+        "zcode" => "zcode"
+        other => other
+    }
+}
+
+pub fn is_engine_active_for_pool(e: EnrichedEngineStatus) -> bool {
+    if !e.base.available {
+        return false
+    }
+    match e.auth_probe_status {
+        .Unauthenticated | .Error => false
+        .Authenticated | .ApiKey | .Unknown => true
+    }
+}
+
+priv fn find_model_by_family_effort(
+    models: [domain.DiscoveredModelEntry],
+    family: str,
+    effort: str,
+) -> Option<domain.DiscoveredModelEntry> {
+    for m in models {
+        if m.family == family {
+            let eff = m.effort ?? ""
+            if eff == effort {
+                return .Some(domain.DiscoveredModelEntry {
+                    id: m.id.clone(),
+                    display_name: m.display_name.clone(),
+                    engine: m.engine.clone(),
+                    family: m.family.clone(),
+                    effort: m.effort.clone(),
+                    tier: m.tier,
+                    is_alias: m.is_alias,
+                })
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_first_model_in_tier(
+    models: [domain.DiscoveredModelEntry],
+    tier: domain.CapabilityTier,
+) -> Option<domain.DiscoveredModelEntry> {
+    for m in models {
+        if m.tier == tier {
+            return .Some(domain.DiscoveredModelEntry {
+                id: m.id.clone(),
+                display_name: m.display_name.clone(),
+                engine: m.engine.clone(),
+                family: m.family.clone(),
+                effort: m.effort.clone(),
+                tier: m.tier,
+                is_alias: m.is_alias,
+            })
+        }
+    }
+    .None
+}
+
+priv fn pool_contains(members: [domain.TierPoolMember], engine: str, model: str, effort: str) -> bool {
+    for m in members {
+        if m.engine == engine && m.model == model && m.effort == effort {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_pool_member(mut pool: Vec<domain.TierPoolMember>, move member: domain.TierPoolMember) {
+    if pool_contains(pool.view_of(), member.engine, member.model, member.effort) {
+        return
+    }
+    pool.push(move member)
+}
+
+priv fn mark_primaries(mut pool: Vec<domain.TierPoolMember>) {
+    for i in 0..pool.len() {
+        let m = pool[i]
+        pool[i] = domain.TierPoolMember {
+            engine: m.engine.clone(),
+            model: m.model.clone(),
+            display_name: m.display_name.clone(),
+            effort: m.effort.clone(),
+            channel_label: m.channel_label.clone(),
+            available: m.available,
+            primary: i == 0u64,
+        }
+    }
+}
+
+priv fn claude_channel_display_label(channel: domain.ClaudeChannelInfo) -> str {
+    match channel.source {
+        .CcSwitchThirdParty => {
+            let host = match channel.base_url {
+                .Some(u) => extract_url_host(u)
+                .None => "third-party"
+            }
+            "cc-switch ($host)"
+        }
+        .KeychainApiKey => "Claude API Key"
+        .ApiKeyEnv => "Claude API Key (Env)"
+        .OfficialOauth => "Claude Official"
+    }
+}
+
+/// Assembles T1 Flagship / T2 Workhorse / T3 Fast tier pools strictly from real logged-in engines & models.
+/// - Single subscription fills T1 / T2 / T3 using its own strong / mid / fast models with zero errors.
+/// - Multi subscription lists peers side-by-side:
+///   T1: Carbon High / Astra High-xhigh / Opus High / Neon xhigh
+///   T2: Neon High / Astra High / Sonnet
+///   T3: Helium High / Astra Medium / lightweight channel
+/// - Never puts a low-tier / T3 cc-switch model into T1 Flagship!
+pub fn assemble_tier_pools(engines: [EnrichedEngineStatus], now_ms: i64) -> domain.TierPoolConfig {
+    let agy_opt: Option<EnrichedEngineStatus> = .None
+    let codex_opt: Option<EnrichedEngineStatus> = .None
+    let claude_opt: Option<EnrichedEngineStatus> = .None
+
+    for e in engines {
+        if !is_engine_active_for_pool(e) {
+            continue
+        }
+        if e.base.id == "agy_headless" {
+            agy_opt = .Some(e.clone())
+        } else if e.base.id == "agy_acp" && agy_opt.is_none() {
+            agy_opt = .Some(e.clone())
+        } else if e.base.id == "codex" {
+            codex_opt = .Some(e.clone())
+        } else if e.base.id == "claude" {
+            claude_opt = .Some(e.clone())
+        }
+    }
+
+    let agy_has_models = match agy_opt {
+        .Some(ref_a) => !ref_a.discovered_models.is_empty()
+        .None => false
+    }
+    let agy_active = agy_opt.is_some() && agy_has_models
+    let codex_active = codex_opt.is_some()
+    let claude_active = claude_opt.is_some()
+
+    let active_engine_count: u64 = 0u64
+    if agy_opt.is_some() { active_engine_count += 1u64 }
+    if codex_active { active_engine_count += 1u64 }
+    if claude_active { active_engine_count += 1u64 }
+    let single_engine_mode = active_engine_count <= 1u64
+
+    let t1: Vec<domain.TierPoolMember> = []
+    let t2: Vec<domain.TierPoolMember> = []
+    let t3: Vec<domain.TierPoolMember> = []
+
+    // 1. Antigravity primary peers (Carbon High for T1, Neon High for T2, Helium High for T3; Neon XHigh added as T1 peer below).
+    let agy_neon_xhigh: Option<domain.DiscoveredModelEntry> = .None
+    if agy_opt is .Some(agy) {
+        if agy_active {
+            let ms = agy.discovered_models.view_of()
+            // T1: Carbon High (or best T1 discovered model)
+            let carbon_hi = find_model_by_family_effort(ms, "carbon", "high")
+            let t1_pick: Option<domain.DiscoveredModelEntry> = match carbon_hi {
+                .Some(m) => Option.Some(m)
+                .None => match find_first_model_in_tier(ms, .T1Flagship) {
+                    .Some(m) => Option.Some(m)
+                    .None => if single_engine_mode && !ms.is_empty() {
+                        Option.Some(ms[0].clone())
+                    } else {
+                        Option.None
+                    }
+                }
+            }
+            if t1_pick is .Some(m) {
+                push_pool_member(mut t1, move domain.TierPoolMember {
+                    engine: "agy_headless",
+                    model: m.id.clone(),
+                    display_name: m.display_name.clone(),
+                    effort: m.effort ?? "high",
+                    channel_label: "Antigravity CLI",
+                    available: true,
+                    primary: false,
+                })
+            }
+
+            // Capture Neon XHigh for T1 side-by-side peer list.
+            agy_neon_xhigh = find_model_by_family_effort(ms, "neon", "xhigh")
+
+            // T2: Neon High (or Carbon Medium / best T2 discovered model)
+            let neon_hi = find_model_by_family_effort(ms, "neon", "high")
+            let t2_pick: Option<domain.DiscoveredModelEntry> = match neon_hi {
+                .Some(m) => Option.Some(m)
+                .None => match find_model_by_family_effort(ms, "carbon", "medium") {
+                    .Some(m) => Option.Some(m)
+                    .None => match find_first_model_in_tier(ms, .T2Workhorse) {
+                        .Some(m) => Option.Some(m)
+                        .None => if single_engine_mode && !ms.is_empty() { Option.Some(ms[0].clone()) } else { Option.None }
+                    }
+                }
+            }
+            if t2_pick is .Some(m) {
+                push_pool_member(mut t2, move domain.TierPoolMember {
+                    engine: "agy_headless",
+                    model: m.id.clone(),
+                    display_name: m.display_name.clone(),
+                    effort: m.effort ?? "high",
+                    channel_label: "Antigravity CLI",
+                    available: true,
+                    primary: false,
+                })
+            }
+
+            // T3: Helium High (or best T3 discovered model)
+            let helium_hi = find_model_by_family_effort(ms, "helium", "high")
+            let t3_pick: Option<domain.DiscoveredModelEntry> = match helium_hi {
+                .Some(m) => Option.Some(m)
+                .None => match find_first_model_in_tier(ms, .T3Fast) {
+                    .Some(m) => Option.Some(m)
+                    .None => if single_engine_mode && !ms.is_empty() { Option.Some(ms[ms.len() - 1u64].clone()) } else { Option.None }
+                }
+            }
+            if t3_pick is .Some(m) {
+                push_pool_member(mut t3, move domain.TierPoolMember {
+                    engine: "agy_headless",
+                    model: m.id.clone(),
+                    display_name: m.display_name.clone(),
+                    effort: m.effort ?? "high",
+                    channel_label: "Antigravity CLI",
+                    available: true,
+                    primary: false,
+                })
+            }
+        }
+    }
+
+    // 2. Codex peers (T1: Astra High/XHigh, T2: Astra High, T3: Astra Medium)
+    if codex_opt is .Some(codex) {
+        let codex_model = "gpt-6.3-astra"
+        let codex_label = "GPT-6.3 Astra"
+        for m in codex.discovered_models {
+            if !m.is_alias && !m.id.trim().is_empty() {
+                codex_model = m.id.clone()
+                codex_label = m.display_name.clone()
+                break
+            }
+        }
+        let ch_label = if codex.auth_probe_status == .ApiKey { "Codex API Key" } else { "Codex CLI" }
+        push_pool_member(mut t1, move domain.TierPoolMember {
+            engine: "codex",
+            model: codex_model.clone(),
+            display_name: "$codex_label (XHigh)",
+            effort: "xhigh",
+            channel_label: ch_label.clone(),
+            available: true,
+            primary: false,
+        })
+        push_pool_member(mut t2, move domain.TierPoolMember {
+            engine: "codex",
+            model: codex_model.clone(),
+            display_name: "$codex_label (High)",
+            effort: "high",
+            channel_label: ch_label.clone(),
+            available: true,
+            primary: false,
+        })
+        push_pool_member(mut t3, move domain.TierPoolMember {
+            engine: "codex",
+            model: codex_model,
+            display_name: "$codex_label (Medium)",
+            effort: "medium",
+            channel_label: ch_label,
+            available: true,
+            primary: false,
+        })
+    }
+
+    // 3. Claude peers (respects official aliases vs cc-switch third-party real effective tier!)
+    if claude_opt is .Some(claude) {
+        if claude.channel_info is .Some(ch) {
+            let ch_label = claude_channel_display_label(ch.clone())
+            if ch.source == .CcSwitchThirdParty {
+                let eff_model = ch.effective_model ?? (if !claude.discovered_models.is_empty() {
+                    claude.discovered_models[0].id.clone()
+                } else {
+                    "sonnet"
+                })
+                let dn = "$eff_model ($ch_label)"
+                // Strictly place third-party cc-switch model ONLY into its effective tier!
+                // NEVER route T1 flagship to a T3/low-tier cc-switch model!
+                match ch.effective_tier {
+                    .T1Flagship => {
+                        push_pool_member(mut t1, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: eff_model.clone(),
+                            display_name: dn.clone(),
+                            effort: "high",
+                            channel_label: ch_label.clone(),
+                            available: true,
+                            primary: false,
+                        })
+                        if single_engine_mode {
+                            push_pool_member(mut t2, move domain.TierPoolMember {
+                                engine: "claude",
+                                model: eff_model.clone(),
+                                display_name: "$eff_model (Standard)",
+                                effort: "medium",
+                                channel_label: ch_label.clone(),
+                                available: true,
+                                primary: false,
+                            })
+                        }
+                    }
+                    .T2Workhorse => {
+                        push_pool_member(mut t2, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: eff_model.clone(),
+                            display_name: dn.clone(),
+                            effort: "high",
+                            channel_label: ch_label.clone(),
+                            available: true,
+                            primary: false,
+                        })
+                    }
+                    .T3Fast => {
+                        push_pool_member(mut t3, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: eff_model.clone(),
+                            display_name: dn.clone(),
+                            effort: "medium",
+                            channel_label: ch_label.clone(),
+                            available: true,
+                            primary: false,
+                        })
+                    }
+                }
+                if ch.haiku_alias is .Some(hm) {
+                    if !hm.trim().is_empty() && hm != eff_model {
+                        push_pool_member(mut t3, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: hm.clone(),
+                            display_name: "$hm (Lightweight)",
+                            effort: "low",
+                            channel_label: ch_label.clone(),
+                            available: true,
+                            primary: false,
+                        })
+                    }
+                } else if single_engine_mode && ch.effective_tier != .T3Fast {
+                    push_pool_member(mut t3, move domain.TierPoolMember {
+                        engine: "claude",
+                        model: eff_model,
+                        display_name: "Lightweight ($ch_label)",
+                        effort: "low",
+                        channel_label: ch_label,
+                        available: true,
+                        primary: false,
+                    })
+                }
+            } else {
+                // Official Anthropic endpoint (OAuth or API key): official dynamic aliases `opus` / `sonnet`.
+                match ch.effective_tier {
+                    .T3Fast => {
+                        // Explicit manual downgrade or low-tier model override (e.g. haiku): T3 ONLY!
+                        let m_id = ch.effective_model ?? "haiku"
+                        push_pool_member(mut t3, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: m_id.clone(),
+                            display_name: "$m_id ($ch_label)",
+                            effort: "low",
+                            channel_label: ch_label,
+                            available: true,
+                            primary: false,
+                        })
+                    }
+                    .T2Workhorse => {
+                        let m_id = ch.effective_model ?? "sonnet"
+                        push_pool_member(mut t2, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: m_id.clone(),
+                            display_name: "Claude Sonnet (High)",
+                            effort: "high",
+                            channel_label: ch_label.clone(),
+                            available: true,
+                            primary: false,
+                        })
+                        push_pool_member(mut t3, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: ch.haiku_alias ?? "sonnet",
+                            display_name: "Claude Lightweight (Low)",
+                            effort: "low",
+                            channel_label: ch_label,
+                            available: true,
+                            primary: false,
+                        })
+                    }
+                    .T1Flagship => {
+                        push_pool_member(mut t1, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: "opus",
+                            display_name: "Claude Opus (High)",
+                            effort: "high",
+                            channel_label: ch_label.clone(),
+                            available: true,
+                            primary: false,
+                        })
+                        push_pool_member(mut t2, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: "sonnet",
+                            display_name: "Claude Sonnet (High)",
+                            effort: "high",
+                            channel_label: ch_label.clone(),
+                            available: true,
+                            primary: false,
+                        })
+                        push_pool_member(mut t3, move domain.TierPoolMember {
+                            engine: "claude",
+                            model: ch.haiku_alias ?? "sonnet",
+                            display_name: "Claude Lightweight (Low)",
+                            effort: "low",
+                            channel_label: ch_label,
+                            available: true,
+                            primary: false,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Add Antigravity Neon XHigh as T1 peer side-by-side (T1: Carbon High / Astra High-xhigh / Opus High / Neon xhigh).
+    if agy_neon_xhigh is .Some(nx) {
+        push_pool_member(mut t1, move domain.TierPoolMember {
+            engine: "agy_headless",
+            model: nx.id.clone(),
+            display_name: nx.display_name.clone(),
+            effort: "xhigh",
+            channel_label: "Antigravity CLI",
+            available: true,
+            primary: false,
+        })
+    }
+
+    mark_primaries(mut t1)
+    mark_primaries(mut t2)
+    mark_primaries(mut t3)
+
+    domain.TierPoolConfig {
+        t1_flagship: t1,
+        t2_workhorse: t2,
+        t3_fast: t3,
+        single_engine_mode,
+        active_engine_count,
+        updated_at: now_ms,
+    }
+}
+
+// --- V4 Route Resolution (Specialty Routing, Complementary Gatekeeper, Night Shift & cc-switch Tier Guard) ---
+
+priv fn find_enriched_engine(engines: [EnrichedEngineStatus], engine_id: str) -> Option<EnrichedEngineStatus> {
+    for e in engines {
+        if e.base.id == engine_id {
+            return .Some(e.clone())
+        }
+    }
+    .None
+}
+
+priv fn find_claude_channel_from_engines(engines: [EnrichedEngineStatus]) -> Option<domain.ClaudeChannelInfo> {
+    for e in engines {
+        if e.base.id == "claude" {
+            if e.channel_info is .Some(ch) {
+                return .Some(ch.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn is_member_eligible(
+    m: domain.TierPoolMember,
+    night_shift: bool,
+    claude_channel: Option<domain.ClaudeChannelInfo>,
+) -> bool {
+    if !m.available {
+        return false
+    }
+    if night_shift && m.engine == "claude" {
+        match claude_channel {
+            .Some(ch) => return ch.night_shift_allowed
+            .None => return false
+        }
+    }
+    true
+}
+
+priv fn pool_for_tier(tp: domain.TierPoolConfig, tier: domain.CapabilityTier) -> Vec<domain.TierPoolMember> {
+    match tier {
+        .T1Flagship => tp.t1_flagship.clone()
+        .T2Workhorse => tp.t2_workhorse.clone()
+        .T3Fast => tp.t3_fast.clone()
+    }
+}
+
+priv fn resolve_agy_effort_variant(
+    engines: [EnrichedEngineStatus],
+    base_model: str,
+    target_effort: str,
+) -> str {
+    let .Some(agy) = find_enriched_engine(engines, "agy_headless") else {
+        return base_model.clone()
+    }
+    if agy.discovered_models.is_empty() {
+        return base_model.clone()
+    }
+    let fam = extract_family_from_model_str(base_model, base_model)
+    if find_model_by_family_effort(agy.discovered_models.view_of(), fam, target_effort) is .Some(matched) {
+        return matched.id
+    }
+    base_model.clone()
+}
+
+priv fn check_agy_model_exists_if_discovered(
+    engines: [EnrichedEngineStatus],
+    model_id: str,
+) -> bool {
+    let tm = model_id.trim()
+    if tm.is_empty() || tm == "default" {
+        return true
+    }
+    let .Some(agy) = find_enriched_engine(engines, "agy_headless") else {
+        return false
+    }
+    if agy.discovered_models.is_empty() {
+        return false
+    }
+    for m in agy.discovered_models {
+        if m.id == tm {
+            return true
+        }
+    }
+    false
+}
+
+priv fn pick_gatekeeper_candidate(
+    pool: [domain.TierPoolMember],
+    author_family: str,
+    night_shift: bool,
+    claude_channel: Option<domain.ClaudeChannelInfo>,
+) -> Option<domain.TierPoolMember> {
+    // Complementary heterogeneous order:
+    // - Antigravity-authored -> Codex Astra first, then Claude Opus
+    // - Codex-authored -> Antigravity Carbon first, then Claude Opus
+    // - Claude-authored -> Codex Astra first, then Antigravity Carbon
+    let pref_order: Vec<str> = if author_family == "agy" {
+        ["codex", "claude"]
+    } else if author_family == "codex" {
+        ["agy", "claude"]
+    } else if author_family == "claude" {
+        ["codex", "agy"]
+    } else {
+        ["codex", "agy", "claude"]
+    }
+
+    for pf in pref_order {
+        for m in pool {
+            if provider_family(m.engine) == pf && is_member_eligible(m, night_shift, claude_channel) {
+                return .Some(m.clone())
+            }
+        }
+    }
+    for m in pool {
+        if provider_family(m.engine) != author_family && is_member_eligible(m, night_shift, claude_channel) {
+            return .Some(m.clone())
+        }
+    }
+    .None
+}
+
+pub fn resolve_v4_route(
+    req: RouteResolveInput,
+    engines: [EnrichedEngineStatus],
+    tier_pools: domain.TierPoolConfig,
+    specialty_prefs: [domain.SpecialtyPreference],
+) -> Result<domain.ResolveRouteResult, RouteResolveError> {
+    let claude_channel = find_claude_channel_from_engines(engines)
+    let merged_prefs = merge_specialty_preferences(specialty_prefs)
+    let warnings: Vec<str> = []
+
+    // 1. Determine target tier.
+    let target_tier: domain.CapabilityTier = match req.tier {
+        .Some(t) => t
+        .None => if req.require_gatekeeper {
+            match req.rigor_tier {
+                .Some(.Fast) => domain.CapabilityTier.T2Workhorse
+                _ => domain.CapabilityTier.T1Flagship
+            }
+        } else if req.specialty is .Some(sp) {
+            let sp_tier = domain.CapabilityTier.T2Workhorse
+            for p in merged_prefs {
+                if p.specialty == sp {
+                    sp_tier = p.tier
+                }
+            }
+            // ui_clean upgrades to T1 (Neon XHigh) under rigorous tier!
+            if sp == .UiClean && req.rigor_tier == .Some(.Rigorous) {
+                domain.CapabilityTier.T1Flagship
+            } else {
+                sp_tier
+            }
+        } else {
+            match req.rigor_tier {
+                .Some(.Rigorous) => domain.CapabilityTier.T1Flagship
+                .Some(.Fast) => domain.CapabilityTier.T3Fast
+                _ => domain.CapabilityTier.T2Workhorse
+            }
+        }
+    }
+
+    let tier_members = pool_for_tier(tier_pools, target_tier)
+
+    // 2. Complementary Heterogeneous Gatekeeper resolution
+    if req.require_gatekeeper {
+        let author_fam = match req.author_engine {
+            .Some(ae) => provider_family(ae)
+            .None => ""
+        }
+        // Check heterogeneous peer first
+        if !author_fam.is_empty() {
+            if pick_gatekeeper_candidate(tier_members.view_of(), author_fam, req.night_shift, claude_channel.clone()) is .Some(peer) {
+                let eff = match req.rigor_tier {
+                    .Some(rt) => effort_for_rigor(rt, peer.engine, peer.model)
+                    .None => peer.effort.clone()
+                }
+                let final_model = if provider_family(peer.engine) == "agy" {
+                    resolve_agy_effort_variant(engines, peer.model, eff)
+                } else {
+                    peer.model.clone()
+                }
+                let svc_tier: Option<str> = if peer.engine == "codex" && req.fast_service_tier_authorized && req.rigor_tier == .Some(.Fast) {
+                    .Some("fast")
+                } else {
+                    .None
+                }
+                return .Ok(domain.ResolveRouteResult {
+                    engine: peer.engine,
+                    model: final_model,
+                    effort: eff,
+                    service_tier: svc_tier,
+                    tier: target_tier,
+                    specialty: req.specialty,
+                    channel_label: peer.channel_label,
+                    heterogeneous_review: true,
+                    single_engine_note: .None,
+                    warnings,
+                })
+            }
+        }
+
+        // Single-engine fallback (honestly labeled `single_engine_independent_context`) — still enforces tier & night shift!
+        for m in tier_members {
+            if is_member_eligible(m, req.night_shift, claude_channel) {
+                let eff = match req.rigor_tier {
+                    .Some(rt) => effort_for_rigor(rt, m.engine, m.model)
+                    .None => m.effort.clone()
+                }
+                let final_model = if provider_family(m.engine) == "agy" {
+                    resolve_agy_effort_variant(engines, m.model, eff)
+                } else {
+                    m.model.clone()
+                }
+                let is_het = !author_fam.is_empty() && provider_family(m.engine) != author_fam
+                let note: Option<str> = if is_het || author_fam.is_empty() {
+                    .None
+                } else {
+                    .Some("single_engine_independent_context")
+                }
+                return .Ok(domain.ResolveRouteResult {
+                    engine: m.engine.clone(),
+                    model: final_model,
+                    effort: eff,
+                    service_tier: .None,
+                    tier: target_tier,
+                    specialty: req.specialty,
+                    channel_label: m.channel_label.clone(),
+                    heterogeneous_review: is_het,
+                    single_engine_note: note,
+                    warnings,
+                })
+            }
+        }
+
+        // Fail-Fast diagnostics when gatekeeper pool has no eligible engine
+        if target_tier == .T1Flagship {
+            if claude_channel is .Some(ch) {
+                if ch.source == .CcSwitchThirdParty && ch.effective_tier != .T1Flagship {
+                    let mod_name = ch.effective_model ?? "unknown"
+                    let eff_tier_wire = domain.capability_tier_to_wire(ch.effective_tier)
+                    return .Err(RouteResolveError {
+                        code: "cc_switch_tier_mismatch",
+                        message: "Cannot route T1 Flagship Gatekeeper to cc-switch channel model `$mod_name` (classified as $eff_tier_wire). Configure another T1 engine or override Claude channel tier explicitly.",
+                    })
+                }
+                if req.night_shift && !ch.night_shift_allowed {
+                    return .Err(RouteResolveError {
+                        code: "claude_night_shift_blocked",
+                        message: "No Night Shift-eligible Gatekeeper engine available (official Anthropic consumer OAuth is blocked in Night Shift).",
+                    })
+                }
+            }
+        }
+        return .Err(RouteResolveError {
+            code: "no_eligible_engine",
+            message: "No authenticated engine available for Gatekeeper in tier ${domain.capability_tier_to_wire(target_tier)}.",
+        })
+    }
+
+    // 3. Specialty preference lookup (if requested)
+    let selected_member: Option<domain.TierPoolMember> = .None
+    let explicit_pref_engine: Option<str> = .None
+    let explicit_pref_model: Option<str> = .None
+    let explicit_pref_effort: Option<str> = .None
+
+    if req.specialty is .Some(sp) {
+        for p in merged_prefs {
+            if p.specialty == sp {
+                explicit_pref_engine = p.preferred_engine.clone()
+                explicit_pref_model = p.preferred_model.clone()
+                explicit_pref_effort = p.preferred_effort.clone()
+            }
+        }
+    }
+
+    // Check if preferred specialty engine is Claude with cc-switch tier mismatch on T1!
+    if target_tier == .T1Flagship && explicit_pref_engine == .Some("claude") {
+        if claude_channel is .Some(ch) {
+            if ch.effective_tier != .T1Flagship {
+                let mod_name = ch.effective_model ?? "unknown"
+                let t_wire = domain.capability_tier_to_wire(ch.effective_tier)
+                // Try routing to a valid non-Claude T1 peer with warning; else Fail-Fast 422!
+                let valid_peer: Option<domain.TierPoolMember> = .None
+                for m in tier_members {
+                    if m.engine != "claude" && is_member_eligible(m, req.night_shift, claude_channel) {
+                        valid_peer = .Some(m.clone())
+                        break
+                    }
+                }
+                if valid_peer is .Some(vp) {
+                    warnings.push("cc_switch_tier_mismatch: Claude effective model `$mod_name` is $t_wire (below T1 Flagship); routed to valid T1 peer ${vp.engine}/${vp.model}.")
+                    selected_member = .Some(vp)
+                } else {
+                    return .Err(RouteResolveError {
+                        code: "cc_switch_tier_mismatch",
+                        message: "Cannot route T1 Flagship task to Claude channel: effective model `$mod_name` is classified as $t_wire, and no other T1 peer is logged in.",
+                    })
+                }
+            }
+        }
+    }
+
+    // Try matching specialty preferred engine/model in active pools
+    if selected_member.is_none() {
+        if explicit_pref_engine is .Some(pe) {
+            let pe_fam = provider_family(pe)
+            // First check if preferred engine is active & eligible
+            let eng_status_opt = find_enriched_engine(engines, pe)
+            let eng_active = match eng_status_opt {
+                .Some(es) => is_engine_active_for_pool(es)
+                .None => false
+            }
+
+            if eng_active {
+                // Validate night shift on Claude
+                let ns_ok = if pe == "claude" && req.night_shift {
+                    match claude_channel {
+                        .Some(ch) => ch.night_shift_allowed
+                        .None => false
+                    }
+                } else {
+                    true
+                }
+
+                if ns_ok {
+                    // If an explicit custom agy model was requested and agy has discovered models,
+                    // Fail-Fast if a non-default custom model is completely absent!
+                    if pe_fam == "agy" {
+                        if explicit_pref_model is .Some(pm) {
+                            let is_builtin_default = pm == "gemini-4-neon-high" || pm == "gemini-4-neon-xhigh" || pm == "gemini-4-carbon-high" || pm == "gemini-helium-high"
+                            if !is_builtin_default && !check_agy_model_exists_if_discovered(engines, pm) {
+                                return .Err(RouteResolveError {
+                                    code: "requested_model_unavailable",
+                                    message: "Requested Antigravity model `$pm` is not present in discovered `agy models` (Fail-Fast: no silent downgrade).",
+                                })
+                            }
+                        }
+                    }
+
+                    // Look for matching member in target tier first
+                    for m in tier_members {
+                        if provider_family(m.engine) == pe_fam && is_member_eligible(m, req.night_shift, claude_channel) {
+                            // Prefer exact model match if available (e.g. Neon XHigh for ui_clean + rigorous!)
+                            if req.specialty == .Some(.UiClean) && target_tier == .T1Flagship {
+                                if std.text.ascii_lower_str(m.model).contains("neon") {
+                                    selected_member = .Some(m.clone())
+                                    break
+                                }
+                            } else if explicit_pref_model is .Some(pm) {
+                                if m.model == pm {
+                                    selected_member = .Some(m.clone())
+                                    break
+                                }
+                            }
+                            if selected_member.is_none() {
+                                selected_member = .Some(m.clone())
+                            }
+                        }
+                    }
+                } else {
+                    warnings.push("Preferred engine `claude` blocked for Night Shift; selecting eligible peer.")
+                }
+            }
+        }
+    }
+
+    // Fallback to primary eligible member in target tier (handles single-subscription cleanly with zero errors!)
+    if selected_member.is_none() {
+        for m in tier_members {
+            if is_member_eligible(m, req.night_shift, claude_channel) {
+                if explicit_pref_engine is .Some(pe) {
+                    if provider_family(pe) != provider_family(m.engine) {
+                        warnings.push("Preferred engine `$pe` unavailable; routed to active ${domain.capability_tier_to_wire(target_tier)} peer ${m.engine}/${m.model}.")
+                    }
+                }
+                selected_member = .Some(m.clone())
+                break
+            }
+        }
+    }
+
+    // Still none? Fail-Fast 422 with exact root cause!
+    let .Some(chosen) = selected_member else {
+        if target_tier == .T1Flagship {
+            if claude_channel is .Some(ch) {
+                if ch.effective_tier != .T1Flagship && ch.source == .CcSwitchThirdParty {
+                    let mod_name = ch.effective_model ?? "unknown"
+                    let t_wire = domain.capability_tier_to_wire(ch.effective_tier)
+                    return .Err(RouteResolveError {
+                        code: "cc_switch_tier_mismatch",
+                        message: "Cannot route T1 Flagship task: active Claude cc-switch model `$mod_name` is classified as $t_wire (below T1 Flagship), and no other T1 engine is available.",
+                    })
+                }
+                if req.night_shift && !ch.night_shift_allowed {
+                    return .Err(RouteResolveError {
+                        code: "claude_night_shift_blocked",
+                        message: "No Night Shift-eligible engine available in tier ${domain.capability_tier_to_wire(target_tier)} (official Anthropic consumer OAuth blocked in Night Shift).",
+                    })
+                }
+            }
+        }
+        if req.night_shift {
+            if claude_channel is .Some(ch) {
+                if !ch.night_shift_allowed {
+                    return .Err(RouteResolveError {
+                        code: "claude_night_shift_blocked",
+                        message: "No Night Shift-eligible engine available in tier ${domain.capability_tier_to_wire(target_tier)}.",
+                    })
+                }
+            }
+        }
+        return .Err(RouteResolveError {
+            code: "engine_unavailable",
+            message: "No authenticated engine/model available for tier ${domain.capability_tier_to_wire(target_tier)}.",
+        })
+    }
+
+    // 4. Compute final effort linked to 3-tier rigor (fast -> low/medium, standard -> high, rigorous -> xhigh/high)
+    let final_effort = match req.rigor_tier {
+        .Some(rt) => effort_for_rigor(rt, chosen.engine, chosen.model)
+        .None => match explicit_pref_effort {
+            .Some(pe) => if provider_family(chosen.engine) == provider_family(explicit_pref_engine ?? "") {
+                pe
+            } else {
+                chosen.effort.clone()
+            }
+            .None => chosen.effort.clone()
+        }
+    }
+
+    let final_model = if provider_family(chosen.engine) == "agy" {
+        resolve_agy_effort_variant(engines, chosen.model, final_effort)
+    } else {
+        chosen.model.clone()
+    }
+
+    let service_tier: Option<str> = if chosen.engine == "codex" && req.fast_service_tier_authorized && req.rigor_tier == .Some(.Fast) {
+        .Some("fast")
+    } else {
+        .None
+    }
+
+    .Ok(domain.ResolveRouteResult {
+        engine: chosen.engine,
+        model: final_model,
+        effort: final_effort,
+        service_tier,
+        tier: target_tier,
+        specialty: req.specialty,
+        channel_label: chosen.channel_label,
+        heterogeneous_review: false,
+        single_engine_note: if tier_pools.single_engine_mode { .Some("single_engine_independent_context") } else { .None },
+        warnings,
+    })
 }

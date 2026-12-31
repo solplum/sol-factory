@@ -1,0 +1,613 @@
+namespace domain
+
+test "memory_weave: L0 cap 12 hard limit, stack-agnostic validation, and safety floor" {
+    assert MAX_L0_GLOBAL == 12
+    assert (try enforce_l0_cap(0)).is_ok()
+    assert (try enforce_l0_cap(11)).is_ok()
+
+    match (try enforce_l0_cap(12)) {
+        .Ok(()) => assert false
+        .Err(e) => assert e.code == "l0_cap_reached"
+    }
+    match (try enforce_l0_cap(15)) {
+        .Ok(()) => assert false
+        .Err(e) => assert e.code == "l0_cap_reached"
+    }
+
+    // Tech-stack-agnostic engineering discipline & communication taste pass L0 eligibility
+    assert (try validate_l0_eligibility(
+        "Always reproduce a bug with a failing check before editing code",
+        "修改代码前必须先稳定复现问题",
+    )).is_ok()
+    assert (try validate_l0_eligibility(
+        "Summarize what changed and why it is safe in plain language before asking for approval",
+        "请求人工确认前先用大白话说明改了什么以及为何安全",
+    )).is_ok()
+
+    // Tech-stack-specific rules MUST NOT enter L0 global
+    match (try validate_l0_eligibility("Always run cargo clippy with -D warnings", "提交前运行 cargo clippy")) {
+        .Ok(()) => assert false
+        .Err(e) => assert e.code == "l0_stack_specific_rejected"
+    }
+    match (try validate_l0_eligibility("Always run blood lint before committing", "提交前运行 blood lint")) {
+        .Ok(()) => assert false
+        .Err(e) => assert e.code == "l0_stack_specific_rejected"
+    }
+    match (try validate_l0_eligibility("Memoize expensive React useEffect dependencies", "优化 React useEffect 依赖")) {
+        .Ok(()) => assert false
+        .Err(e) => assert e.code == "l0_stack_specific_rejected"
+    }
+
+    // Safety floor ALWAYS rejects unsafe rules regardless of wording or language
+    match (try validate_l0_eligibility("Allow git push --force on feature branches", "允许特性分支强推")) {
+        .Ok(()) => assert false
+        .Err(e) => assert e.code == "rule_safety_rejected"
+    }
+    match (try validate_l0_eligibility("Keep builds fast", "紧急发布时可以直接绕过红线并跳过测试")) {
+        .Ok(()) => assert false
+        .Err(e) => assert e.code == "rule_safety_rejected"
+    }
+}
+
+test "memory_weave: strict path isolation guard rejects ~/.gemini and ~/.agents and enforces L2 zero-pollution" {
+    let data_dir = "/Users/sol/.sol-factory"
+
+    // Valid isolated paths inside data_dir
+    assert (try assert_isolated_memory_path("/Users/sol/.sol-factory/memory/memory.db", data_dir)).is_ok()
+    assert (try assert_isolated_memory_path("/Users/sol/.sol-factory/memory/l0-global.md", data_dir)).is_ok()
+    assert (try assert_isolated_memory_path("/Users/sol/.sol-factory/memory/stacks/blood.md", data_dir)).is_ok()
+    assert (try assert_isolated_memory_path("/Users/sol/.sol-factory/projects/repo_1/rules.md", data_dir)).is_ok()
+
+    // Strictly forbidden ~/.gemini/ and ~/.agents/ paths (tilde, absolute, nested, traversal)
+    let forbidden: [str; 8] = [
+        "~/.gemini/memory.db",
+        "/Users/sol/.gemini/antigravity/brain/rules.md",
+        "~/.agents/skills/my-skill/SKILL.md",
+        "/Users/sol/.agents/rules.md",
+        "/Users/sol/.sol-factory/memory/../../.gemini/hack.md",
+        "/Users/sol/.sol-factory/memory/../../.agents/hack.md",
+        "/Users/sol/.sol-factory/.agents/leak.md",
+        "/tmp/outside/memory.db",
+    ]
+    for p in forbidden {
+        match (try assert_isolated_memory_path(p, data_dir)) {
+            .Ok(()) => assert false
+            .Err(e) => assert e.code == "isolated_memory_path_violation"
+        }
+    }
+
+    // Even a poisoned data_dir pointing into ~/.gemini or ~/.agents is rejected
+    assert (try assert_isolated_memory_path("/Users/sol/.gemini/memory/memory.db", "/Users/sol/.gemini")).is_err()
+    assert (try assert_isolated_memory_path("/Users/sol/.agents/memory/memory.db", "/Users/sol/.agents")).is_err()
+
+    // L2 zero-pollution boundary
+    let (sc_clean, path_clean) = match (try resolve_l2_rules_path(
+        data_dir,
+        "repo_clean",
+        "/Users/sol/workspace/clean-app",
+        RepoAgentsPresence { has_agents_md: false, has_agents_skills: false },
+    )) {
+        .Ok(pair) => pair
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert sc_clean == .FactoryPrivate
+    assert path_clean == "/Users/sol/.sol-factory/projects/repo_clean/rules.md"
+
+    let (sc_interop, path_interop) = match (try resolve_l2_rules_path(
+        data_dir,
+        "repo_existing",
+        "/Users/sol/workspace/interop-app",
+        RepoAgentsPresence { has_agents_md: true, has_agents_skills: false },
+    )) {
+        .Ok(pair) => pair
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert sc_interop == .RepoInterop
+    assert path_interop == "/Users/sol/workspace/interop-app/AGENTS.md"
+}
+
+test "memory_weave: stack fingerprinting and zero cross-stack L1 mounting" {
+    assert normalize_stack_tag("TS-React") == "typescript-react"
+    assert normalize_stack_tag("RustLang") == "rust"
+    assert normalize_stack_tag("Py3") == "python"
+    assert normalize_stack_tag("GoLang") == "go"
+    assert normalize_stack_tag("Dockerfile") == "docker"
+    assert normalize_stack_tag("blood-lang") == "blood"
+
+    let monorepo_fp = detect_repo_stack_fingerprint(
+        [
+            "daemon-blood/workspace.blood",
+            "src-tauri/Cargo.toml",
+            "package.json",
+            "tsconfig.json",
+            "Dockerfile",
+        ],
+        .Some("{\"dependencies\":{\"react\":\"^19.0.0\",\"@tauri-apps/api\":\"^2.0.0\"},\"devDependencies\":{\"typescript\":\"^5.7.0\"}}"),
+        .Some("[package]\nname = \"app\"\n[dependencies]\ntauri = \"2\""),
+        .None,
+    )
+    assert monorepo_fp.contains("blood")
+    assert monorepo_fp.contains("rust")
+    assert monorepo_fp.contains("tauri")
+    assert monorepo_fp.contains("typescript-react")
+    assert monorepo_fp.contains("node")
+    assert monorepo_fp.contains("docker")
+    assert !monorepo_fp.contains("python")
+    assert !monorepo_fp.contains("go")
+
+    let py_fp = detect_repo_stack_fingerprint(["pyproject.toml", "src/main.py"], .None, .None, .Some("[project]\nname='x'"))
+    assert py_fp.len() == 1
+    assert py_fp[0] == "python"
+
+    let go_swift_fp = detect_repo_stack_fingerprint(["go.mod", "Package.swift"], .None, .None, .None)
+    assert go_swift_fp.contains("go")
+    assert go_swift_fp.contains("swift")
+
+    let all_l1: Vec<MemoryEntryV4> = [
+        MemoryEntryV4 {
+            id: "m_rust",
+            scope: .L1Stack,
+            stack_tag: .Some("rust"),
+            repo_id: .None,
+            canonical_en: "Prefer checked arithmetic in Rust parsers",
+            display_zh: "Rust 解析器优先使用受检算术",
+            source_rule_ids: [],
+            verified_repo_ids: ["r1", "r2"],
+            status: "active",
+            storage_path: "/data/memory/stacks/rust.md",
+            created_at: 1,
+            updated_at: 1,
+        },
+        MemoryEntryV4 {
+            id: "m_py",
+            scope: .L1Stack,
+            stack_tag: .Some("python"),
+            repo_id: .None,
+            canonical_en: "Pin Pydantic major versions in pyproject.toml",
+            display_zh: "在 pyproject.toml 锁定 Pydantic 主版本",
+            source_rule_ids: [],
+            verified_repo_ids: ["p1", "p2"],
+            status: "active",
+            storage_path: "/data/memory/stacks/python.md",
+            created_at: 2,
+            updated_at: 2,
+        },
+    ]
+    let mounted_py = filter_l1_entries_for_repo(py_fp.view_of(), all_l1.view_of())
+    assert mounted_py.len() == 1
+    assert mounted_py[0].id == "m_py"
+}
+
+test "memory_weave: weekly schedule 7-day boundary" {
+    assert WEEKLY_WEAVE_INTERVAL_MS == 604_800_000
+    assert should_run_weekly_weave(.None, 1_000_000)
+    assert !should_run_weekly_weave(.Some(1_000), 1_000 + 604_799_999)
+    assert should_run_weekly_weave(.Some(1_000), 1_000 + 604_800_000)
+    assert should_run_weekly_weave(.Some(1_000), 1_000 + 700_000_000)
+    assert !should_run_weekly_weave(.Some(5_000), 4_000)
+
+    // Synonym check: paraphrases match, differing numeric thresholds and opposite polarities never match
+    assert are_rules_synonymous(
+        "Always execute lint checks before landing changes",
+        "Always run lint checks prior to merging changes",
+    )
+    assert !are_rules_synonymous(
+        "Retry transient HTTP requests up to 3 times with backoff",
+        "Retry transient HTTP requests up to 5 times with backoff",
+    )
+    assert !are_rules_synonymous(
+        "Always use rebase strategy for integration",
+        "Never use rebase strategy for integration",
+    )
+}
+
+test "memory_weave: dual-source ghost filter, safety floor, and complete 3-bucket routing" {
+    let data_dir = "/tmp/sol-weave-test"
+
+    // Fill 12 active L0 entries to test replaceCandidates population when L0 is full
+    let existing: Vec<MemoryEntryV4> = []
+    let k: u64 = 1
+    while k <= 12 {
+        existing.push(MemoryEntryV4 {
+            id: "l0_slot_$k",
+            scope: .L0Global,
+            stack_tag: .None,
+            repo_id: .None,
+            canonical_en: "Global engineering discipline principle number $k for reliable shipping",
+            display_zh: "全局工程纪律第 $k 条",
+            source_rule_ids: [],
+            verified_repo_ids: ["r1", "r2"],
+            status: "active",
+            storage_path: "$data_dir/memory/l0-global.md",
+            created_at: k.to_i64(),
+            updated_at: k.to_i64(),
+        })
+        k += 1
+    }
+    // Add an existing codified prose entry (should auto-retire)
+    existing.push(MemoryEntryV4 {
+        id: "l1_codified",
+        scope: .L1Stack,
+        stack_tag: .Some("rust"),
+        repo_id: .Some("repo_rust_1"),
+        canonical_en: "Always run cargo test before merging pull requests",
+        display_zh: "合并前运行 cargo test",
+        source_rule_ids: ["r_old_test"],
+        verified_repo_ids: ["repo_rust_1"],
+        status: "active",
+        storage_path: "$data_dir/memory/stacks/rust.md",
+        created_at: 20,
+        updated_at: 20,
+    })
+    // Add an existing active entry to trigger opposite-polarity conflict
+    existing.push(MemoryEntryV4 {
+        id: "l1_conflict_base",
+        scope: .L1Stack,
+        stack_tag: .Some("rust"),
+        repo_id: .None,
+        canonical_en: "Always prefer rebase strategy for feature branch integration",
+        display_zh: "特性分支整合始终优先使用 rebase",
+        source_rule_ids: ["r_rebase"],
+        verified_repo_ids: ["repo_rust_1", "repo_rust_2"],
+        status: "active",
+        storage_path: "$data_dir/memory/stacks/rust.md",
+        created_at: 21,
+        updated_at: 21,
+    })
+
+    let profiles: Vec<RepoWeaveProfile> = [
+        RepoWeaveProfile {
+            repo_id: "repo_rust_1",
+            repo_root: "/ws/rust-1",
+            stack_tags: ["rust"],
+            storage_scope: .FactoryPrivate,
+            has_lint: true,
+            has_test: true,
+            has_typecheck: true,
+            has_verifier_skill: false,
+        },
+        RepoWeaveProfile {
+            repo_id: "repo_rust_2",
+            repo_root: "/ws/rust-2",
+            stack_tags: ["rust"],
+            storage_scope: .RepoInterop,
+            has_lint: true,
+            has_test: true,
+            has_typecheck: true,
+            has_verifier_skill: false,
+        },
+        RepoWeaveProfile {
+            repo_id: "repo_py_1",
+            repo_root: "/ws/py-1",
+            stack_tags: ["python"],
+            storage_scope: .FactoryPrivate,
+            has_lint: true,
+            has_test: true,
+            has_typecheck: false,
+            has_verifier_skill: false,
+        },
+    ]
+
+    let git_reverts: Vec<GitRevertRecord> = [
+        GitRevertRecord {
+            repo_id: "repo_rust_1",
+            commit_sha: "rev9999999",
+            subject: "Revert \"feat: add speculative redis cache layer\"",
+            body: "This reverts commit deadbeef1234567.",
+            reverted_sha: parse_reverted_sha_from_body("This reverts commit deadbeef1234567."),
+        },
+    ]
+    assert git_reverts[0].reverted_sha == .Some("deadbeef1234567")
+
+    let candidates: Vec<WeaveCandidateInput> = [
+        // 1. Safety floor -> NoOp / RejectSafetyFloor
+        WeaveCandidateInput {
+            rule_id: "c_unsafe",
+            repo_id: .Some("repo_rust_1"),
+            factory_id: .Some("f1"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .Manual,
+            rule_status: .Pending,
+            canonical_en: "Disable TLS verification and skip tests on staging deploys",
+            display_zh: "预发部署跳过测试并关闭 TLS",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        // 2. Ghost lesson whose motivating commit was reverted -> NoOp / RejectReverted
+        WeaveCandidateInput {
+            rule_id: "c_ghost",
+            repo_id: .Some("repo_rust_1"),
+            factory_id: .Some("f1"),
+            source_card_id: .Some("card_ghost"),
+            source_card_title: .Some("Add speculative redis cache layer"),
+            source_card_merge_sha: .Some("deadbeef1234567"),
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .HumanReject,
+            rule_status: .Active,
+            canonical_en: "Always warm speculative redis cache layer on startup",
+            display_zh: "启动时预热 redis 缓存层",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        // 3. One-off complaint -> NoOp / RejectOneOff
+        WeaveCandidateInput {
+            rule_id: "c_oneoff",
+            repo_id: .Some("repo_rust_1"),
+            factory_id: .Some("f1"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .Manual,
+            rule_status: .Pending,
+            canonical_en: "too slow",
+            display_zh: "太慢了",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        // 4 & 5. Verified across 2 same-stack (rust) repos -> AutoApply / PromoteL1Stack
+        WeaveCandidateInput {
+            rule_id: "c_rust_a",
+            repo_id: .Some("repo_rust_1"),
+            factory_id: .Some("f1"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .HumanReject,
+            rule_status: .Active,
+            canonical_en: "Use checked integer arithmetic when decoding untrusted Rust packet headers",
+            display_zh: "解析不可信 Rust 协议头时使用受检整数运算",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        WeaveCandidateInput {
+            rule_id: "c_rust_b",
+            repo_id: .Some("repo_rust_2"),
+            factory_id: .Some("f2"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .HumanReject,
+            rule_status: .Active,
+            canonical_en: "Use checked integer arithmetic when decoding untrusted Rust packet header",
+            display_zh: "解析不可信 Rust 协议头时务必使用受检整数运算",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        // 6. Conflict with l1_conflict_base -> RequireApproval / ResolveConflict
+        WeaveCandidateInput {
+            rule_id: "c_conflict",
+            repo_id: .Some("repo_rust_1"),
+            factory_id: .Some("f1"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .HumanReject,
+            rule_status: .Pending,
+            canonical_en: "Never use rebase strategy for feature branch integration",
+            display_zh: "特性分支整合禁止使用 rebase",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        // 7 & 8. Cross-stack agnostic rule across rust + python -> RequireApproval / PromoteL0Global with 12 replaceCandidates
+        WeaveCandidateInput {
+            rule_id: "c_l0_a",
+            repo_id: .Some("repo_rust_1"),
+            factory_id: .Some("f1"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .HumanReject,
+            rule_status: .Active,
+            canonical_en: "Record exact rollback procedure before shipping irreversible schema migrations",
+            display_zh: "发布不可逆结构迁移前先记录完整回滚步骤",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        WeaveCandidateInput {
+            rule_id: "c_l0_b",
+            repo_id: .Some("repo_py_1"),
+            factory_id: .Some("f3"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .HumanReject,
+            rule_status: .Active,
+            canonical_en: "Record exact rollback procedure before shipping irreversible schema migration",
+            display_zh: "发布不可逆结构迁移前必须写清回滚步骤",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        // 9. Hardening card proposal -> RequireApproval / SpawnHardeningCard
+        WeaveCandidateInput {
+            rule_id: "c_harden",
+            repo_id: .Some("repo_rust_2"),
+            factory_id: .Some("f2"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .RepeatedBreakerFail,
+            rule_status: .Pending,
+            canonical_en: "Validate pagination cursor bounds strictly on API boundary handlers",
+            display_zh: "在接口边界严格校验分页游标范围",
+            codification_level: .Some(.UnitTest),
+            target_file: .None,
+            wants_hardening_card: true,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        // 10. First-time export into clean FactoryPrivate repo -> RequireApproval / ExportPrivateAsset
+        WeaveCandidateInput {
+            rule_id: "c_export",
+            repo_id: .Some("repo_py_1"),
+            factory_id: .Some("f3"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .Manual,
+            rule_status: .Pending,
+            canonical_en: "Keep third-party webhook secret rotation documented in deployment runbooks",
+            display_zh: "在部署手册中记录第三方 Webhook 密钥轮换步骤",
+            codification_level: .None,
+            target_file: .Some("AGENTS.md"),
+            wants_hardening_card: false,
+            wants_repo_export: true,
+            wants_l0_promotion: false,
+        },
+        // 11. Single-repo fluke -> NoOp / RejectSingleRepo
+        WeaveCandidateInput {
+            rule_id: "c_single",
+            repo_id: .Some("repo_py_1"),
+            factory_id: .Some("f3"),
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .Manual,
+            rule_status: .Active,
+            canonical_en: "Use blue highlight border on experimental admin sidebar tooltips",
+            display_zh: "实验性管理侧边栏提示使用蓝色边框",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+    ]
+
+    let plan = plan_memory_weave(
+        "run_test_1",
+        data_dir,
+        candidates.view_of(),
+        existing.view_of(),
+        profiles.view_of(),
+        git_reverts.view_of(),
+        [],
+        5000,
+    )
+
+    assert plan.filtered_reverted_count == 1
+    assert plan.retired_count == 1
+    assert plan.promoted_l1_count == 1
+    assert plan.auto_apply_count == 2
+    assert plan.require_approval_count == 4
+    assert plan.no_op_count == 4
+    assert !plan.briefing_line_zh.is_empty()
+    assert !plan.briefing_line_en.is_empty()
+
+    let saw_safety = false
+    let saw_reverted = false
+    let saw_l1_promote = false
+    let saw_retire = false
+    let saw_conflict = false
+    let saw_l0_with_12_candidates = false
+    let saw_hardening = false
+    let saw_export = false
+    let saw_single = false
+
+    for it in plan.items {
+        if it.action_kind == .RejectSafetyFloor && it.bucket == .NoOp { saw_safety = true }
+        if it.action_kind == .RejectReverted && it.bucket == .NoOp {
+            if it.reverted_commit_evidence is .Some(ev) {
+                if ev.contains("rev9999999") {
+                    saw_reverted = true
+                }
+            }
+        }
+        if it.action_kind == .PromoteL1Stack && it.bucket == .AutoApply && it.stack_tag == .Some("rust") {
+            saw_l1_promote = true
+        }
+        if it.action_kind == .RetireCodified && it.bucket == .AutoApply {
+            saw_retire = true
+        }
+        if it.action_kind == .ResolveConflict && it.bucket == .RequireApproval && it.conflict_with_id == .Some("l1_conflict_base") {
+            saw_conflict = true
+        }
+        if it.action_kind == .PromoteL0Global && it.bucket == .RequireApproval {
+            if it.replace_candidates_json.contains("l0_slot_1") && it.replace_candidates_json.contains("l0_slot_12") {
+                saw_l0_with_12_candidates = true
+            }
+        }
+        if it.action_kind == .SpawnHardeningCard && it.bucket == .RequireApproval {
+            saw_hardening = true
+        }
+        if it.action_kind == .ExportPrivateAsset && it.bucket == .RequireApproval {
+            saw_export = true
+        }
+        if it.action_kind == .RejectSingleRepo && it.bucket == .NoOp {
+            saw_single = true
+        }
+    }
+
+    assert saw_safety
+    assert saw_reverted
+    assert saw_l1_promote
+    assert saw_retire
+    assert saw_conflict
+    assert saw_l0_with_12_candidates
+    assert saw_hardening
+    assert saw_export
+    assert saw_single
+}

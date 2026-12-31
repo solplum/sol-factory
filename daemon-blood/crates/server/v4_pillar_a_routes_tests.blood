@@ -1,0 +1,531 @@
+namespace server
+
+fn v4a_json_str(resp: http.Response) -> str {
+    match resp.body {
+        .Text(s) => s.clone()
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+        _ => ""
+    }
+}
+
+fn v4a_call(
+    mut st: DaemonState,
+    method: str,
+    path: str,
+    body_text: str,
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let (clean_path, query) = split_target(path)
+    let segs = split_path_segments(clean_path)
+    let body_bytes = std.bytes.of_str(body_text)
+    match dispatch_v4_pillar_a(mut st, method, segs.view_of(), query, body_bytes.view_of()) {
+        .Some(r) => r
+        .None => json_err(404, "route_not_matched", "No Pillar A route matched $method $path")
+    }
+}
+
+fn v4a_init_git_repo(repo_dir: str) needs { std.sys.Fs, std.sys.Process } fails { git_ops.GitError } {
+    std.sys.Fs.make_dir_all(repo_dir) catch { e => fail git_ops.GitError { command: "mkdir", message: e.path } }
+    let init_cmd = std.sys.command("git")
+    std.sys.in_dir(mut init_cmd, repo_dir)
+    std.sys.arg(mut init_cmd, "init")
+    std.sys.arg(mut init_cmd, "-b")
+    std.sys.arg(mut init_cmd, "main")
+    let _ = std.sys.Process.run_status(init_cmd) catch { e => fail git_ops.GitError { command: "git init", message: e.path } }
+
+    let cfg1 = std.sys.command("git")
+    std.sys.in_dir(mut cfg1, repo_dir)
+    std.sys.arg(mut cfg1, "config")
+    std.sys.arg(mut cfg1, "user.name")
+    std.sys.arg(mut cfg1, "Sol V4 Test")
+    let _ = std.sys.Process.run_status(cfg1) catch { e => fail git_ops.GitError { command: "git config", message: e.path } }
+
+    let cfg2 = std.sys.command("git")
+    std.sys.in_dir(mut cfg2, repo_dir)
+    std.sys.arg(mut cfg2, "config")
+    std.sys.arg(mut cfg2, "user.email")
+    std.sys.arg(mut cfg2, "v4@sol.local")
+    let _ = std.sys.Process.run_status(cfg2) catch { e => fail git_ops.GitError { command: "git config", message: e.path } }
+}
+
+fn v4a_seed_repo_and_factory(
+    mut st: DaemonState,
+    repo_root: str,
+    test_cmd: Option<str>,
+    lint_cmd: Option<str>,
+) -> (str, str) needs { std.sys.Clock, std.sys.Fs } fails { db.DbError } {
+    let now = now_ms()
+    let rid = next_id(mut st, "repo")
+    let fid = next_id(mut st, "fac")
+    let repo = domain.Repo {
+        id: rid.clone(),
+        name: "V4Repo",
+        root_path: repo_root.clone(),
+        default_branch: "main",
+        repo_kind: .Cli,
+        workspace_kind: .GitRepo,
+        extra_dirs: [],
+        dev_command: .None,
+        dev_url: .None,
+        test_command: test_cmd.clone(),
+        lint_command: lint_cmd.clone(),
+        delivery_policy: domain.DeliveryPolicy {
+            target_branch: "main",
+            auto_commit: true,
+            auto_push: false,
+            open_pr: false,
+        },
+        created_at: now,
+    }
+    db.upsert_repo(mut st.store, repo)?
+
+    let fac = domain.Factory {
+        id: fid.clone(),
+        repo_id: rid.clone(),
+        name: "V4 Factory",
+        preset: .BuildLoop,
+        lead_name: "Daifuku",
+        lead_avatar: "daifuku",
+        lead_role: "Lead",
+        goal: "Deliver V4 Pillar A",
+        status: .Running,
+        approval_mode: .HumanGate,
+        max_concurrency: 2u64,
+        spec: domain.compile_spec_from_prompt("Deliver V4", .Cli, st.routing_config),
+        working_count: 0u64,
+        needs_you_count: 0u64,
+        redline_count: 0u64,
+        merged_today: 0u64,
+        active_activity: "",
+        created_at: now,
+    }
+    db.upsert_factory(mut st.store, fac)?
+    db.save_factory_v2_meta(mut st.store, domain.default_factory_v2_meta(fid))?
+    (rid, fid)
+}
+
+fn v4a_insert_card(
+    mut st: DaemonState,
+    fid: str,
+    rid: str,
+    seq: u64,
+    title: str,
+    desc: str,
+    wt: str,
+    branch: str,
+    base_sha: str,
+    deps: Vec<str>,
+    risk: domain.RiskLevel,
+) -> str needs { std.sys.Clock, std.sys.Fs } fails { db.DbError } {
+    let now = now_ms()
+    let cid = next_id(mut st, "card")
+    let card = domain.Card {
+        id: cid.clone(),
+        factory_id: fid.clone(),
+        repo_id: rid.clone(),
+        seq_number: seq,
+        title: title.clone(),
+        description: desc.clone(),
+        column_state: .NeedsYou,
+        assigned_role: .Some("builder"),
+        worktree_path: .Some(wt.clone()),
+        branch_name: .Some(branch.clone()),
+        sandbox_mode: .Some("git_worktree"),
+        snapshot_path: .None,
+        external_changes: [],
+        sub_repo_commits: [],
+        risk_level: risk,
+        risk_reasons: if risk == .HighRedline { ["manual_redline"] } else { [] },
+        retry_count: 0u64,
+        base_sha: .Some(base_sha.clone()),
+        merge_sha: .None,
+        pr_url: .None,
+        gatekeeper_status: .Some(.Pass),
+        gatekeeper_notes: .None,
+        explicit_human_approved: false,
+        reverted: false,
+        created_at: now,
+        updated_at: now,
+    }
+    db.upsert_card(mut st.store, card)?
+    let meta = domain.default_card_v2_meta(cid)
+    meta.depends_on_card_ids = deps.clone()
+    db.save_card_v2_meta(mut st.store, meta)?
+    cid
+}
+
+priv fn run_v4a_e2e(base_dir: str) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo_dir = std.path.join(base_dir, "repo")
+    let data_dir = std.path.join(base_dir, "data")
+    let wt1 = std.path.join(base_dir, "wt1")
+    let wt2 = std.path.join(base_dir, "wt2")
+    let wt3 = std.path.join(base_dir, "wt3")
+
+    let setup: Option<str> = try {
+        std.sys.Fs.make_dir_all(data_dir)?
+        v4a_init_git_repo(repo_dir)?
+        std.sys.write_text(
+            std.path.join(repo_dir, "run_tests.sh"),
+            "#!/bin/sh\nif grep -rn 'BROKEN_BUG' *.txt 2>/dev/null; then echo 'ASSERT FAIL: BROKEN_BUG found'; exit 1; fi\necho 'all tests green'\nexit 0\n",
+        )?
+        std.sys.write_text(std.path.join(repo_dir, "base.txt"), "v1\n")?
+        let base_sha = git_ops.git_commit_all(repo_dir, "init")? ?? ""
+        git_ops.git_create_worktree(repo_dir, wt1, "sol/c1", "main")?
+        git_ops.git_create_worktree(repo_dir, wt2, "sol/c2", "main")?
+        git_ops.git_create_worktree(repo_dir, wt3, "sol/c3", "main")?
+        std.sys.write_text(std.path.join(wt1, "part1.txt"), "clean-part-1\n")?
+        let _ = git_ops.git_commit_all(wt1, "c1")?
+        std.sys.write_text(std.path.join(wt2, "bad.txt"), "BROKEN_BUG\n")?
+        let _ = git_ops.git_commit_all(wt2, "c2 bad")?
+        std.sys.write_text(std.path.join(wt3, "part3.txt"), "clean-part-3\n")?
+        let _ = git_ops.git_commit_all(wt3, "c3")?
+        base_sha
+    }
+    let .Some(base_sha) = setup else { return false }
+
+    let store_res = try db.open_memory()
+    let .Ok(store) = store_res else { return false }
+    let st = init_daemon_state(move store, data_dir, "tok")
+
+    let seeded = try v4a_seed_repo_and_factory(mut st, repo_dir, .Some("sh run_tests.sh"), .Some("echo lint-ok"))
+    let .Ok((rid, fid)) = seeded else {
+        close_daemon_state(move st)
+        return false
+    }
+    let c1_res = try v4a_insert_card(mut st, fid, rid, 1u64, "Add part 1", "Clean part 1", wt1, "sol/c1", base_sha, [], .Low)
+    let c2_res = try v4a_insert_card(mut st, fid, rid, 2u64, "Bad card", "Fails tests", wt2, "sol/c2", base_sha, [], .Low)
+    let .Ok(c1) = c1_res else { close_daemon_state(move st); return false }
+    let .Ok(c2) = c2_res else { close_daemon_state(move st); return false }
+    let c3_res = try v4a_insert_card(mut st, fid, rid, 3u64, "Add part 3", "Depends on c1", wt3, "sol/c3", base_sha, [c1.clone()], .Low)
+    let .Ok(c3) = c3_res else { close_daemon_state(move st); return false }
+
+    // Pass out-of-order [c3, c2, c1] -> DAG sort MUST place c1 before c3!
+    let start_body = "{\"cardIds\":[${j_str(c3)},${j_str(c2)},${j_str(c1)}],\"rigorOverride\":\"standard\"}"
+    let start_resp = v4a_call(mut st, "POST", "/v1/factories/$fid/merge-train/start", start_body)
+    assert start_resp.status == 200
+    let start_txt = v4a_json_str(start_resp)
+    assert start_txt.contains("\"status\":\"partial_evicted\"")
+    assert start_txt.contains("\"verifiedCount\":2")
+    assert start_txt.contains("\"evictedCount\":1")
+
+    let sb_bytes = std.bytes.of_str(start_txt)
+    let batch_id = (std.json.Cursor.new(sb_bytes.view_of())).str_or("id", "") ?? ""
+    assert !batch_id.is_empty()
+
+    // Verify main repo was NOT mutated before land!
+    assert !(std.sys.Fs.exists(std.path.join(repo_dir, "part1.txt")) ?? true)
+    assert !(std.sys.Fs.exists(std.path.join(repo_dir, "bad.txt")) ?? true)
+
+    // GET list and GET detail
+    let list_resp = v4a_call(mut st, "GET", "/v1/factories/$fid/merge-train", "")
+    assert list_resp.status == 200
+    assert v4a_json_str(list_resp).contains(batch_id)
+
+    let get_resp = v4a_call(mut st, "GET", "/v1/merge-train/$batch_id", "")
+    assert get_resp.status == 200
+    assert v4a_json_str(get_resp).contains("\"repairRoundsUsed\":2")
+
+    // Land batch -> ONLY c1 & c3 land; evicted c2 NEVER lands & keeps NeedsYou!
+    let land_resp = v4a_call(mut st, "POST", "/v1/merge-train/$batch_id/land", "{}")
+    assert land_resp.status == 200
+    let land_txt = v4a_json_str(land_resp)
+    assert land_txt.contains("\"status\":\"landed\"")
+    assert land_txt.contains("\"landedCount\":2")
+    assert land_txt.contains("snapshots/$batch_id")
+
+    assert std.sys.Fs.exists(std.path.join(repo_dir, "part1.txt")) ?? false
+    assert std.sys.Fs.exists(std.path.join(repo_dir, "part3.txt")) ?? false
+    assert !(std.sys.Fs.exists(std.path.join(repo_dir, "bad.txt")) ?? true)
+
+    // Check card states in DB: c1/c3 Merged, c2 preserved NeedsYou with Evicted v4 badge
+    if (db.get_card(mut st.store, c1) ?? .None) is .Some(cc1) { assert cc1.column_state == .Merged } else { assert false }
+    if (db.get_card(mut st.store, c2) ?? .None) is .Some(cc2) { assert cc2.column_state == .NeedsYou } else { assert false }
+    if (db.load_card_v4_meta(mut st.store, c2) ?? .None) is .Some(m2) {
+        assert m2.merge_train_status == .Some(.Evicted)
+    } else {
+        assert false
+    }
+
+    // Check morning briefing helper exports landed batch JSON cleanly
+    let landed_json = list_landed_merge_train_batches_json(mut st)
+    assert landed_json.contains(batch_id)
+
+    // Rollback cleanly restores repo to exact pre-land state
+    let rb_resp = v4a_call(mut st, "POST", "/v1/merge-train/$batch_id/rollback", "{}")
+    assert rb_resp.status == 200
+    assert v4a_json_str(rb_resp).contains("\"status\":\"rolled_back\"")
+    assert !(std.sys.Fs.exists(std.path.join(repo_dir, "part1.txt")) ?? true)
+    assert !(std.sys.Fs.exists(std.path.join(repo_dir, "part3.txt")) ?? true)
+
+    close_daemon_state(move st)
+    let _ = try git_ops.git_remove_worktree(repo_dir, wt1)
+    let _ = try git_ops.git_remove_worktree(repo_dir, wt2)
+    let _ = try git_ops.git_remove_worktree(repo_dir, wt3)
+    true
+}
+
+test "v4_pillar_a_routes: merge train DAG order, eviction rebuild, atomic land with snapshot, briefing json, and clean rollback" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4a-e2e-")?
+        let ok = run_v4a_e2e(dir.path())
+        std.r#test.TempDir.close(move dir)?
+        assert ok
+    }
+}
+
+priv fn run_v4a_conflict(base_dir: str) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo_dir = std.path.join(base_dir, "repo")
+    let data_dir = std.path.join(base_dir, "data")
+    let wt1 = std.path.join(base_dir, "wt1")
+    let wt2 = std.path.join(base_dir, "wt2")
+
+    let setup: Option<str> = try {
+        std.sys.Fs.make_dir_all(data_dir)?
+        v4a_init_git_repo(repo_dir)?
+        std.sys.write_text(std.path.join(repo_dir, "policy.txt"), "mode=default\n")?
+        let base_sha = git_ops.git_commit_all(repo_dir, "init")? ?? ""
+        git_ops.git_create_worktree(repo_dir, wt1, "sol/ca", "main")?
+        git_ops.git_create_worktree(repo_dir, wt2, "sol/cb", "main")?
+        std.sys.write_text(std.path.join(wt1, "policy.txt"), "mode=enabled\n")?
+        let _ = git_ops.git_commit_all(wt1, "enable mode")?
+        std.sys.write_text(std.path.join(wt2, "policy.txt"), "mode=disabled\n")?
+        let _ = git_ops.git_commit_all(wt2, "disable mode")?
+        base_sha
+    }
+    let .Some(base_sha) = setup else { return false }
+
+    let store_res = try db.open_memory()
+    let .Ok(store) = store_res else { return false }
+    let st = init_daemon_state(move store, data_dir, "tok")
+    let seeded = try v4a_seed_repo_and_factory(mut st, repo_dir, .Some("echo ok"), .None)
+    let .Ok((rid, fid)) = seeded else { close_daemon_state(move st); return false }
+
+    let ca_res = try v4a_insert_card(mut st, fid, rid, 1u64, "Enable policy", "Enable policy mode", wt1, "sol/ca", base_sha, [], .Low)
+    let cb_res = try v4a_insert_card(mut st, fid, rid, 2u64, "Disable policy", "Disable policy mode", wt2, "sol/cb", base_sha, [], .Low)
+    let .Ok(ca) = ca_res else { close_daemon_state(move st); return false }
+    let .Ok(cb) = cb_res else { close_daemon_state(move st); return false }
+
+    let start_resp = v4a_call(mut st, "POST", "/v1/factories/$fid/merge-train/start", "{\"cardIds\":[${j_str(ca)},${j_str(cb)}],\"rigorOverride\":\"fast\"}")
+    assert start_resp.status == 200
+    let start_txt = v4a_json_str(start_resp)
+    assert start_txt.contains("\"status\":\"paused_conflict\"")
+    assert start_txt.contains("\"status\":\"conflict_paused\"")
+
+    let sb_bytes = std.bytes.of_str(start_txt)
+    let batch_id = (std.json.Cursor.new(sb_bytes.view_of())).str_or("id", "") ?? ""
+
+    // DecisionForkCard of kind merge_intent_conflict MUST exist in DB!
+    let decs = db.list_decision_cards(mut st.store, fid) ?? []
+    assert decs.len() == 1u64
+    assert decs[0].kind == .MergeIntentConflict
+    assert decs[0].status == .Pending
+
+    // Landing while conflict_paused MUST fail fast with 409!
+    let blocked_land = v4a_call(mut st, "POST", "/v1/merge-train/$batch_id/land", "{}")
+    assert blocked_land.status == 409
+    assert v4a_json_str(blocked_land).contains("merge_train_conflict_paused")
+
+    let conf_item_id = ""
+    if (db.get_merge_train_batch(mut st.store, batch_id) ?? .None) is .Some(b) {
+        for it in b.items {
+            if it.status == .ConflictPaused {
+                conf_item_id = it.id.clone()
+            }
+        }
+    }
+    assert !conf_item_id.is_empty()
+
+    // Resolve conflict with option_b (accept incoming card & re-verify in train)
+    let res_resp = v4a_call(
+        mut st,
+        "POST",
+        "/v1/merge-train/$batch_id/items/$conf_item_id/resolve-conflict",
+        "{\"optionId\":\"option_b\",\"resolutionNote\":\"Prefer disabled mode\"}",
+    )
+    assert res_resp.status == 200
+    let res_txt = v4a_json_str(res_resp)
+    assert res_txt.contains("\"status\":\"verified\"")
+    assert res_txt.contains("\"verifiedCount\":2")
+
+    let decs_after = db.list_decision_cards(mut st.store, fid) ?? []
+    assert decs_after[0].status == .Resolved
+    assert decs_after[0].chosen_option_id == .Some("option_b")
+
+    let land_ok = v4a_call(mut st, "POST", "/v1/merge-train/$batch_id/land", "{}")
+    assert land_ok.status == 200
+    let final_opt: Option<str> = try std.sys.Fs.read_text(std.path.join(repo_dir, "policy.txt"))
+    assert final_opt == .Some("mode=disabled\n")
+
+    close_daemon_state(move st)
+    let _ = try git_ops.git_remove_worktree(repo_dir, wt1)
+    let _ = try git_ops.git_remove_worktree(repo_dir, wt2)
+    true
+}
+
+test "v4_pillar_a_routes: intent conflict pauses with DecisionForkCard(merge_intent_conflict) and resolve-conflict unblocks landing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4a-conf-")?
+        let ok = run_v4a_conflict(dir.path())
+        std.r#test.TempDir.close(move dir)?
+        assert ok
+    }
+}
+
+priv fn run_v4a_night_shift_and_rigorous(base_dir: str) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo_dir = std.path.join(base_dir, "repo")
+    let data_dir = std.path.join(base_dir, "data")
+    let wt_rl = std.path.join(base_dir, "wt_rl")
+    let wt_ok = std.path.join(base_dir, "wt_ok")
+
+    let setup: Option<str> = try {
+        std.sys.Fs.make_dir_all(data_dir)?
+        v4a_init_git_repo(repo_dir)?
+        std.sys.write_text(std.path.join(repo_dir, "check.sh"), "#!/bin/sh\necho ok\nexit 0\n")?
+        let base_sha = git_ops.git_commit_all(repo_dir, "init")? ?? ""
+        git_ops.git_create_worktree(repo_dir, wt_rl, "sol/rl", "main")?
+        git_ops.git_create_worktree(repo_dir, wt_ok, "sol/ok", "main")?
+        std.sys.Fs.make_dir_all(std.path.join(wt_rl, "src/auth"))?
+        std.sys.write_text(std.path.join(wt_rl, "src/auth/token.txt"), "changed\n")?
+        let _ = git_ops.git_commit_all(wt_rl, "touch auth")?
+        std.sys.write_text(std.path.join(wt_ok, "check.sh"), "#!/bin/sh\necho ok-v2\nexit 0\n")?
+        let _ = git_ops.git_commit_all(wt_ok, "update check")?
+        base_sha
+    }
+    let .Some(base_sha) = setup else { return false }
+
+    let store_res = try db.open_memory()
+    let .Ok(store) = store_res else { return false }
+    let st = init_daemon_state(move store, data_dir, "tok")
+    let seeded = try v4a_seed_repo_and_factory(mut st, repo_dir, .Some("sh check.sh"), .Some("echo lint-ok"))
+    let .Ok((rid, fid)) = seeded else { close_daemon_state(move st); return false }
+
+    let _ = try db.save_repo_protected_boundary(
+        mut st.store,
+        rid,
+        domain.ProtectedBoundaryConfig { protected_paths: ["src/auth"], online_compat_required: false },
+    )
+
+    let c_rl_res = try v4a_insert_card(mut st, fid, rid, 1u64, "Auth edit", "Touches protected auth", wt_rl, "sol/rl", base_sha, [], .HighRedline)
+    let c_ok_res = try v4a_insert_card(mut st, fid, rid, 2u64, "Clean script update", "Safe update", wt_ok, "sol/ok", base_sha, [], .Low)
+    let .Ok(c_rl) = c_rl_res else { close_daemon_state(move st); return false }
+    let .Ok(c_ok) = c_ok_res else { close_daemon_state(move st); return false }
+
+    // 1. Night Shift rejects redline / protected boundary batch with 403!
+    let s1 = v4a_call(mut st, "POST", "/v1/factories/$fid/merge-train/start", "{\"cardIds\":[${j_str(c_rl)}],\"nightShift\":true,\"rigorOverride\":\"fast\"}")
+    assert s1.status == 200
+    let b1_bytes = std.bytes.of_str(v4a_json_str(s1))
+    let b1_id = (std.json.Cursor.new(b1_bytes.view_of())).str_or("id", "") ?? ""
+
+    let land_blocked = v4a_call(mut st, "POST", "/v1/merge-train/$b1_id/land", "{\"nightShift\":true}")
+    assert land_blocked.status == 403
+    assert v4a_json_str(land_blocked).contains("night_shift_guard_blocked")
+
+    // 2. Rigorous verification on clean card persists able_to_fail_mermaid and allows Night Shift auto-land with snapshot!
+    let s2 = v4a_call(
+        mut st,
+        "POST",
+        "/v1/factories/$fid/merge-train/start",
+        "{\"cardIds\":[${j_str(c_ok)}],\"nightShift\":true,\"rigorOverride\":\"rigorous\",\"reviewerFindings\":[{\"id\":\"drop1\",\"title\":\"Unproven nit\",\"command\":\"\",\"outputSnippet\":\"\",\"severity\":\"high\"}]}",
+    )
+    assert s2.status == 200
+    let s2_txt = v4a_json_str(s2)
+    assert s2_txt.contains("\"droppedUnprovenCount\":1")
+    assert s2_txt.contains("\"reviewerCount\":2")
+    assert s2_txt.contains("flowchart LR")
+    let b2_bytes = std.bytes.of_str(s2_txt)
+    let b2_id = (std.json.Cursor.new(b2_bytes.view_of())).str_or("id", "") ?? ""
+
+    if (db.load_card_v4_meta(mut st.store, c_ok) ?? .None) is .Some(m) {
+        assert m.able_to_fail_mermaid is .Some(_)
+    } else {
+        assert false
+    }
+
+    let land_ns_ok = v4a_call(mut st, "POST", "/v1/merge-train/$b2_id/land", "{\"nightShift\":true}")
+    assert land_ns_ok.status == 200
+    let land_ns_txt = v4a_json_str(land_ns_ok)
+    assert land_ns_txt.contains("\"status\":\"landed\"")
+    assert land_ns_txt.contains("snapshots/$b2_id")
+
+    close_daemon_state(move st)
+    let _ = try git_ops.git_remove_worktree(repo_dir, wt_rl)
+    let _ = try git_ops.git_remove_worktree(repo_dir, wt_ok)
+    true
+}
+
+test "v4_pillar_a_routes: Night Shift 4-guard gate blocks redline/boundary and allows clean verified batch + rigorous able-to-fail mermaid" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4a-ns-")?
+        let ok = run_v4a_night_shift_and_rigorous(dir.path())
+        std.r#test.TempDir.close(move dir)?
+        assert ok
+    }
+}
+
+priv fn run_v4a_verifier_routes(base_dir: str) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo_dir = std.path.join(base_dir, "clean-repo")
+    let data_dir = std.path.join(base_dir, "data")
+    let mk_res = try {
+        std.sys.Fs.make_dir_all(repo_dir)?
+        std.sys.Fs.make_dir_all(data_dir)?
+        true
+    }
+    if mk_res is .Err(_) { return false }
+
+    let store_res = try db.open_memory()
+    let .Ok(store) = store_res else { return false }
+    let st = init_daemon_state(move store, data_dir, "tok")
+    let seeded = try v4a_seed_repo_and_factory(mut st, repo_dir, .Some("echo ok"), .None)
+    let .Ok((rid, _fid)) = seeded else { close_daemon_state(move st); return false }
+
+    let boot_res = try prover.bootstrap_verifier_skill_scoped(
+        rid,
+        repo_dir,
+        data_dir,
+        .Some("CleanApp"),
+        .None,
+        .Some("echo ok"),
+        .None,
+        now_ms(),
+    )
+    let .Ok((_boot, scope)) = boot_res else { close_daemon_state(move st); return false }
+    assert scope == .FactoryPrivate
+    assert !(std.sys.Fs.exists(std.path.join(repo_dir, ".agents")) ?? true)
+
+    let d_clean = v4a_call(mut st, "POST", "/v1/repos/$rid/verifier-skill/classify-drift", "{\"command\":\"echo ok\"}")
+    assert d_clean.status == 200
+    let dc_txt = v4a_json_str(d_clean)
+    assert dc_txt.contains("\"driftKind\":\"clean\"")
+    assert dc_txt.contains("\"storageScope\":\"factory_private\"")
+
+    let d_harness = v4a_call(mut st, "POST", "/v1/repos/$rid/verifier-skill/classify-drift", "{\"failureOutput\":\"ECONNREFUSED connecting to 127.0.0.1:5173\"}")
+    assert d_harness.status == 200
+    assert v4a_json_str(d_harness).contains("\"driftKind\":\"harness_broken\"")
+
+    let d_reg = v4a_call(mut st, "POST", "/v1/repos/$rid/verifier-skill/classify-drift", "{\"failureOutput\":\"AssertionError: expected 200 received 500\"}")
+    assert d_reg.status == 200
+    assert v4a_json_str(d_reg).contains("\"driftKind\":\"product_regression\"")
+
+    let exp_resp = v4a_call(mut st, "POST", "/v1/repos/$rid/verifier-skill/export", "{}")
+    assert exp_resp.status == 200
+    let exp_txt = v4a_json_str(exp_resp)
+    assert exp_txt.contains(".agents/skills/verify-cleanapp")
+    assert std.sys.Fs.exists(std.path.join(repo_dir, ".agents/skills/verify-cleanapp/SKILL.md")) ?? false
+
+    if (db.load_repo_v4_meta(mut st.store, rid) ?? .None) is .Some(rm) {
+        assert rm.verifier_storage_scope == .RepoInterop
+    } else {
+        assert false
+    }
+
+    close_daemon_state(move st)
+    true
+}
+
+test "v4_pillar_a_routes: verifier-skill export and classify-drift endpoints" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4a-vskill-")?
+        let ok = run_v4a_verifier_routes(dir.path())
+        std.r#test.TempDir.close(move dir)?
+        assert ok
+    }
+}

@@ -1,0 +1,636 @@
+namespace domain
+
+// --- V4 Pillar A: Merge Train, pstack 3-Tier Verification & Zero-Pollution Verifier Skills ---
+
+@derive(Copy, Eq, Hash, Show)
+pub enum MergeTrainBatchStatus {
+    Queued
+    Running
+    Verified
+    PartialEvicted
+    PausedConflict
+    Landed
+    RolledBack
+    Failed
+}
+
+pub fn merge_train_batch_status_to_wire(s: MergeTrainBatchStatus) -> str {
+    match s {
+        .Queued => "queued"
+        .Running => "running"
+        .Verified => "verified"
+        .PartialEvicted => "partial_evicted"
+        .PausedConflict => "paused_conflict"
+        .Landed => "landed"
+        .RolledBack => "rolled_back"
+        .Failed => "failed"
+    }
+}
+
+pub fn merge_train_batch_status_from_wire(s: str) -> MergeTrainBatchStatus {
+    match s {
+        "running" => .Running
+        "verified" => .Verified
+        "partial_evicted" => .PartialEvicted
+        "paused_conflict" => .PausedConflict
+        "landed" => .Landed
+        "rolled_back" => .RolledBack
+        "failed" => .Failed
+        _ => .Queued
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum MergeTrainItemStatus {
+    Queued
+    Merging
+    Verifying
+    Repairing
+    Verified
+    ConflictPaused
+    Evicted
+    Landed
+    RolledBack
+}
+
+pub fn merge_train_item_status_to_wire(s: MergeTrainItemStatus) -> str {
+    match s {
+        .Queued => "queued"
+        .Merging => "merging"
+        .Verifying => "verifying"
+        .Repairing => "repairing"
+        .Verified => "verified"
+        .ConflictPaused => "conflict_paused"
+        .Evicted => "evicted"
+        .Landed => "landed"
+        .RolledBack => "rolled_back"
+    }
+}
+
+pub fn merge_train_item_status_from_wire(s: str) -> MergeTrainItemStatus {
+    match s {
+        "merging" => .Merging
+        "verifying" => .Verifying
+        "repairing" => .Repairing
+        "verified" => .Verified
+        "conflict_paused" => .ConflictPaused
+        "evicted" => .Evicted
+        "landed" => .Landed
+        "rolled_back" => .RolledBack
+        _ => .Queued
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum VerifierStorageScope {
+    FactoryPrivate
+    RepoInterop
+}
+
+pub fn verifier_storage_scope_to_wire(s: VerifierStorageScope) -> str {
+    match s {
+        .RepoInterop => "repo_interop"
+        .FactoryPrivate => "factory_private"
+    }
+}
+
+pub fn verifier_storage_scope_from_wire(s: str) -> VerifierStorageScope {
+    match s {
+        "repo_interop" => .RepoInterop
+        _ => .FactoryPrivate
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum VerifierDriftKind {
+    Clean
+    DocDrift
+    HarnessBroken
+    ProductRegression
+}
+
+pub fn verifier_drift_kind_to_wire(k: VerifierDriftKind) -> str {
+    match k {
+        .DocDrift => "doc_drift"
+        .HarnessBroken => "harness_broken"
+        .ProductRegression => "product_regression"
+        .Clean => "clean"
+    }
+}
+
+pub fn verifier_drift_kind_from_wire(s: str) -> VerifierDriftKind {
+    match s {
+        "doc_drift" => .DocDrift
+        "harness_broken" => .HarnessBroken
+        "product_regression" => .ProductRegression
+        _ => .Clean
+    }
+}
+
+pub struct BenchmarkChecklistQuestion {
+    pub id: str
+    pub question: str
+    pub answered: bool
+    pub passed: bool
+    pub note: Option<str>
+}
+
+pub struct BenchmarkChecklistResult {
+    pub applicable: bool
+    pub passed: bool
+    pub questions: Vec<BenchmarkChecklistQuestion>
+    pub unverified_claims: Vec<str>
+}
+
+pub struct AdversarialFindingV4 {
+    pub id: str
+    pub reviewer_index: u64
+    pub reviewer_engine: str
+    pub reviewer_model: Option<str>
+    pub title: str
+    pub command: str
+    pub output_snippet: str
+    pub severity: str
+    pub confirmed: bool
+    pub dropped_reason: Option<str>
+}
+
+pub struct AbleToFailProof {
+    pub invariant_name: str
+    pub fault_description: str
+    pub command: str
+    pub exit_code: i64
+    pub output_snippet: str
+    pub caught_failure: bool
+    pub mermaid_diagram: str
+}
+
+pub struct MergeTrainVerifyReport {
+    pub rigor_tier: RigorTier
+    pub tests_passed: bool
+    pub lint_passed: bool
+    pub verify_app_passed: Option<bool>
+    pub blast_radius_summary: Option<str>
+    pub evidence_level: EvidenceLevel
+    pub reviewer_count: u64
+    pub findings: Vec<AdversarialFindingV4>
+    pub dropped_unproven_count: u64
+    pub benchmark_checklist: BenchmarkChecklistResult
+    pub able_to_fail_proofs: Vec<AbleToFailProof>
+    pub repair_rounds_used: u64
+    pub max_repair_rounds: u64
+    pub failing_command: Option<str>
+    pub failing_output: Option<str>
+    pub generated_at: i64
+}
+
+pub struct MergeTrainItem {
+    pub id: str
+    pub batch_id: str
+    pub card_id: str
+    pub card_seq: u64
+    pub card_title: str
+    pub order_index: u64
+    pub status: MergeTrainItemStatus
+    pub repair_rounds_used: u64
+    pub conflict_summary: Option<str>
+    pub conflict_decision_id: Option<str>
+    pub eviction_reason: Option<str>
+    pub verify_report_json: Option<str>
+    pub base_sha: Option<str>
+    pub merge_sha: Option<str>
+    pub updated_at: i64
+}
+
+pub struct MergeTrainBatch {
+    pub id: str
+    pub factory_id: str
+    pub repo_id: str
+    pub sandbox_mode: str
+    pub sandbox_path: Option<str>
+    pub snapshot_path: Option<str>
+    pub target_branch: str
+    pub status: MergeTrainBatchStatus
+    pub night_shift: bool
+    pub items: Vec<MergeTrainItem>
+    pub verified_count: u64
+    pub evicted_count: u64
+    pub landed_count: u64
+    pub created_at: i64
+    pub updated_at: i64
+    pub landed_at: Option<i64>
+}
+
+pub struct VerifierDriftReport {
+    pub repo_id: str
+    pub drift_kind: VerifierDriftKind
+    pub storage_scope: VerifierStorageScope
+    pub skill_dir: str
+    pub summary: str
+    pub evidence_command: Option<str>
+    pub evidence_output: Option<str>
+    pub recommended_action: str
+    pub checked_at: i64
+}
+
+// --- V4 Pillar B: Cross-Project Memory Weaving Engine ---
+
+@derive(Copy, Eq, Hash, Show)
+pub enum MemoryScope {
+    L0Global
+    L1Stack
+    L2Project
+}
+
+pub fn memory_scope_to_wire(s: MemoryScope) -> str {
+    match s {
+        .L0Global => "l0_global"
+        .L1Stack => "l1_stack"
+        .L2Project => "l2_project"
+    }
+}
+
+pub fn memory_scope_from_wire(s: str) -> MemoryScope {
+    match s {
+        "l0_global" => .L0Global
+        "l1_stack" => .L1Stack
+        _ => .L2Project
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum WeaveBucket {
+    AutoApply
+    RequireApproval
+    NoOp
+}
+
+pub fn weave_bucket_to_wire(b: WeaveBucket) -> str {
+    match b {
+        .AutoApply => "auto_apply"
+        .RequireApproval => "require_approval"
+        .NoOp => "no_op"
+    }
+}
+
+pub fn weave_bucket_from_wire(s: str) -> WeaveBucket {
+    match s {
+        "auto_apply" => .AutoApply
+        "require_approval" => .RequireApproval
+        _ => .NoOp
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum WeaveActionKind {
+    DedupeMerge
+    PromoteL1Stack
+    RetireCodified
+    PromoteL0Global
+    ResolveConflict
+    SpawnHardeningCard
+    ExportPrivateAsset
+    RejectOneOff
+    RejectCovered
+    RejectSingleRepo
+    RejectReverted
+    RejectSafetyFloor
+}
+
+pub fn weave_action_kind_to_wire(k: WeaveActionKind) -> str {
+    match k {
+        .DedupeMerge => "dedupe_merge"
+        .PromoteL1Stack => "promote_l1_stack"
+        .RetireCodified => "retire_codified"
+        .PromoteL0Global => "promote_l0_global"
+        .ResolveConflict => "resolve_conflict"
+        .SpawnHardeningCard => "spawn_hardening_card"
+        .ExportPrivateAsset => "export_private_asset"
+        .RejectOneOff => "reject_one_off"
+        .RejectCovered => "reject_covered"
+        .RejectSingleRepo => "reject_single_repo"
+        .RejectReverted => "reject_reverted"
+        .RejectSafetyFloor => "reject_safety_floor"
+    }
+}
+
+pub fn weave_action_kind_from_wire(s: str) -> WeaveActionKind {
+    match s {
+        "dedupe_merge" => .DedupeMerge
+        "promote_l1_stack" => .PromoteL1Stack
+        "retire_codified" => .RetireCodified
+        "promote_l0_global" => .PromoteL0Global
+        "resolve_conflict" => .ResolveConflict
+        "spawn_hardening_card" => .SpawnHardeningCard
+        "export_private_asset" => .ExportPrivateAsset
+        "reject_covered" => .RejectCovered
+        "reject_single_repo" => .RejectSingleRepo
+        "reject_reverted" => .RejectReverted
+        "reject_safety_floor" => .RejectSafetyFloor
+        _ => .RejectOneOff
+    }
+}
+
+pub struct MemoryEntryV4 {
+    pub id: str
+    pub scope: MemoryScope
+    pub stack_tag: Option<str>
+    pub repo_id: Option<str>
+    pub canonical_en: str
+    pub display_zh: str
+    pub source_rule_ids: Vec<str>
+    pub verified_repo_ids: Vec<str>
+    pub status: str
+    pub storage_path: str
+    pub created_at: i64
+    pub updated_at: i64
+}
+
+pub struct WeaveDecisionItem {
+    pub id: str
+    pub bucket: WeaveBucket
+    pub action_kind: WeaveActionKind
+    pub target_scope: MemoryScope
+    pub stack_tag: Option<str>
+    pub repo_id: Option<str>
+    pub canonical_en: str
+    pub display_zh: str
+    pub reason: str
+    pub source_rule_ids: Vec<str>
+    pub verified_repo_ids: Vec<str>
+    pub conflict_with_id: Option<str>
+    pub replace_candidates_json: str
+    pub reverted_commit_evidence: Option<str>
+    pub applied: bool
+    pub approved: Option<bool>
+    pub chosen_replace_id: Option<str>
+}
+
+pub struct WeaveRunReport {
+    pub id: str
+    pub trigger: str
+    pub started_at: i64
+    pub completed_at: i64
+    pub scanned_rules: u64
+    pub scanned_git_repos: u64
+    pub filtered_reverted_count: u64
+    pub auto_apply_count: u64
+    pub require_approval_count: u64
+    pub no_op_count: u64
+    pub l0_count_after: u64
+    pub l0_max_cap: u64
+    pub snapshot_path: Option<str>
+    pub reverted: bool
+    pub items_json: str
+    pub briefing_line_zh: str
+    pub briefing_line_en: str
+}
+
+// --- V4 Pillar C: Tier Pools, Specialty Routing, cc-switch, Auth Probes & Proxy ---
+
+@derive(Copy, Eq, Hash, Show)
+pub enum CapabilityTier {
+    T1Flagship
+    T2Workhorse
+    T3Fast
+}
+
+pub fn capability_tier_to_wire(t: CapabilityTier) -> str {
+    match t {
+        .T1Flagship => "t1_flagship"
+        .T2Workhorse => "t2_workhorse"
+        .T3Fast => "t3_fast"
+    }
+}
+
+pub fn capability_tier_from_wire(s: str) -> CapabilityTier {
+    match s {
+        "t1_flagship" => .T1Flagship
+        "t3_fast" => .T3Fast
+        _ => .T2Workhorse
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum TaskSpecialty {
+    UiClean
+    LongHorizonDebug
+    ModelingAlgo
+    MechanicalVerify
+}
+
+pub fn task_specialty_to_wire(s: TaskSpecialty) -> str {
+    match s {
+        .UiClean => "ui_clean"
+        .LongHorizonDebug => "long_horizon_debug"
+        .ModelingAlgo => "modeling_algo"
+        .MechanicalVerify => "mechanical_verify"
+    }
+}
+
+pub fn task_specialty_from_wire(s: str) -> TaskSpecialty {
+    match s {
+        "long_horizon_debug" => .LongHorizonDebug
+        "modeling_algo" => .ModelingAlgo
+        "mechanical_verify" => .MechanicalVerify
+        _ => .UiClean
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum AuthProbeStatus {
+    Authenticated
+    Unauthenticated
+    ApiKey
+    Unknown
+    Error
+}
+
+pub fn auth_probe_status_to_wire(s: AuthProbeStatus) -> str {
+    match s {
+        .Authenticated => "authenticated"
+        .Unauthenticated => "unauthenticated"
+        .ApiKey => "api_key"
+        .Error => "error"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn auth_probe_status_from_wire(s: str) -> AuthProbeStatus {
+    match s {
+        "authenticated" => .Authenticated
+        "unauthenticated" => .Unauthenticated
+        "api_key" => .ApiKey
+        "error" => .Error
+        _ => .Unknown
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ClaudeChannelSource {
+    OfficialOauth
+    ApiKeyEnv
+    KeychainApiKey
+    CcSwitchThirdParty
+}
+
+pub fn claude_channel_source_to_wire(s: ClaudeChannelSource) -> str {
+    match s {
+        .OfficialOauth => "official_oauth"
+        .ApiKeyEnv => "api_key_env"
+        .KeychainApiKey => "keychain_api_key"
+        .CcSwitchThirdParty => "cc_switch_third_party"
+    }
+}
+
+pub fn claude_channel_source_from_wire(s: str) -> ClaudeChannelSource {
+    match s {
+        "api_key_env" => .ApiKeyEnv
+        "keychain_api_key" => .KeychainApiKey
+        "cc_switch_third_party" => .CcSwitchThirdParty
+        _ => .OfficialOauth
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ProxyMode {
+    AutoSystem
+    Manual
+    Direct
+}
+
+pub fn proxy_mode_to_wire(m: ProxyMode) -> str {
+    match m {
+        .AutoSystem => "auto_system"
+        .Manual => "manual"
+        .Direct => "direct"
+    }
+}
+
+pub fn proxy_mode_from_wire(s: str) -> ProxyMode {
+    match s {
+        "manual" => .Manual
+        "direct" => .Direct
+        _ => .AutoSystem
+    }
+}
+
+pub struct DiscoveredModelEntry {
+    pub id: str
+    pub display_name: str
+    pub engine: str
+    pub family: str
+    pub effort: Option<str>
+    pub tier: CapabilityTier
+    pub is_alias: bool
+}
+
+pub struct ClaudeChannelInfo {
+    pub source: ClaudeChannelSource
+    pub base_url: Option<str>
+    pub is_official_endpoint: bool
+    pub effective_model: Option<str>
+    pub opus_alias: Option<str>
+    pub sonnet_alias: Option<str>
+    pub haiku_alias: Option<str>
+    pub inferred_tier: CapabilityTier
+    pub user_override_tier: Option<CapabilityTier>
+    pub effective_tier: CapabilityTier
+    pub settings_path: str
+    pub night_shift_allowed: bool
+    pub note: str
+}
+
+pub struct ProxyConfig {
+    pub mode: ProxyMode
+    pub http_proxy: Option<str>
+    pub https_proxy: Option<str>
+    pub all_proxy: Option<str>
+    pub no_proxy: str
+    pub detected_from_system: bool
+    pub manual_http_proxy: Option<str>
+    pub manual_https_proxy: Option<str>
+    pub manual_all_proxy: Option<str>
+}
+
+pub struct TierPoolMember {
+    pub engine: str
+    pub model: str
+    pub display_name: str
+    pub effort: str
+    pub channel_label: str
+    pub available: bool
+    pub primary: bool
+}
+
+pub struct TierPoolConfig {
+    pub t1_flagship: Vec<TierPoolMember>
+    pub t2_workhorse: Vec<TierPoolMember>
+    pub t3_fast: Vec<TierPoolMember>
+    pub single_engine_mode: bool
+    pub active_engine_count: u64
+    pub updated_at: i64
+}
+
+pub struct SpecialtyPreference {
+    pub specialty: TaskSpecialty
+    pub preferred_engine: Option<str>
+    pub preferred_model: Option<str>
+    pub preferred_effort: Option<str>
+    pub tier: CapabilityTier
+}
+
+pub struct ResolveRouteResult {
+    pub engine: str
+    pub model: str
+    pub effort: str
+    pub service_tier: Option<str>
+    pub tier: CapabilityTier
+    pub specialty: Option<TaskSpecialty>
+    pub channel_label: str
+    pub heterogeneous_review: bool
+    pub single_engine_note: Option<str>
+    pub warnings: Vec<str>
+}
+
+// --- V4 Card & Repo Extension Metadata ---
+
+pub struct CardV4Meta {
+    pub card_id: str
+    pub merge_batch_id: Option<str>
+    pub merge_train_status: Option<MergeTrainItemStatus>
+    pub task_specialty: Option<TaskSpecialty>
+    pub effective_engine: Option<str>
+    pub effective_model: Option<str>
+    pub effective_effort: Option<str>
+    pub channel_label: Option<str>
+    pub able_to_fail_mermaid: Option<str>
+}
+
+pub fn default_card_v4_meta(card_id: str) -> CardV4Meta {
+    CardV4Meta {
+        card_id: card_id.clone(),
+        merge_batch_id: .None,
+        merge_train_status: .None,
+        task_specialty: .None,
+        effective_engine: .None,
+        effective_model: .None,
+        effective_effort: .None,
+        channel_label: .None,
+        able_to_fail_mermaid: .None,
+    }
+}
+
+pub struct RepoV4Meta {
+    pub repo_id: str
+    pub stack_fingerprint: Vec<str>
+    pub verifier_storage_scope: VerifierStorageScope
+}
+
+pub fn default_repo_v4_meta(repo_id: str) -> RepoV4Meta {
+    RepoV4Meta {
+        repo_id: repo_id.clone(),
+        stack_fingerprint: [],
+        verifier_storage_scope: .FactoryPrivate,
+    }
+}

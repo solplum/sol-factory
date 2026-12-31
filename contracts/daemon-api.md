@@ -155,6 +155,52 @@ All endpoints accept an optional `locale` (`zh-CN` | `en-US`, via query param on
 - `POST /v1/factories/:id/decisions` (`CreateDecisionForkRequest`) → `DecisionForkCard`
 - `POST /v1/decisions/:id/resolve` (`{ optionId: "option_a" | "option_b" }`) → `DecisionForkCard`
 
+## 2.6 V4 Three-Pillar Extensions (Backward-Compatible)
+
+### Pillar A: Merge Train, pstack 3-Tier Verification & Zero-Pollution Verifier Skills
+- `POST /v1/factories/:id/merge-train/start` (`{ cardIds?: string[]; nightShift?: boolean; rigorOverride?: RigorTier }`) → `MergeTrainBatch`
+  - Builds an isolated Merge Train sandbox (Git temporary worktree at `~/.sol-factory/merge-trains/<batchId>/` or APFS CoW copy for non-Git/mixed workspaces), DAG-orders cards, merges sequentially, runs pstack 3-tier verification (`fast` / `standard` / `rigorous`), attempts semantic conflict resolution, pauses true intent/redline conflicts with a `DecisionForkCard` (`kind: "merge_intent_conflict"`), runs up to 2 fresh-context repair rounds, and evicts irreparable cards (`evicted`) while re-verifying clean remaining cards.
+- `GET /v1/factories/:id/merge-train` → `MergeTrainBatch[]`
+- `GET /v1/merge-train/:batchId` → `MergeTrainBatch`
+- `POST /v1/merge-train/:batchId/land` (`{ nightShift?: boolean; explicitRedlineConfirm?: boolean }`) → `MergeTrainBatch`
+  - Atomically lands verified batch onto target branch / workspace and writes a rollback snapshot under `~/.sol-factory/snapshots/<batchId>/`. Night Shift rejects cards failing any of the 4 invariants (zero redline, zero protected boundary touch, zero intent conflict, full-green train verification).
+- `POST /v1/merge-train/:batchId/rollback` → `MergeTrainBatch`
+- `POST /v1/merge-train/:batchId/items/:itemId/resolve-conflict` (`{ optionId: "option_a" | "option_b"; resolutionNote?: string }`) → `MergeTrainBatch`
+- `POST /v1/repos/:id/verifier-skill/export` → `VerifierSkillStatus` (exports factory-private `~/.sol-factory/projects/<repo-id>/verify-<slug>/` into `<repo>/.agents/skills/verify-<slug>/` on explicit request)
+- `POST /v1/repos/:id/verifier-skill/classify-drift` (`{ failureOutput?: string; command?: string }`) → `VerifierDriftReport` (`clean | doc_drift | harness_broken | product_regression`)
+
+### Pillar B: Cross-Project Memory Weaving Engine
+- L0/L1 memory is strictly isolated under `~/.sol-factory/memory/` (`memory.db`, `l0-global.md`, `stacks/<tag>.md`). Never touches `~/.gemini/` or `~/.agents/`.
+- `GET /v1/memory/entries?scope=<l0_global|l1_stack|l2_project>&stackTag=<optional>&repoId=<optional>` → `MemoryEntryV4[]`
+- `POST /v1/memory/entries` (`{ scope: MemoryScope; stackTag?: string; repoId?: string; canonicalEn: string; displayZh: string }`) → `MemoryEntryV4` (enforces `L0 <= 12` hard cap, returning `422 l0_cap_reached` when full)
+- `GET /v1/memory/weave-runs` → `WeaveRunReport[]`
+- `POST /v1/memory/weave` (`{ trigger?: "manual" | "weekly_auto"; repoIds?: string[] }`) → `WeaveRunReport`
+  - Dual-source verifies against card history & real `git log`/revert commits (ghost lessons filtered as `no_op`), applies Blood hard-coded safety floor, and routes items into `auto_apply` (snapshot-backed), `require_approval`, and silent `no_op`.
+- `POST /v1/memory/weave-runs/:runId/undo` → `WeaveRunReport` (restores full pre-weave snapshot)
+- `POST /v1/memory/weave-runs/:runId/items/:itemId/decide` (`{ approve: boolean; replaceEntryId?: string }`) → `WeaveRunReport`
+- `GET /v1/memory/briefing-summary` → `MemoryWeaveBriefingSummary | null`
+- `GET /v1/repos/:id/stack-fingerprint` → `{ repoId: string; stackFingerprint: string[]; verifierStorageScope: VerifierStorageScope }`
+
+### Pillar C: Dynamic Engine Discovery, Tier Pools, Specialty Routing, `cc-switch`, Auth Probes & Proxy
+- `GET /v1/engines/discovery` → `{ engines: EngineStatus[]; tierPools: TierPoolConfig; proxy: ProxyConfig; modelsCacheUpdatedAt: number | null; modelsRefreshing: boolean }`
+- `POST /v1/engines/refresh-models` → `{ started: boolean; modelsCacheUpdatedAt: number | null; modelsRefreshing: boolean }` (non-blocking async refresh of `agy models`)
+- `POST /v1/engines/probe-auth` → `{ engines: EngineStatus[] }` (live `agy usage`, `codex login status`, `claude auth status` probes)
+- `GET /v1/settings/tier-pools` → `TierPoolConfig`
+- `GET /v1/settings/specialty-routing` → `{ preferences: SpecialtyPreference[] }`
+- `PUT /v1/settings/specialty-routing` (`{ preferences: SpecialtyPreference[] }`) → `{ preferences: SpecialtyPreference[] }`
+- `PUT /v1/settings/claude-channel-tier` (`{ overrideTier: CapabilityTier | null }`) → `ClaudeChannelInfo`
+- `GET /v1/settings/proxy` → `ProxyConfig`
+- `PUT /v1/settings/proxy` (`{ mode: ProxyMode; manualHttpProxy?: string | null; manualHttpsProxy?: string | null; manualAllProxy?: string | null; noProxy?: string }`) → `ProxyConfig`
+- `POST /v1/engines/resolve-route` (`ResolveRouteRequest`) → `ResolveRouteResponse` (Fail-Fast `422` when requested engine/model unavailable or `cc-switch` tier mismatch prevents T1 routing)
+
+### Additional WS Event Types (V4)
+- `merge_train.updated` (`MergeTrainBatch`)
+- `memory.weave_completed` (`WeaveRunReport`)
+- `engines.models_updated` (`{ modelsCacheUpdatedAt: number; tierPools: TierPoolConfig; engines: EngineStatus[] }`)
+
+### Additional Tauri Native IPC Command (V4)
+- `launch_cli_login` (`{ engine: "agy" | "codex" | "claude" }`) → `{ launched: boolean; command: string }` (opens Terminal.app with exact official login command)
+
 ## 3. WebSocket Stream (`ws://127.0.0.1:<port>/v1/ws?token=<token>`)
 
 Server → Client envelope:

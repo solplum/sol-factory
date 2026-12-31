@@ -1,0 +1,1264 @@
+namespace git_ops
+
+pub const MERGE_TRAIN_SNAPSHOT_FILE: str = "batch-snapshot.json"
+
+@derive(Eq, Show)
+pub struct MergeTrainCandidate {
+    pub card_id: str
+    pub card_seq: u64
+    pub card_title: str
+    pub card_goal: str
+    pub worktree_path: Option<str>
+    pub branch_name: Option<str>
+    pub sandbox_mode: str
+    pub base_sha: Option<str>
+    pub risk_level: domain.RiskLevel
+    pub risk_reasons: Vec<str>
+    pub depends_on_card_ids: Vec<str>
+    pub external_changes: Vec<domain.ExternalFileChange>
+}
+
+@derive(Eq, Show)
+pub struct MergeTrainSandbox {
+    pub batch_id: str
+    pub mode: str
+    pub sandbox_path: str
+    pub train_branch: Option<str>
+    pub base_sha: Option<str>
+    pub repo_root: str
+    pub target_branch: str
+}
+
+@derive(Eq, Show)
+pub enum TrainMergeStepOutcome {
+    Merged {
+        base_sha: Option<str>
+        merge_sha: Option<str>
+        changed_files: Vec<str>
+        diff_text: str
+        semantic_resolved: bool
+        resolution_summary: Option<str>
+    }
+    IntentConflict {
+        conflicted_files: Vec<str>
+        summary: str
+        touches_protected_or_redline: bool
+    }
+    Failed { detail: str }
+}
+
+@derive(Eq, Show)
+pub struct NightShiftGuardResult {
+    pub allowed: bool
+    pub failed_guards: Vec<str>
+}
+
+@derive(Eq, Show)
+pub enum MergeTrainLandOutcome {
+    Landed {
+        snapshot_path: str
+        prev_head_sha: Option<str>
+        landed_head_sha: Option<str>
+        sub_repo_commits: Vec<domain.SubRepoCommitRecord>
+    }
+    Conflict { detail: str }
+    Failed { detail: str }
+}
+
+pub fn merge_train_sandbox_dir(data_dir: str, batch_id: str) -> str {
+    std.path.join(std.path.join(data_dir, "merge-trains"), batch_id)
+}
+
+pub fn merge_train_snapshot_dir(data_dir: str, batch_id: str) -> str {
+    std.path.join(std.path.join(data_dir, "snapshots"), batch_id)
+}
+
+/// Deterministic DAG topological ordering of candidate cards using `depends_on_card_ids`.
+/// Detects self-loops and transitive cycles and fails fast with a clear `GitError`.
+pub fn topological_order_candidates(
+    candidates: [MergeTrainCandidate],
+) -> Vec<MergeTrainCandidate> fails { GitError } {
+    let by_id: std.Map<str, u64> = std.Map.new()
+    let i: u64 = 0u64
+    while i < candidates.len() {
+        by_id.insert(candidates[i].card_id.clone(), i)
+        i += 1u64
+    }
+
+    let in_degree: Vec<u64> = Vec.filled(candidates.len(), 0u64)
+    let dependents: Vec<Vec<u64>> = []
+    let k: u64 = 0u64
+    while k < candidates.len() {
+        dependents.push([])
+        k += 1u64
+    }
+
+    let idx: u64 = 0u64
+    while idx < candidates.len() {
+        let cand = candidates[idx]
+        let seen_deps: std.Set<str> = std.Set.new()
+        for dep_id in cand.depends_on_card_ids {
+            let clean = dep_id.trim()
+            if clean.is_empty() || seen_deps.contains(clean) {
+                continue
+            }
+            seen_deps.insert(clean.clone())
+            if clean == cand.card_id {
+                fail GitError {
+                    command: "merge_train_dag",
+                    message: "Dependency cycle detected: card '${cand.card_id}' depends on itself",
+                }
+            }
+            if by_id.lookup(clean) is .Some(up_idx) {
+                dependents[up_idx].push(idx)
+                in_degree[idx] = in_degree[idx] + 1u64
+            }
+        }
+        idx += 1u64
+    }
+
+    let ready: Vec<u64> = []
+    let j: u64 = 0u64
+    while j < candidates.len() {
+        if in_degree[j] == 0u64 {
+            ready.push(j)
+        }
+        j += 1u64
+    }
+
+    let ordered_indices: Vec<u64> = []
+    while !ready.is_empty() {
+        // Pick deterministic smallest (card_seq, card_id) among ready nodes
+        let best_pos: u64 = 0u64
+        let scan: u64 = 1u64
+        while scan < ready.len() {
+            let a = candidates[ready[scan]]
+            let b = candidates[ready[best_pos]]
+            let is_better = if a.card_seq != b.card_seq {
+                a.card_seq < b.card_seq
+            } else {
+                a.card_id < b.card_id
+            }
+            if is_better {
+                best_pos = scan
+            }
+            scan += 1u64
+        }
+        let chosen = ready[best_pos]
+        // Swap-remove chosen from ready
+        let last = ready.len() - 1u64
+        ready[best_pos] = ready[last]
+        let _ = ready.pop() ?? 0u64
+
+        ordered_indices.push(chosen)
+        for dep_child in dependents[chosen] {
+            in_degree[dep_child] = in_degree[dep_child] - 1u64
+            if in_degree[dep_child] == 0u64 {
+                ready.push(dep_child)
+            }
+        }
+    }
+
+    if ordered_indices.len() < candidates.len() {
+        let cycle_ids: Vec<str> = []
+        let m: u64 = 0u64
+        while m < candidates.len() {
+            if in_degree[m] > 0u64 {
+                cycle_ids.push(candidates[m].card_id.clone())
+            }
+            m += 1u64
+        }
+        let joined = std.text.join(cycle_ids, ", ")
+        fail GitError {
+            command: "merge_train_dag",
+            message: "Dependency cycle detected among Merge Train candidates: $joined",
+        }
+    }
+
+    let out: Vec<MergeTrainCandidate> = []
+    for oi in ordered_indices {
+        out.push(candidates[oi].clone())
+    }
+    out
+}
+
+/// Creates an isolated Merge Train sandbox under `<data_dir>/merge-trains/<batchId>/`:
+/// - For Git repositories: creates a temporary Git worktree branched from `target_branch` WITHOUT mutating `repo_root`.
+/// - For non-Git / mixed workspaces: creates an APFS CoW sandbox copy WITHOUT mutating `repo_root`.
+pub fn create_merge_train_sandbox(
+    repo_root: str,
+    data_dir: str,
+    batch_id: str,
+    workspace_kind: domain.WorkspaceKind,
+    target_branch: str,
+) -> MergeTrainSandbox needs { std.sys.Fs, std.sys.Process } fails { GitError } {
+    if !(std.sys.Fs.exists(repo_root) ?? false) {
+        fail GitError {
+            command: "merge_train_sandbox",
+            message: "Repository root does not exist: $repo_root",
+        }
+    }
+
+    let sandbox_path = merge_train_sandbox_dir(data_dir, batch_id)
+    let is_git = workspace_kind == .GitRepo && git_is_repo(repo_root)
+
+    if is_git {
+        let effective_branch = if target_branch.trim().is_empty() {
+            git_detect_branch(repo_root)
+        } else {
+            target_branch.trim().clone()
+        }
+        let train_branch = "sol/merge-train-$batch_id"
+        // Clean any stale worktree or train branch from a previous attempt
+        let _rm_wt = try run_git(repo_root, ["worktree", "remove", "--force", sandbox_path.clone()])
+        let _prune = try run_git(repo_root, ["worktree", "prune"])
+        let _rm_dir = try std.sys.Fs.remove_tree(sandbox_path)
+        let _del_br = try run_git(repo_root, ["branch", "-D", train_branch.clone()])
+
+        let base_sha = run_git_ok(repo_root, ["rev-parse", effective_branch.clone()]) catch {
+            _ => git_head_sha(repo_root)?
+        }
+        git_create_worktree(repo_root, sandbox_path, train_branch, base_sha)?
+
+        return MergeTrainSandbox {
+            batch_id: batch_id.clone(),
+            mode: "git_worktree",
+            sandbox_path,
+            train_branch: .Some(train_branch),
+            base_sha: .Some(base_sha),
+            repo_root: repo_root.clone(),
+            target_branch: effective_branch,
+        }
+    }
+
+    // Non-Git or Mixed Workspace -> APFS CoW sandbox
+    let _meta = create_apfs_sandbox(repo_root, sandbox_path)?
+    MergeTrainSandbox {
+        batch_id: batch_id.clone(),
+        mode: "apfs_sandbox",
+        sandbox_path,
+        train_branch: .None,
+        base_sha: .None,
+        repo_root: repo_root.clone(),
+        target_branch: target_branch.clone(),
+    }
+}
+
+pub fn cleanup_merge_train_sandbox(sandbox: MergeTrainSandbox) needs { std.sys.Fs, std.sys.Process } {
+    if sandbox.mode == "git_worktree" {
+        git_remove_worktree(sandbox.repo_root, sandbox.sandbox_path) catch {
+            e => { let _ = dbg("merge train worktree cleanup note: ${e.message}") }
+        }
+        if sandbox.train_branch is .Some(tb) {
+            if tb.starts_with("sol/merge-train-") {
+                let _ = run_git(sandbox.repo_root, ["branch", "-D", tb.clone()]) catch {
+                    e => {
+                        let _ = dbg("merge train branch cleanup note: ${e.message}")
+                        std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+                    }
+                }
+            }
+        }
+    }
+    if std.sys.Fs.exists(sandbox.sandbox_path) ?? false {
+        std.sys.Fs.remove_tree(sandbox.sandbox_path) catch {
+            e => { let _ = dbg("merge train dir cleanup note: ${e.path}") }
+        }
+    }
+}
+
+/// Completely destroys and recreates a clean train sandbox from `repo_root` / `target_branch`.
+/// Used during Merge Train eviction so evicted card changes are 100% removed before replaying clean cards.
+pub fn rebuild_merge_train_sandbox(
+    prev: MergeTrainSandbox,
+    data_dir: str,
+) -> MergeTrainSandbox needs { std.sys.Fs, std.sys.Process } fails { GitError } {
+    let ws_kind = if prev.mode == "git_worktree" {
+        domain.WorkspaceKind.GitRepo
+    } else {
+        domain.WorkspaceKind.PlainDir
+    }
+    cleanup_merge_train_sandbox(prev)
+    create_merge_train_sandbox(prev.repo_root, data_dir, prev.batch_id, ws_kind, prev.target_branch)?
+}
+
+// --- Semantic Conflict Detection & Non-Destructive Resolution ---
+
+pub fn detect_contradicting_goals(goal_a: str, goal_b: str) -> Option<str> {
+    let la = std.text.ascii_lower_str(goal_a)
+    let lb = std.text.ascii_lower_str(goal_b)
+    if la.trim().is_empty() || lb.trim().is_empty() {
+        return .None
+    }
+    let pairs: [(str, str); 11] = [
+        ("enable", "disable"),
+        ("allow", "deny"),
+        ("allow", "block"),
+        ("require", "skip"),
+        ("keep", "remove"),
+        ("keep", "delete"),
+        ("add", "remove"),
+        ("strict", "permissive"),
+        ("开启", "关闭"),
+        ("允许", "禁止"),
+        ("保留", "删除"),
+    ]
+    for p in pairs {
+        if (la.contains(p.0) && lb.contains(p.1)) || (la.contains(p.1) && lb.contains(p.0)) {
+            return .Some("Contradicting card intents detected ('${p.0}' vs '${p.1}')")
+        }
+    }
+    .None
+}
+
+priv fn extract_assignment_key(trimmed_line: str) -> Option<str> {
+    // Matches `key = val`, `const KEY = val`, `let key = val`, `"key": val`, `key: val`, `fn name(`
+    if trimmed_line.is_empty() || trimmed_line.starts_with("//") || trimmed_line.starts_with("#") {
+        return .None
+    }
+    if (try trimmed_line.find("=")) is .Ok(eq_pos) {
+        if eq_pos > 0u64 {
+            let lhs = trimmed_line[0..eq_pos].trim()
+            if !lhs.is_empty() && !lhs.ends_with("!") && !lhs.ends_with("<") && !lhs.ends_with(">") {
+                return .Some("assign:$lhs")
+            }
+        }
+    }
+    if (try trimmed_line.find(":")) is .Ok(col_pos) {
+        if col_pos > 0u64 && !trimmed_line.starts_with("http") {
+            let lhs = trimmed_line[0..col_pos].trim()
+            if !lhs.is_empty() && !lhs.contains(" ") {
+                return .Some("key:$lhs")
+            }
+        }
+    }
+    let fn_prefixes: [str; 5] = ["pub fn ", "fn ", "export function ", "function ", "def "]
+    for pref in fn_prefixes {
+        if trimmed_line.starts_with(pref) {
+            let rest = trimmed_line[pref.len()..trimmed_line.len()].trim()
+            if (try rest.find("(")) is .Ok(lp) {
+                let fname = rest[0..lp].trim()
+                if !fname.is_empty() {
+                    return .Some("fn:$fname")
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn hunk_blocks_contradict(ours_lines: [str], theirs_lines: [str]) -> Option<str> {
+    let ours_keys: std.Map<str, str> = std.Map.new()
+    for ol in ours_lines {
+        let t = ol.trim()
+        if extract_assignment_key(t) is .Some(k) {
+            ours_keys.insert(k, t)
+        }
+    }
+    for tl in theirs_lines {
+        let t = tl.trim()
+        if extract_assignment_key(t) is .Some(k) {
+            if ours_keys.get_view(k) is .Some(ov) {
+                if ov.to_owned() != t {
+                    return .Some("Conflicting modification to same symbol/key '$k'")
+                }
+            }
+        }
+    }
+    // Single-line mutual replacement on a non-key scalar line (e.g. changing same return/text value)
+    if ours_lines.len() == 1u64 && theirs_lines.len() == 1u64 {
+        let o0 = ours_lines[0].trim()
+        let t0 = theirs_lines[0].trim()
+        if !o0.is_empty() && !t0.is_empty() && o0 != t0 {
+            let o_add_safe = o0.starts_with("import ") || o0.starts_with("use ") || o0.starts_with("- ") || o0.starts_with("* ")
+            let t_add_safe = t0.starts_with("import ") || t0.starts_with("use ") || t0.starts_with("- ") || t0.starts_with("* ")
+            if !o_add_safe || !t_add_safe {
+                if extract_assignment_key(o0).is_none() || extract_assignment_key(t0).is_none() {
+                    return .Some("Mutually exclusive edits on same line ('$o0' vs '$t0')")
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Attempts purely additive, non-destructive semantic conflict resolution on a Git-conflicted file.
+/// NEVER silently deletes code:
+/// - If goals contradict OR both hunks modify the same symbol/key/value to different results -> returns `.Err(reason)`.
+/// - If both hunks are disjoint additive changes (distinct keys, imports, list items, functions) -> preserves BOTH sides in full.
+pub fn try_semantic_resolve_conflict_text(
+    content: str,
+    prior_goals: [str],
+    current_goal: str,
+) -> Result<(str, str), str> {
+    for pg in prior_goals {
+        if detect_contradicting_goals(pg, current_goal) is .Some(reason) {
+            return .Err(reason)
+        }
+    }
+
+    let lines = content.lines()
+    let out_lines: Vec<str> = []
+    let i: u64 = 0u64
+    let n = lines.len()
+    let resolved_hunks: u64 = 0u64
+
+    while i < n {
+        let line = lines[i]
+        if line.starts_with("<<<<<<<") {
+            let ours: Vec<str> = []
+            let theirs: Vec<str> = []
+            let state: u8 = 1u8 // 1 = ours, 2 = base (diff3), 3 = theirs
+            i += 1u64
+            let closed = false
+            while i < n {
+                let cl = lines[i]
+                if cl.starts_with("|||||||") {
+                    state = 2u8
+                } else if cl.starts_with("=======") {
+                    state = 3u8
+                } else if cl.starts_with(">>>>>>>") {
+                    closed = true
+                    i += 1u64
+                    break
+                } else if state == 1u8 {
+                    ours.push(cl.clone())
+                } else if state == 3u8 {
+                    theirs.push(cl.clone())
+                }
+                i += 1u64
+            }
+            if !closed {
+                return .Err("Malformed conflict markers (unclosed hunk)")
+            }
+
+            if ours.is_empty() {
+                for tl in theirs { out_lines.push(tl.clone()) }
+            } else if theirs.is_empty() {
+                for ol in ours { out_lines.push(ol.clone()) }
+            } else {
+                if hunk_blocks_contradict(ours.view_of(), theirs.view_of()) is .Some(reason) {
+                    return .Err(reason)
+                }
+                // Preserve BOTH sides completely without deleting any code (deduplicating exact identical lines).
+                let seen_ours: std.Set<str> = std.Set.new()
+                for ol in ours {
+                    seen_ours.insert(ol.clone())
+                    out_lines.push(ol.clone())
+                }
+                for tl in theirs {
+                    if !seen_ours.contains(tl) {
+                        out_lines.push(tl.clone())
+                    }
+                }
+            }
+            resolved_hunks += 1u64
+        } else {
+            out_lines.push(line.clone())
+            i += 1u64
+        }
+    }
+
+    if resolved_hunks == 0u64 {
+        return .Err("No text conflict markers found (binary or delete/modify conflict requires human decision)")
+    }
+
+    let joined = std.text.join(out_lines, "\n")
+    if content.ends_with("\n") && !joined.ends_with("\n") {
+        joined.push("\n")
+    }
+    .Ok((joined, "Semantically merged $resolved_hunks additive conflict hunk(s) preserving both cards' changes"))
+}
+
+priv fn git_list_unmerged_files(sandbox_path: str) -> Vec<str> needs { std.sys.Process } {
+    let out: Vec<str> = []
+    if (try run_git(sandbox_path, ["diff", "--name-only", "--diff-filter=U"])) is .Ok(res) {
+        if exit_ok(res.status) {
+            for line in res.stdout.lines() {
+                let p = line.trim()
+                if !p.is_empty() && !out.contains(p) {
+                    out.push(p)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn apfs_try_additive_merge(
+    base_text: str,
+    ours_text: str,
+    theirs_text: str,
+    prior_goals: [str],
+    current_goal: str,
+) -> Result<(str, str), str> {
+    for pg in prior_goals {
+        if detect_contradicting_goals(pg, current_goal) is .Some(reason) {
+            return .Err(reason)
+        }
+    }
+    let base_lines = base_text.lines()
+    let ours_lines = ours_text.lines()
+    let theirs_lines = theirs_text.lines()
+
+    // Check if both ours and theirs purely appended disjoint lines onto identical base prefix
+    let base_len = base_lines.len()
+    if ours_lines.len() < base_len || theirs_lines.len() < base_len {
+        return .Err("Non-additive modification or deletion conflict on existing lines")
+    }
+    let i: u64 = 0u64
+    while i < base_len {
+        if ours_lines[i] != base_lines[i] || theirs_lines[i] != base_lines[i] {
+            return .Err("Both cards modified existing baseline lines in the same file")
+        }
+        i += 1u64
+    }
+
+    let ours_added: Vec<str> = []
+    let oi = base_len
+    while oi < ours_lines.len() {
+        ours_added.push(ours_lines[oi].clone())
+        oi += 1u64
+    }
+    let theirs_added: Vec<str> = []
+    let ti = base_len
+    while ti < theirs_lines.len() {
+        theirs_added.push(theirs_lines[ti].clone())
+        ti += 1u64
+    }
+
+    if hunk_blocks_contradict(ours_added.view_of(), theirs_added.view_of()) is .Some(reason) {
+        return .Err(reason)
+    }
+
+    let merged: Vec<str> = []
+    for bl in base_lines { merged.push(bl.clone()) }
+    let seen: std.Set<str> = std.Set.new()
+    for ol in ours_added {
+        seen.insert(ol.clone())
+        merged.push(ol.clone())
+    }
+    for tl in theirs_added {
+        if !seen.contains(tl) {
+            merged.push(tl.clone())
+        }
+    }
+    let out = std.text.join(merged, "\n")
+    if (ours_text.ends_with("\n") || theirs_text.ends_with("\n")) && !out.ends_with("\n") {
+        out.push("\n")
+    }
+    .Ok((out, "Semantically merged disjoint additive APFS edits preserving both cards' additions"))
+}
+
+/// Sequentially merges a single candidate card into the isolated Merge Train sandbox.
+/// - NEVER mutates `repo_root`.
+/// - On conflict, checks protected boundaries & redlines first; if touched or core intents contradict,
+///   NEVER silently deletes code — aborts cleanly and returns `.IntentConflict`.
+/// - If non-contradictory & strictly additive, resolves semantically preserving both sides.
+pub fn merge_candidate_into_train(
+    sandbox: MergeTrainSandbox,
+    cand: MergeTrainCandidate,
+    prior_goals: [str],
+    protected_boundary: domain.ProtectedBoundaryConfig,
+    redline_config: domain.RedlineConfig,
+    allow_human_override_theirs: bool,
+) -> TrainMergeStepOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if sandbox.mode == "git_worktree" {
+        let .Some(branch) = cand.branch_name else {
+            return .Failed { detail: "Card #${cand.card_seq} (${cand.card_id}) has no branchName to merge into train" }
+        }
+        // Commit any uncommitted edits inside card's own isolated worktree (preserving card's branch intact).
+        if cand.worktree_path is .Some(wt) {
+            if std.sys.Fs.exists(wt) ?? false {
+                let _c = git_commit_all(wt, "sol(#${cand.card_seq}): ${cand.card_title}") catch {
+                    e => return .Failed { detail: "Failed committing card worktree edits: ${e.message}" }
+                }
+            }
+        }
+
+        let prev_sha = git_head_sha(sandbox.sandbox_path) catch {
+            e => return .Failed { detail: "Failed reading train sandbox HEAD: ${e.message}" }
+        }
+
+        let merge_args: Vec<str> = if allow_human_override_theirs {
+            ["merge", "--no-ff", "--no-edit", "-X", "theirs", branch.clone()]
+        } else {
+            ["merge", "--no-ff", "--no-edit", branch.clone()]
+        }
+        let merge_out = run_git(sandbox.sandbox_path, merge_args.view_of()) catch {
+            e => return .Failed { detail: "Failed spawning git merge in train sandbox: ${e.message}" }
+        }
+
+        if exit_ok(merge_out.status) {
+            let new_sha = git_head_sha(sandbox.sandbox_path) ?? prev_sha.clone()
+            let files = git_list_changed_files(sandbox.sandbox_path, prev_sha) ?? []
+            let diff = git_diff_text(sandbox.sandbox_path, prev_sha) ?? ""
+            return .Merged {
+                base_sha: .Some(prev_sha),
+                merge_sha: .Some(new_sha),
+                changed_files: files,
+                diff_text: diff,
+                semantic_resolved: false,
+                resolution_summary: .None,
+            }
+        }
+
+        // Conflict encountered inside train sandbox!
+        let conflicted_files = git_list_unmerged_files(sandbox.sandbox_path)
+        if conflicted_files.is_empty() {
+            let _abort = try run_git(sandbox.sandbox_path, ["merge", "--abort"])
+            let detail = "${merge_out.stderr.trim()} ${merge_out.stdout.trim()}".trim()
+            return .Failed { detail: "Git merge failed without unmerged files: $detail" }
+        }
+
+        // Gather conflict diff content for boundary & redline check
+        let conflict_diff_buf = ""
+        for cf in conflicted_files {
+            let full_cf = std.path.join(sandbox.sandbox_path, cf)
+            let txt_opt: Option<str> = try std.sys.Fs.read_text(full_cf)
+            if txt_opt is .Some(txt) {
+                conflict_diff_buf.push("--- a/$cf\n+++ b/$cf\n")
+                for l in txt.lines() {
+                    conflict_diff_buf.push("+$l\n")
+                }
+            }
+        }
+
+        // Protected boundary & redline check: NEVER auto-resolve conflicts touching protected/redline boundaries!
+        let compat_scan = scan_protected_boundary(conflicted_files.view_of(), conflict_diff_buf, protected_boundary)
+        let redline_scan = scan_diff_for_redlines(conflicted_files.view_of(), conflict_diff_buf, redline_config)
+        let touches_guard = compat_scan.requires_redline || redline_scan.risk_level == .HighRedline
+
+        if touches_guard && !allow_human_override_theirs {
+            let _abort = run_git(sandbox.sandbox_path, ["merge", "--abort"]) catch {
+                e => {
+                    let _ = dbg("merge abort note: ${e.message}")
+                    std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+                }
+            }
+            let files_joined = std.text.join(conflicted_files, ", ")
+            let reasons: Vec<str> = []
+            for b in compat_scan.boundary_breaches { reasons.push(b.clone()) }
+            for v in compat_scan.online_compat_violations { reasons.push(v.clone()) }
+            for r in redline_scan.reasons { reasons.push(r.clone()) }
+            let r_str = std.text.join(reasons, "; ")
+            return .IntentConflict {
+                conflicted_files,
+                summary: "Conflict touches protected/redline boundary in [$files_joined]: $r_str. Paused for human DecisionForkCard; zero code deleted.",
+                touches_protected_or_redline: true,
+            }
+        }
+
+        // Attempt non-destructive semantic resolution across all conflicted files
+        let resolved_texts: Vec<(str, str)> = []
+        let summaries: Vec<str> = []
+        for cf in conflicted_files {
+            let full_cf = std.path.join(sandbox.sandbox_path, cf)
+            let raw_opt: Option<str> = try std.sys.Fs.read_text(full_cf)
+            let .Some(raw_txt) = raw_opt else {
+                let _abort = try run_git(sandbox.sandbox_path, ["merge", "--abort"])
+                return .IntentConflict {
+                    conflicted_files,
+                    summary: "Binary or deleted-file conflict in '$cf' cannot be auto-merged safely; requires human DecisionForkCard.",
+                    touches_protected_or_redline: false,
+                }
+            }
+            match try_semantic_resolve_conflict_text(raw_txt, prior_goals, cand.card_goal) {
+                .Ok((resolved_body, sum)) => {
+                    resolved_texts.push((full_cf, resolved_body))
+                    summaries.push("$cf: $sum")
+                }
+                .Err(err_reason) => {
+                    let _abort = try run_git(sandbox.sandbox_path, ["merge", "--abort"])
+                    return .IntentConflict {
+                        conflicted_files,
+                        summary: "Semantic intent conflict in '$cf': $err_reason. Paused for human DecisionForkCard; zero code deleted.",
+                        touches_protected_or_redline: false,
+                    }
+                }
+            }
+        }
+
+        // All conflicted files resolved purely additively -> stage & commit inside isolated train sandbox
+        for pair in resolved_texts {
+            if (try std.sys.Fs.write_atomic(pair.0, std.bytes.of_str(pair.1).view_of())) is .Err(e) {
+                let _abort = try run_git(sandbox.sandbox_path, ["merge", "--abort"])
+                return .Failed { detail: "Failed writing semantically resolved file ${e.path}" }
+            }
+        }
+        let add_res = try run_git_ok(sandbox.sandbox_path, ["add", "-A"])
+        if add_res is .Err(e) {
+            let _abort = try run_git(sandbox.sandbox_path, ["merge", "--abort"])
+            return .Failed { detail: "Failed staging semantic conflict resolution: ${e.message}" }
+        }
+        let commit_res = try run_git_ok(sandbox.sandbox_path, ["commit", "--no-edit"])
+        if commit_res is .Err(e) {
+            let _abort = try run_git(sandbox.sandbox_path, ["merge", "--abort"])
+            return .Failed { detail: "Failed committing semantic conflict resolution: ${e.message}" }
+        }
+        let new_sha = git_head_sha(sandbox.sandbox_path) ?? prev_sha.clone()
+        let files = git_list_changed_files(sandbox.sandbox_path, prev_sha) ?? []
+        let diff = git_diff_text(sandbox.sandbox_path, prev_sha) ?? ""
+        return .Merged {
+            base_sha: .Some(prev_sha),
+            merge_sha: .Some(new_sha),
+            changed_files: files,
+            diff_text: diff,
+            semantic_resolved: true,
+            resolution_summary: .Some(std.text.join(summaries, "; ")),
+        }
+    }
+
+    // --- APFS CoW Non-Git / Mixed Workspace Merge ---
+    let .Some(card_sb) = cand.worktree_path else {
+        return .Failed { detail: "Card #${cand.card_seq} (${cand.card_id}) has no sandbox path for APFS merge train" }
+    }
+    let card_scan = scan_sandbox(sandbox.repo_root, card_sb, redline_config, cand.external_changes.view_of()) catch {
+        e => return .Failed { detail: "Failed scanning card APFS sandbox: ${e.message}" }
+    }
+
+    let changed_files: Vec<str> = []
+    let semantic_used = false
+    let res_notes: Vec<str> = []
+
+    // Check conflicts on modified/added/deleted non-Git files BEFORE mutating train sandbox
+    let pending_writes: Vec<(str, Vec<u8>)> = []
+    let pending_deletes: Vec<str> = []
+
+    for rel in card_scan.added_files {
+        let train_dst = std.path.join(sandbox.sandbox_path, rel)
+        let card_src = std.path.join(card_sb, rel)
+        let card_bytes = std.sys.Fs.read(card_src) catch {
+            e => return .Failed { detail: "Failed reading card added file ${e.path}" }
+        }
+        if std.sys.Fs.exists(train_dst) ?? false {
+            // Another card in the train already created this same file!
+            let compat_c = scan_protected_boundary([rel.clone()], "", protected_boundary)
+            let red_c = scan_diff_for_redlines([rel.clone()], "", redline_config)
+            if (compat_c.requires_redline || red_c.risk_level == .HighRedline) && !allow_human_override_theirs {
+                return .IntentConflict {
+                    conflicted_files: [rel.clone()],
+                    summary: "Conflicting creation of protected/redline file '$rel' in APFS merge train.",
+                    touches_protected_or_redline: true,
+                }
+            }
+            if !allow_human_override_theirs {
+                let ours_txt = std.sys.Fs.read_text(train_dst) ?? ""
+                let theirs_txt = std.text.from_utf8_slice(card_bytes.view_of()) ?? ""
+                match apfs_try_additive_merge("", ours_txt, theirs_txt, prior_goals, cand.card_goal) {
+                    .Ok((merged_txt, sum)) => {
+                        semantic_used = true
+                        res_notes.push("$rel: $sum")
+                        pending_writes.push((train_dst, std.bytes.of_str(merged_txt)))
+                    }
+                    .Err(reason) => {
+                        return .IntentConflict {
+                            conflicted_files: [rel.clone()],
+                            summary: "Both cards created '$rel' with conflicting content: $reason",
+                            touches_protected_or_redline: false,
+                        }
+                    }
+                }
+            } else {
+                pending_writes.push((train_dst, card_bytes))
+            }
+        } else {
+            pending_writes.push((train_dst, card_bytes))
+        }
+        changed_files.push(rel.clone())
+    }
+
+    for rel in card_scan.modified_files {
+        let train_dst = std.path.join(sandbox.sandbox_path, rel)
+        let repo_orig = std.path.join(sandbox.repo_root, rel)
+        let card_src = std.path.join(card_sb, rel)
+        let card_bytes = std.sys.Fs.read(card_src) catch {
+            e => return .Failed { detail: "Failed reading card modified file ${e.path}" }
+        }
+        let orig_hash = hash_path_blake3(repo_orig) ?? ""
+        let train_hash = hash_path_blake3(train_dst) ?? ""
+        if train_hash != orig_hash {
+            // An earlier card in the train already modified this file!
+            let compat_c = scan_protected_boundary([rel.clone()], card_scan.diff_patch, protected_boundary)
+            let red_c = scan_diff_for_redlines([rel.clone()], card_scan.diff_patch, redline_config)
+            if (compat_c.requires_redline || red_c.risk_level == .HighRedline) && !allow_human_override_theirs {
+                return .IntentConflict {
+                    conflicted_files: [rel.clone()],
+                    summary: "Conflict on protected/redline file '$rel' in APFS merge train.",
+                    touches_protected_or_redline: true,
+                }
+            }
+            if !allow_human_override_theirs {
+                let base_txt = std.sys.Fs.read_text(repo_orig) ?? ""
+                let ours_txt = std.sys.Fs.read_text(train_dst) ?? ""
+                let theirs_txt = std.text.from_utf8_slice(card_bytes.view_of()) ?? ""
+                match apfs_try_additive_merge(base_txt, ours_txt, theirs_txt, prior_goals, cand.card_goal) {
+                    .Ok((merged_txt, sum)) => {
+                        semantic_used = true
+                        res_notes.push("$rel: $sum")
+                        pending_writes.push((train_dst, std.bytes.of_str(merged_txt)))
+                    }
+                    .Err(reason) => {
+                        return .IntentConflict {
+                            conflicted_files: [rel.clone()],
+                            summary: "Conflicting APFS edits on '$rel': $reason",
+                            touches_protected_or_redline: false,
+                        }
+                    }
+                }
+            } else {
+                pending_writes.push((train_dst, card_bytes))
+            }
+        } else {
+            pending_writes.push((train_dst, card_bytes))
+        }
+        changed_files.push(rel.clone())
+    }
+
+    for rel in card_scan.deleted_files {
+        let train_dst = std.path.join(sandbox.sandbox_path, rel)
+        let repo_orig = std.path.join(sandbox.repo_root, rel)
+        let orig_hash = hash_path_blake3(repo_orig) ?? ""
+        let train_hash = hash_path_blake3(train_dst) ?? ""
+        if train_hash != orig_hash && !allow_human_override_theirs {
+            return .IntentConflict {
+                conflicted_files: [rel.clone()],
+                summary: "Delete-vs-modify conflict on '$rel' in APFS merge train; refusing silent deletion.",
+                touches_protected_or_redline: false,
+            }
+        }
+        pending_deletes.push(train_dst)
+        changed_files.push(rel.clone())
+    }
+
+    // Apply all verified non-Git writes/deletes into train sandbox
+    for pw in pending_writes {
+        if (try std.path.parent(pw.0)) is .Ok(parent) {
+            if !parent.is_empty() {
+                if (try std.sys.Fs.make_dir_all(parent)) is .Err(e) {
+                    return .Failed { detail: "Failed mkdir in train sandbox ${e.path}" }
+                }
+            }
+        }
+        if (try std.sys.Fs.write_atomic(pw.0, pw.1.view_of())) is .Err(e) {
+            return .Failed { detail: "Failed writing train sandbox file ${e.path}" }
+        }
+    }
+    for del_p in pending_deletes {
+        if std.sys.Fs.exists(del_p) ?? false {
+            std.sys.Fs.remove(del_p) catch {
+                e => return .Failed { detail: "Failed removing deleted file ${e.path}" }
+            }
+        }
+    }
+
+    // Merge dirty nested Git sub-repos into the APFS train sandbox's copies
+    for sr in card_scan.dirty_sub_repos {
+        let train_sr = std.path.join(sandbox.sandbox_path, sr.rel_path)
+        let card_sr = std.path.join(card_sb, sr.rel_path)
+        let outcome = git_fetch_and_merge_subrepo(
+            train_sr,
+            card_sr,
+            sr.target_branch,
+            "sol(#${cand.card_seq}): ${cand.card_title}",
+            false,
+            false,
+        )
+        match outcome {
+            .Merged { .. } => changed_files.push(sr.rel_path.clone())
+            .Conflict { detail } => {
+                return .IntentConflict {
+                    conflicted_files: [sr.rel_path.clone()],
+                    summary: "Sub-repo '${sr.rel_path}' merge conflict: $detail",
+                    touches_protected_or_redline: false,
+                }
+            }
+            .Failed { detail } => {
+                return .Failed { detail: "Sub-repo '${sr.rel_path}' merge failed: $detail" }
+            }
+        }
+    }
+
+    let summary_opt: Option<str> = if semantic_used {
+        .Some(std.text.join(res_notes, "; "))
+    } else {
+        .None
+    }
+    .Merged {
+        base_sha: .None,
+        merge_sha: .None,
+        changed_files,
+        diff_text: card_scan.diff_patch,
+        semantic_resolved: semantic_used,
+        resolution_summary: summary_opt,
+    }
+}
+
+/// Builds a bilingual 2-option DecisionForkCard (`kind: MergeIntentConflict`) when a merge train conflict
+/// involves contradicting product intent or touches a protected/redline boundary.
+pub fn build_merge_intent_conflict_fork(
+    id: str,
+    factory_id: str,
+    card_id: str,
+    card_seq: u64,
+    card_title: str,
+    conflicted_files: [str],
+    conflict_summary: str,
+    touches_protected_or_redline: bool,
+    created_at: i64,
+) -> domain.DecisionForkCard {
+    let files_str = if conflicted_files.is_empty() {
+        "train workspace"
+    } else {
+        std.text.join(conflicted_files.to_vec(), ", ")
+    }
+    let guard_tag = if touches_protected_or_redline {
+        "Protected/Redline boundary touched"
+    } else {
+        "Contradicting product intent"
+    }
+    let title = "Merge Train conflict on #$card_seq ($card_title)"
+    let title_zh = "合流验证冲突：卡片 #$card_seq（$card_title）"
+    let summary = "$guard_tag in [$files_str]. $conflict_summary"
+    let summary_zh = "在 [$files_str] 检测到意图冲突或受保护边界冲突（绝不静默删代码）。请决策保留合流基线并移出重做，或显式采纳当前卡片意图并在合流沙箱重验。"
+
+    let option_a = domain.DecisionForkOption {
+        id: "option_a",
+        label: "Keep train baseline & evict #$card_seq for rework",
+        label_zh: .Some("保留合流基线并移出卡片 #$card_seq 重做"),
+        summary: "Preserve earlier verified train changes, mark card #$card_seq evicted without deleting its branch, and rebuild/re-verify the remaining clean train.",
+        summary_zh: .Some("保留前置已验卡片改动，将卡片 #$card_seq 标记为移出（保留原分支现场供重做），并重建重验其余干净车次。"),
+        blast_radius: "Clean train continues unblocked; #$card_seq isolated for targeted rebase/rework.",
+        sunk_cost_impact: "Low: zero code deleted; original card worktree preserved intact.",
+        action_kind: "refactor_within_boundary",
+    }
+
+    let option_b = domain.DecisionForkOption {
+        id: "option_b",
+        label: "Accept #$card_seq intent & re-verify in train",
+        label_zh: .Some("采纳卡片 #$card_seq 意图并重跑合流验证"),
+        summary: "Explicitly prioritize card #$card_seq on [$files_str] inside the isolated Merge Train sandbox and run full pstack verification before landing.",
+        summary_zh: .Some("在隔离合流沙箱中显式以卡片 #$card_seq 为准处理 [$files_str]，并完整重跑验证门禁后才允许合入。"),
+        blast_radius: "Affects [$files_str] in train sandbox; must pass full verification before landing.",
+        sunk_cost_impact: "Medium: supersedes conflicting hunks from earlier train item after explicit human sign-off.",
+        action_kind: "approve_boundary_override",
+    }
+
+    domain.DecisionForkCard {
+        id: id.clone(),
+        factory_id: factory_id.clone(),
+        card_id: .Some(card_id.clone()),
+        kind: .MergeIntentConflict,
+        title,
+        title_zh: .Some(title_zh),
+        summary,
+        summary_zh: .Some(summary_zh),
+        blast_radius: "Conflicted files: $files_str ($guard_tag)",
+        sunk_cost_risk: "Silently resolving contradicting product intents or protected boundaries risks regressions or data loss.",
+        option_a,
+        option_b,
+        status: .Pending,
+        chosen_option_id: .None,
+        resolved_at: .None,
+        created_at,
+    }
+}
+
+/// Evaluates the strict Night Shift 4-guard landing gate on a single candidate item.
+/// ALL 4 invariants MUST hold simultaneously:
+/// (1) zero redline, (2) zero protected boundary touch, (3) zero intent conflict, (4) full-green Merge Train verification.
+pub fn evaluate_night_shift_4_guards(
+    card: domain.Card,
+    item: domain.MergeTrainItem,
+    train_redline_scan: RedlineScanResult,
+    train_compat_scan: CompatScanResult,
+    verify_green: bool,
+) -> NightShiftGuardResult {
+    let failed: Vec<str> = []
+
+    if item.status == .Evicted {
+        failed.push("guard_evicted: card #${card.seq_number} was evicted and can never land")
+    }
+
+    // Guard 1: Zero redline
+    if card.risk_level == .HighRedline || !card.risk_reasons.is_empty() || train_redline_scan.risk_level == .HighRedline {
+        failed.push("guard_1_redline: card #${card.seq_number} has high_redline risk or redline scan violations")
+    }
+
+    // Guard 2: Zero protected boundary touch
+    if !train_compat_scan.boundary_breaches.is_empty() || !train_compat_scan.online_compat_violations.is_empty() {
+        failed.push("guard_2_protected_boundary: card #${card.seq_number} touches protected boundary or online compatibility contract")
+    }
+
+    // Guard 3: Zero intent conflict
+    if item.conflict_decision_id.is_some() || item.status == .ConflictPaused || item.conflict_summary.is_some() {
+        failed.push("guard_3_intent_conflict: card #${card.seq_number} has an intent conflict")
+    }
+
+    // Guard 4: Full-green Merge Train verification
+    if item.status != .Verified || !verify_green {
+        failed.push("guard_4_full_green_verify: card #${card.seq_number} did not pass full-green Merge Train verification")
+    }
+
+    NightShiftGuardResult {
+        allowed: failed.is_empty(),
+        failed_guards: failed,
+    }
+}
+
+priv fn mt_opt_str_json(o: Option<str>) -> str {
+    match o {
+        .Some(s) => std.json.encode(s)
+        .None => "null"
+    }
+}
+
+priv fn write_batch_snapshot_meta(
+    snapshot_dir: str,
+    sandbox: MergeTrainSandbox,
+    prev_head_sha: Option<str>,
+    landed_head_sha: Option<str>,
+    sub_repo_commits: [domain.SubRepoCommitRecord],
+    has_file_manifest: bool,
+    landed_card_ids: [str],
+    created_at: i64,
+) needs { std.sys.Fs } fails { GitError } {
+    std.sys.Fs.make_dir_all(snapshot_dir) catch {
+        e => fail GitError { command: "snapshot", message: "failed creating batch snapshot dir ${e.path}" }
+    }
+    let sr_json = "["
+    let sf = true
+    for sc in sub_repo_commits {
+        if !sf { sr_json.push(",") }
+        sr_json.push("{\"relPath\":${std.json.encode(sc.rel_path)},\"rootPath\":${std.json.encode(sc.root_path)},\"targetBranch\":${std.json.encode(sc.target_branch)},\"baseSha\":${std.json.encode(sc.base_sha)},\"mergeSha\":${std.json.encode(sc.merge_sha)}}")
+        sf = false
+    }
+    sr_json.push("]")
+
+    let cid_json = "["
+    let cf = true
+    for cid in landed_card_ids {
+        if !cf { cid_json.push(",") }
+        cid_json.push(std.json.encode(cid))
+        cf = false
+    }
+    cid_json.push("]")
+
+    let hfm = if has_file_manifest { "true" } else { "false" }
+    let payload = "{\"batchId\":${std.json.encode(sandbox.batch_id)},\"mode\":${std.json.encode(sandbox.mode)},\"repoRoot\":${std.json.encode(sandbox.repo_root)},\"targetBranch\":${std.json.encode(sandbox.target_branch)},\"prevHeadSha\":${mt_opt_str_json(prev_head_sha)},\"landedHeadSha\":${mt_opt_str_json(landed_head_sha)},\"subRepoCommits\":$sr_json,\"hasFileManifest\":$hfm,\"landedCardIds\":$cid_json,\"createdAt\":$created_at}"
+    let meta_path = std.path.join(snapshot_dir, MERGE_TRAIN_SNAPSHOT_FILE)
+    std.sys.Fs.write_atomic(meta_path, std.bytes.of_str(payload).view_of()) catch {
+        e => fail GitError { command: "snapshot", message: "failed writing batch snapshot ${e.path}" }
+    }
+}
+
+/// Atomically lands a verified Merge Train sandbox onto the target branch / workspace.
+/// ALWAYS writes a rollback snapshot under `<data_dir>/snapshots/<batchId>/` BEFORE mutating target files.
+pub fn land_merge_train_batch(
+    sandbox: MergeTrainSandbox,
+    data_dir: str,
+    landed_card_ids: [str],
+    external_changes: [domain.ExternalFileChange],
+    delivery_policy: domain.DeliveryPolicy,
+    now_ms: i64,
+) -> MergeTrainLandOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let snapshot_dir = merge_train_snapshot_dir(data_dir, sandbox.batch_id)
+
+    if sandbox.mode == "git_worktree" {
+        let .Some(train_branch) = sandbox.train_branch else {
+            return .Failed { detail: "Missing train_branch on Git Merge Train sandbox" }
+        }
+        let prev_head = git_head_sha(sandbox.repo_root) catch {
+            e => return .Failed { detail: "Failed reading target repo HEAD before landing: ${e.message}" }
+        }
+
+        // 1. Write rollback snapshot metadata BEFORE mutating target repository.
+        if (try write_batch_snapshot_meta(
+            snapshot_dir,
+            sandbox,
+            .Some(prev_head.clone()),
+            .None,
+            [],
+            false,
+            landed_card_ids,
+            now_ms,
+        )) is .Err(ge) {
+            return .Failed { detail: ge.message }
+        }
+
+        // 2. Apply external changes (if any) with snapshot manifest before landing.
+        let has_ext_manifest = false
+        if !external_changes.is_empty() {
+            match apply_external_only(snapshot_dir, external_changes) {
+                .Applied { snapshot_path, .. } => {
+                    has_ext_manifest = snapshot_path.is_some()
+                }
+                .ExternalConflict { detail } => return .Conflict { detail }
+                .NonGitConflict { detail } | .MergeConflict { detail } => return .Conflict { detail }
+                .Failed { detail } => return .Failed { detail }
+            }
+        }
+
+        // 3. Checkout target branch & atomically merge --no-ff the verified train branch.
+        let _co = run_git_ok(sandbox.repo_root, ["checkout", sandbox.target_branch.clone()]) catch {
+            e => return .Failed { detail: "Failed checkout ${sandbox.target_branch}: ${e.message}" }
+        }
+        let commit_msg = "sol(merge-train): land batch ${sandbox.batch_id} (${landed_card_ids.len()} card(s))"
+        let merge_out = run_git(sandbox.repo_root, ["merge", "--no-ff", train_branch.clone(), "-m", commit_msg]) catch {
+            e => return .Failed { detail: "Failed spawning git merge on target branch: ${e.message}" }
+        }
+        if !exit_ok(merge_out.status) {
+            let _abort = run_git(sandbox.repo_root, ["merge", "--abort"]) catch {
+                e => {
+                    let _ = dbg("land merge abort note: ${e.message}")
+                    std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+                }
+            }
+            let detail = "${merge_out.stderr.trim()} ${merge_out.stdout.trim()}".trim()
+            return .Conflict { detail: "Atomic landing conflict on ${sandbox.target_branch}: $detail" }
+        }
+
+        let landed_head = git_head_sha(sandbox.repo_root) catch {
+            e => return .Failed { detail: "Failed reading landed HEAD SHA: ${e.message}" }
+        }
+
+        // 4. Update rollback snapshot with exact landedHeadSha.
+        if (try write_batch_snapshot_meta(
+            snapshot_dir,
+            sandbox,
+            .Some(prev_head.clone()),
+            .Some(landed_head.clone()),
+            [],
+            has_ext_manifest,
+            landed_card_ids,
+            now_ms,
+        )) is .Err(ge) {
+            return .Failed { detail: ge.message }
+        }
+
+        if delivery_policy.auto_push {
+            let push_res = try run_git_ok(sandbox.repo_root, ["push", "origin", sandbox.target_branch.clone()])
+            if push_res is .Err(e) {
+                return .Failed { detail: "Push after landing failed: ${e.message}" }
+            }
+        }
+        return .Landed {
+            snapshot_path: snapshot_dir,
+            prev_head_sha: .Some(prev_head),
+            landed_head_sha: .Some(landed_head),
+            sub_repo_commits: [],
+        }
+    }
+
+    // --- APFS CoW Non-Git / Mixed Workspace Atomic Landing ---
+    let apply_res = apply_sandbox_changes(
+        sandbox.repo_root,
+        sandbox.sandbox_path,
+        snapshot_dir,
+        landed_card_ids.len(),
+        "merge-train ${sandbox.batch_id}",
+        external_changes,
+        delivery_policy.auto_push,
+        delivery_policy.open_pr,
+    )
+    match apply_res {
+        .Applied { snapshot_path, sub_repo_commits, .. } => {
+            let has_manifest = snapshot_path.is_some()
+            if (try write_batch_snapshot_meta(
+                snapshot_dir,
+                sandbox,
+                .None,
+                .None,
+                sub_repo_commits.view_of(),
+                has_manifest,
+                landed_card_ids,
+                now_ms,
+            )) is .Err(ge) {
+                return .Failed { detail: ge.message }
+            }
+            .Landed {
+                snapshot_path: snapshot_dir,
+                prev_head_sha: .None,
+                landed_head_sha: .None,
+                sub_repo_commits,
+            }
+        }
+        .NonGitConflict { detail } | .ExternalConflict { detail } | .MergeConflict { detail } => .Conflict { detail }
+        .Failed { detail } => .Failed { detail }
+    }
+}
+
+/// Cleanly rolls back a previously landed Merge Train batch using `<data_dir>/snapshots/<batchId>/`:
+/// - For Git repos: runs `git revert --no-edit` on the landed merge commit (preserving git history, never force-pushing).
+/// - For APFS / non-Git / mixed workspaces: reverts nested sub-repo commits and restores exact pre-land files from snapshot manifest.
+pub fn rollback_merge_train_batch(
+    snapshot_dir: str,
+) -> str needs { std.sys.Fs, std.sys.Process } fails { GitError } {
+    let meta_path = std.path.join(snapshot_dir, MERGE_TRAIN_SNAPSHOT_FILE)
+    let raw = std.sys.Fs.read_text(meta_path) catch {
+        std.sys.IoError { path, .. } => fail GitError { command: "rollback_batch", message: "missing batch snapshot metadata: $path" }
+        _ => fail GitError { command: "rollback_batch", message: "batch snapshot metadata is not valid UTF-8" }
+    }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let mode = cur.str_or("mode", "git_worktree") ?? "git_worktree"
+    let repo_root = cur.str_or("repoRoot", "") ?? ""
+    let target_branch = cur.str_or("targetBranch", "main") ?? "main"
+    let landed_head = cur.opt_str("landedHeadSha") ?? .None
+    let prev_head = cur.opt_str("prevHeadSha") ?? .None
+    let has_file_manifest = cur.bool_or("hasFileManifest", false) ?? false
+
+    let detail = ""
+
+    if mode == "git_worktree" {
+        if landed_head is .Some(lsha) {
+            if !lsha.trim().is_empty() && landed_head != prev_head {
+                let rev_sha = git_revert_merge(repo_root, lsha, target_branch)?
+                detail.push("Reverted Git merge commit $lsha -> $rev_sha on $target_branch")
+            } else {
+                detail.push("No Git commits to revert (HEAD unchanged)")
+            }
+        }
+        if has_file_manifest {
+            rollback_snapshot(snapshot_dir)?
+            if !detail.is_empty() { detail.push("; ") }
+            detail.push("Restored external snapshot files")
+        }
+        return if detail.is_empty() { "Rolled back Git Merge Train batch cleanly" } else { detail }
+    }
+
+    // Revert any nested Git sub-repo commits recorded in batch snapshot
+    if (cur.opt_field("subRepoCommits") ?? .None) is .Some(sr_c) {
+        let arr = sr_c
+        let reverted_subs: u64 = 0u64
+        while true {
+            let next_opt = arr.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                let sr_root = el.str_or("rootPath", "") ?? ""
+                let sr_branch = el.str_or("targetBranch", "main") ?? "main"
+                let sr_merge = el.str_or("mergeSha", "") ?? ""
+                if !sr_root.is_empty() && !sr_merge.is_empty() {
+                    let _ = git_revert_merge(sr_root, sr_merge, sr_branch)?
+                    reverted_subs += 1u64
+                }
+            } else {
+                break
+            }
+        }
+        if reverted_subs > 0u64 {
+            detail.push("Reverted $reverted_subs nested sub-repo commit(s)")
+        }
+    }
+
+    if has_file_manifest {
+        rollback_snapshot(snapshot_dir)?
+        if !detail.is_empty() { detail.push("; ") }
+        detail.push("Restored APFS non-Git snapshot files")
+    }
+
+    if detail.is_empty() {
+        "Rolled back APFS Merge Train batch cleanly"
+    } else {
+        detail
+    }
+}

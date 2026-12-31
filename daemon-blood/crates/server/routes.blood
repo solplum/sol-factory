@@ -14,6 +14,9 @@ pub struct DaemonState {
     pub ws_outbox: Vec<str>
     pub run_logs: std.Map<str, Vec<str>>
     pub cached_engines: Vec<domain.EngineStatus>
+    pub cached_system_proxy: domain.ProxyConfig
+    pub cached_codex_model: Option<str>
+    pub has_active_models_refresh: bool
     pub id_counter: u64
 }
 
@@ -109,6 +112,8 @@ pub fn init_daemon_state(
     let redline_config = load_redline_config(mut store)
     let routing_config = load_routing_config(mut store)
     let cached_engines = runners.discover_engines()
+    let cached_system_proxy = runners.detect_macos_system_proxy()
+    let cached_codex_model = runners.inspect_codex_configured_model()
     let _recovered = db.recover_orphaned_runs(mut store, started_at_ms) ?? 0
     DaemonState {
         store,
@@ -124,6 +129,9 @@ pub fn init_daemon_state(
         ws_outbox: [],
         run_logs: std.Map.new(),
         cached_engines,
+        cached_system_proxy,
+        cached_codex_model,
+        has_active_models_refresh: false,
         id_counter: 0,
     }
 }
@@ -704,27 +712,30 @@ pub fn dispatch_http(
     if try_dispatch_v3(mut st, method, segs.view_of(), query, body) is .Some(v3_resp) {
         return v3_resp
     }
+    if dispatch_v4_pillar_a(mut st, method, segs.view_of(), query, body) is .Some(v4a_resp) {
+        return v4a_resp
+    }
+    if dispatch_v4_pillar_b(mut st, method, segs.view_of(), query, body) is .Some(v4b_resp) {
+        return v4b_resp
+    }
+    if dispatch_v4_pillar_c(mut st, method, segs.view_of(), query, body) is .Some(v4c_resp) {
+        return v4c_resp
+    }
     let s1 = segs[1]
 
     if dispatch_v2_http(mut st, method, segs.view_of(), body) is .Some(v2_resp) {
         return v2_resp
     }
 
-    // GET /v1/health
+    // GET /v1/health (strictly non-blocking: reads cached `agy models` + enriches with tierPools/proxy)
     if method == "GET" && segs.len() == 2 && s1 == "health" {
-        let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
-        st.cached_engines = engines
-        let ej = "["
-        let ef = true
-        for e in st.cached_engines {
-            if !ef { ej.push(",") }
-            ej.push(encode_engine_status(e))
-            ef = false
-        }
-        ej.push("]")
+        let snap = build_v4_health_discovery_snapshot(mut st)
+        let ej = encode_enriched_engines(snap.engines.view_of())
+        let tpj = encode_tier_pool_config(snap.tier_pools)
+        let pxj = encode_proxy_config(snap.proxy)
         let uptime = now_ms() - st.started_at_ms
         if uptime < 0 { uptime = 0 }
-        return json_ok("{\"ok\":true,\"version\":\"0.1.0\",\"bloodVersion\":\"0.0.28\",\"protocolVersion\":\"1.0\",\"dataDir\":${j_str(st.data_dir)},\"pid\":${st.pid},\"uptimeMs\":$uptime,\"engines\":$ej}")
+        return json_ok("{\"ok\":true,\"version\":\"0.1.0\",\"bloodVersion\":\"0.0.28\",\"protocolVersion\":\"1.0\",\"dataDir\":${j_str(st.data_dir)},\"pid\":${st.pid},\"uptimeMs\":$uptime,\"engines\":$ej,\"tierPools\":$tpj,\"proxy\":$pxj,\"modelsCacheUpdatedAt\":${j_opt_i64(snap.models_cache_updated_at)},\"modelsRefreshing\":${j_bool(snap.models_refreshing)}}")
     }
 
     // GET /v1/dashboard
@@ -938,6 +949,13 @@ pub fn dispatch_http(
             let save_res = try db.upsert_repo(mut st.store, repo)
             if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
             persist_repo_boundary_from_body(mut st, repo.id, body)
+            let stack_fp = scan_repo_stack_fingerprint(repo.root_path)
+            let v_scope = prover.resolve_verifier_storage_scope(repo.root_path)
+            let _ = try db.save_repo_v4_meta(mut st.store, domain.RepoV4Meta {
+                repo_id: repo.id.clone(),
+                stack_fingerprint: stack_fp,
+                verifier_storage_scope: v_scope,
+            })
             record_audit(mut st, "repo", repo.id, "created", "human", "Registered repo ${repo.name} (${repo.root_path})")
             return json_ok(encode_repo_v2(mut st, repo))
         }
@@ -1809,7 +1827,12 @@ pub fn dispatch_http(
         }
         pending_rules.push("]")
         let v2_briefing = morning_briefing_v2_extra_fields(mut st)
-        return json_ok("{\"autoMerged\":$auto_merged,\"pendingRedlines\":$pending_redlines,\"pendingRules\":$pending_rules,\"rejectedNoiseCount\":$rejected_noise$v2_briefing,\"generatedAt\":${now_ms()}}")
+        let weave_json = match build_briefing_weave_summary(mut st) {
+            .Some(s) => s
+            .None => "null"
+        }
+        let landed_batches_json = list_landed_merge_train_batches_json(mut st)
+        return json_ok("{\"autoMerged\":$auto_merged,\"pendingRedlines\":$pending_redlines,\"pendingRules\":$pending_rules,\"rejectedNoiseCount\":$rejected_noise$v2_briefing,\"memoryWeaveAutoSummary\":$weave_json,\"mergeTrainLandedBatches\":$landed_batches_json,\"generatedAt\":${now_ms()}}")
     }
 
     // --- Rule Steward ---

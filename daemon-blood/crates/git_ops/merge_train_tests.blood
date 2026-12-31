@@ -1,0 +1,404 @@
+namespace git_ops
+
+priv fn mk_cand(id: str, seq: u64, title: str, goal: str, deps: Vec<str>) -> MergeTrainCandidate {
+    MergeTrainCandidate {
+        card_id: id.clone(),
+        card_seq: seq,
+        card_title: title.clone(),
+        card_goal: goal.clone(),
+        worktree_path: .None,
+        branch_name: .None,
+        sandbox_mode: "git_worktree",
+        base_sha: .None,
+        risk_level: .Low,
+        risk_reasons: [],
+        depends_on_card_ids: deps.clone(),
+        external_changes: [],
+    }
+}
+
+test "merge_train DAG topological sort orders dependencies and fails fast on cycles" {
+    let c3 = mk_cand("c3", 3u64, "Card 3", "downstream", ["c1", "c2"])
+    let c2 = mk_cand("c2", 2u64, "Card 2", "middle", ["c1"])
+    let c1 = mk_cand("c1", 1u64, "Card 1", "root", [])
+
+    let ordered = topological_order_candidates([c3, c2, c1])?
+    assert ordered.len() == 3u64
+    assert ordered[0].card_id == "c1"
+    assert ordered[1].card_id == "c2"
+    assert ordered[2].card_id == "c3"
+
+    // Self-loop cycle -> Fail-Fast
+    let self_loop = mk_cand("c_self", 1u64, "Self", "loop", ["c_self"])
+    let res_self = try topological_order_candidates([self_loop])
+    assert res_self.is_err()
+
+    // Transitive cycle A -> B -> A -> Fail-Fast
+    let ca = mk_cand("ca", 1u64, "A", "a", ["cb"])
+    let cb = mk_cand("cb", 2u64, "B", "b", ["ca"])
+    let res_cyc = try topological_order_candidates([ca, cb])
+    assert res_cyc.is_err()
+}
+
+test "merge_train real Git worktree sandbox isolates main dir, semantically merges additive conflict, pauses intent conflict, lands with snapshot, and rolls back cleanly" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-mt-git-")?
+        let repo = std.path.join(tmp.path(), "repo")
+        let data_dir = std.path.join(tmp.path(), "data")
+        let wt1 = std.path.join(tmp.path(), "wt1")
+        let wt2 = std.path.join(tmp.path(), "wt2")
+        let wt3 = std.path.join(tmp.path(), "wt3")
+
+        let res = try {
+            std.sys.Fs.make_dir_all(repo) catch { e => fail GitError { command: "mkdir", message: e.path } }
+            std.sys.Fs.make_dir_all(data_dir) catch { e => fail GitError { command: "mkdir", message: e.path } }
+            let _ = run_git_ok(repo, ["init", "-b", "main"])?
+            let _ = run_git_ok(repo, ["config", "user.name", "Sol Test"])?
+            let _ = run_git_ok(repo, ["config", "user.email", "test@sol.local"])?
+
+            std.sys.write_text(std.path.join(repo, "app_settings.cfg"), "HOST=localhost\n") catch { _ => fail GitError { command: "write", message: "config" } }
+            std.sys.write_text(std.path.join(repo, "mode.txt"), "mode=standard\n") catch { _ => fail GitError { command: "write", message: "mode" } }
+            let base_sha = git_commit_all(repo, "initial")? ?? ""
+            assert !base_sha.is_empty()
+
+            // Create 3 card worktrees
+            git_create_worktree(repo, wt1, "sol/card-1", "main")?
+            git_create_worktree(repo, wt2, "sol/card-2", "main")?
+            git_create_worktree(repo, wt3, "sol/card-3", "main")?
+
+            // Card 1 adds KEY_A to app_settings.cfg and sets mode=fast
+            std.sys.write_text(std.path.join(wt1, "app_settings.cfg"), "HOST=localhost\nKEY_A=alpha\n") catch { _ => fail GitError { command: "write", message: "wt1" } }
+            std.sys.write_text(std.path.join(wt1, "mode.txt"), "mode=fast\n") catch { _ => fail GitError { command: "write", message: "wt1m" } }
+            let _ = git_commit_all(wt1, "card 1: add KEY_A")?
+
+            // Card 2 adds KEY_B to app_settings.cfg (same EOF anchor -> Git conflict, but purely additive disjoint key!)
+            std.sys.write_text(std.path.join(wt2, "app_settings.cfg"), "HOST=localhost\nKEY_B=beta\n") catch { _ => fail GitError { command: "write", message: "wt2" } }
+            let _ = git_commit_all(wt2, "card 2: add KEY_B")?
+
+            // Card 3 contradicts Card 1 on mode.txt (`mode=strict` vs `mode=fast`) -> true IntentConflict!
+            std.sys.write_text(std.path.join(wt3, "mode.txt"), "mode=strict\n") catch { _ => fail GitError { command: "write", message: "wt3" } }
+            let _ = git_commit_all(wt3, "card 3: set mode strict")?
+
+            // Build isolated Merge Train sandbox under <data_dir>/merge-trains/batch-1
+            let sb = create_merge_train_sandbox(repo, data_dir, "batch-1", .GitRepo, "main")?
+            assert sb.mode == "git_worktree"
+            assert sb.sandbox_path.contains("merge-trains/batch-1")
+
+            let c1 = MergeTrainCandidate {
+                card_id: "card_1",
+                card_seq: 1u64,
+                card_title: "Add KEY_A",
+                card_goal: "Add KEY_A configuration entry",
+                worktree_path: .Some(wt1.clone()),
+                branch_name: .Some("sol/card-1"),
+                sandbox_mode: "git_worktree",
+                base_sha: .Some(base_sha.clone()),
+                risk_level: .Low,
+                risk_reasons: [],
+                depends_on_card_ids: [],
+                external_changes: [],
+            }
+            let c2 = MergeTrainCandidate {
+                card_id: "card_2",
+                card_seq: 2u64,
+                card_title: "Add KEY_B",
+                card_goal: "Add KEY_B configuration entry",
+                worktree_path: .Some(wt2.clone()),
+                branch_name: .Some("sol/card-2"),
+                sandbox_mode: "git_worktree",
+                base_sha: .Some(base_sha.clone()),
+                risk_level: .Low,
+                risk_reasons: [],
+                depends_on_card_ids: [],
+                external_changes: [],
+            }
+            let c3 = MergeTrainCandidate {
+                card_id: "card_3",
+                card_seq: 3u64,
+                card_title: "Strict mode",
+                card_goal: "Switch mode to strict",
+                worktree_path: .Some(wt3.clone()),
+                branch_name: .Some("sol/card-3"),
+                sandbox_mode: "git_worktree",
+                base_sha: .Some(base_sha.clone()),
+                risk_level: .Low,
+                risk_reasons: [],
+                depends_on_card_ids: [],
+                external_changes: [],
+            }
+
+            let boundary = domain.default_protected_boundary()
+            let redline = domain.default_redline_config()
+
+            // Merge Card 1 -> clean merge
+            let m1 = merge_candidate_into_train(sb, c1, [], boundary, redline, false)
+            assert m1 is .Merged { .. }
+
+            // Merge Card 2 -> Git conflict semantically resolved preserving BOTH KEY_A and KEY_B!
+            let m2 = merge_candidate_into_train(sb, c2, [c1.card_goal.clone()], boundary, redline, false)
+            match m2 {
+                .Merged { semantic_resolved, .. } => assert semantic_resolved
+                _ => fail GitError { command: "merge2", message: "expected semantic additive resolution" }
+            }
+            let cfg_train = std.sys.Fs.read_text(std.path.join(sb.sandbox_path, "app_settings.cfg")) catch { _ => fail GitError { command: "read", message: "cfg" } }
+            assert cfg_train.contains("KEY_A=alpha")
+            assert cfg_train.contains("KEY_B=beta")
+
+            // Merge Card 3 -> true intent contradiction on mode= -> MUST return IntentConflict and NOT delete code!
+            let m3 = merge_candidate_into_train(sb, c3, [c1.card_goal.clone(), c2.card_goal.clone()], boundary, redline, false)
+            assert m3 is .IntentConflict { .. }
+
+            // Verify main repo working directory was NEVER mutated during train verification!
+            let main_cfg_before = std.sys.Fs.read_text(std.path.join(repo, "app_settings.cfg")) catch { _ => fail GitError { command: "read", message: "main" } }
+            assert main_cfg_before == "HOST=localhost\n"
+            assert git_head_sha(repo)? == base_sha
+
+            // Land verified batch (c1 + c2) atomically onto main & verify snapshot exists
+            let policy = domain.DeliveryPolicy { target_branch: "main", auto_commit: true, auto_push: false, open_pr: false }
+            let landed = land_merge_train_batch(sb, data_dir, ["card_1", "card_2"], [], policy, 1798720000000i64)
+            let snap_dir = match landed {
+                .Landed { snapshot_path, prev_head_sha, landed_head_sha, .. } => {
+                    assert prev_head_sha == .Some(base_sha.clone())
+                    assert landed_head_sha.is_some()
+                    assert landed_head_sha != prev_head_sha
+                    snapshot_path
+                }
+                _ => fail GitError { command: "land", message: "expected Landed outcome" }
+            }
+            assert std.sys.Fs.exists(std.path.join(snap_dir, MERGE_TRAIN_SNAPSHOT_FILE)) ?? false
+
+            let main_cfg_after = std.sys.Fs.read_text(std.path.join(repo, "app_settings.cfg")) catch { _ => fail GitError { command: "read", message: "after" } }
+            assert main_cfg_after.contains("KEY_A=alpha")
+            assert main_cfg_after.contains("KEY_B=beta")
+
+            // Clean rollback restores exact previous file contents without force-push!
+            let _rb = rollback_merge_train_batch(snap_dir)?
+            let main_cfg_rolled = std.sys.Fs.read_text(std.path.join(repo, "app_settings.cfg")) catch { _ => fail GitError { command: "read", message: "rolled" } }
+            assert main_cfg_rolled == "HOST=localhost\n"
+
+            cleanup_merge_train_sandbox(sb)
+            git_remove_worktree(repo, wt1)?
+            git_remove_worktree(repo, wt2)?
+            git_remove_worktree(repo, wt3)?
+            true
+        }
+        let _ = try tmp.close()
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("merge_train git test failed (${e.command}): ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "merge_train APFS CoW sandbox isolates plain dir, lands with snapshot, and rolls back cleanly" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-mt-apfs-")?
+        let repo = std.path.join(tmp.path(), "plain_proj")
+        let data_dir = std.path.join(tmp.path(), "data")
+        let card1_sb = std.path.join(tmp.path(), "card1_sb")
+
+        let res = try {
+            std.sys.Fs.make_dir_all(repo) catch { e => fail GitError { command: "mkdir", message: e.path } }
+            std.sys.Fs.make_dir_all(data_dir) catch { e => fail GitError { command: "mkdir", message: e.path } }
+            std.sys.write_text(std.path.join(repo, "notes.txt"), "line1\n") catch { _ => fail GitError { command: "write", message: "notes" } }
+
+            // Create card APFS sandbox & edit inside it
+            let _m = create_apfs_sandbox(repo, card1_sb)?
+            std.sys.write_text(std.path.join(card1_sb, "notes.txt"), "line1\nline2 from card1\n") catch { _ => fail GitError { command: "write", message: "sb" } }
+            std.sys.write_text(std.path.join(card1_sb, "new_feature.txt"), "brand new\n") catch { _ => fail GitError { command: "write", message: "new" } }
+
+            // Build Merge Train APFS sandbox
+            let train_sb = create_merge_train_sandbox(repo, data_dir, "apfs-b1", .PlainDir, "main")?
+            assert train_sb.mode == "apfs_sandbox"
+
+            let c1 = MergeTrainCandidate {
+                card_id: "c_apfs_1",
+                card_seq: 1u64,
+                card_title: "Update notes",
+                card_goal: "Append line2 and add new_feature",
+                worktree_path: .Some(card1_sb.clone()),
+                branch_name: .None,
+                sandbox_mode: "apfs_sandbox",
+                base_sha: .None,
+                risk_level: .Low,
+                risk_reasons: [],
+                depends_on_card_ids: [],
+                external_changes: [],
+            }
+
+            let step = merge_candidate_into_train(train_sb, c1, [], domain.default_protected_boundary(), domain.default_redline_config(), false)
+            assert step is .Merged { .. }
+
+            // Main dir still untouched before landing
+            let orig_before = std.sys.Fs.read_text(std.path.join(repo, "notes.txt")) catch { _ => fail GitError { command: "read", message: "orig" } }
+            assert orig_before == "line1\n"
+            assert !(std.sys.Fs.exists(std.path.join(repo, "new_feature.txt")) ?? true)
+
+            // Land batch & verify snapshot
+            let policy = domain.DeliveryPolicy { target_branch: "main", auto_commit: true, auto_push: false, open_pr: false }
+            let landed = land_merge_train_batch(train_sb, data_dir, ["c_apfs_1"], [], policy, 1798720001000i64)
+            let snap_dir = match landed {
+                .Landed { snapshot_path, .. } => snapshot_path
+                _ => fail GitError { command: "land", message: "expected APFS Landed" }
+            }
+            let after_land = std.sys.Fs.read_text(std.path.join(repo, "notes.txt")) catch { _ => fail GitError { command: "read", message: "after" } }
+            assert after_land == "line1\nline2 from card1\n"
+            assert std.sys.Fs.exists(std.path.join(repo, "new_feature.txt")) ?? false
+
+            // Rollback restores original file & deletes newly created file
+            let _rb = rollback_merge_train_batch(snap_dir)?
+            let after_rb = std.sys.Fs.read_text(std.path.join(repo, "notes.txt")) catch { _ => fail GitError { command: "read", message: "rb" } }
+            assert after_rb == "line1\n"
+            assert !(std.sys.Fs.exists(std.path.join(repo, "new_feature.txt")) ?? true)
+
+            cleanup_merge_train_sandbox(train_sb)
+            true
+        }
+        let _ = try tmp.close()
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("merge_train apfs test failed (${e.command}): ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "merge_train Night Shift 4-guard gate blocks any violation and allows clean verified card" {
+    let base_card = domain.Card {
+        id: "c1",
+        factory_id: "f1",
+        repo_id: "r1",
+        seq_number: 1u64,
+        title: "Clean UI tweak",
+        description: "Safe",
+        column_state: .NeedsYou,
+        assigned_role: .Some("builder"),
+        worktree_path: .None,
+        branch_name: .Some("sol/c1"),
+        sandbox_mode: .Some("git_worktree"),
+        snapshot_path: .None,
+        external_changes: [],
+        sub_repo_commits: [],
+        risk_level: .Low,
+        risk_reasons: [],
+        retry_count: 0u64,
+        base_sha: .None,
+        merge_sha: .None,
+        pr_url: .None,
+        gatekeeper_status: .Some(.Pass),
+        gatekeeper_notes: .None,
+        explicit_human_approved: false,
+        reverted: false,
+        created_at: 1000i64,
+        updated_at: 1000i64,
+    }
+    let clean_item = domain.MergeTrainItem {
+        id: "mti_1",
+        batch_id: "mt_1",
+        card_id: "c1",
+        card_seq: 1u64,
+        card_title: "Clean UI tweak",
+        order_index: 0u64,
+        status: .Verified,
+        repair_rounds_used: 0u64,
+        conflict_summary: .None,
+        conflict_decision_id: .None,
+        eviction_reason: .None,
+        verify_report_json: .None,
+        base_sha: .None,
+        merge_sha: .None,
+        updated_at: 1000i64,
+    }
+    let clean_red = RedlineScanResult { risk_level: .Low, reasons: [], file_count: 1u64, changed_lines: 5u64 }
+    let clean_compat = CompatScanResult { boundary_breaches: [], online_compat_violations: [], requires_redline: false, requires_decision_fork: false }
+
+    // All 4 guards pass -> allowed!
+    let ok = evaluate_night_shift_4_guards(base_card, clean_item, clean_red, clean_compat, true)
+    assert ok.allowed
+    assert ok.failed_guards.is_empty()
+
+    // Guard 1 fail (redline)
+    let rl_card = base_card
+    rl_card.risk_level = .HighRedline
+    let g1 = evaluate_night_shift_4_guards(rl_card, clean_item, clean_red, clean_compat, true)
+    assert !g1.allowed
+
+    // Guard 2 fail (protected boundary)
+    let bad_compat = CompatScanResult { boundary_breaches: ["src/auth"], online_compat_violations: [], requires_redline: true, requires_decision_fork: true }
+    let g2 = evaluate_night_shift_4_guards(base_card, clean_item, clean_red, bad_compat, true)
+    assert !g2.allowed
+
+    // Guard 3 fail (intent conflict)
+    let conf_item = clean_item
+    conf_item.conflict_decision_id = .Some("dec_1")
+    let g3 = evaluate_night_shift_4_guards(base_card, conf_item, clean_red, clean_compat, true)
+    assert !g3.allowed
+
+    // Guard 4 fail (verification not green)
+    let g4 = evaluate_night_shift_4_guards(base_card, clean_item, clean_red, clean_compat, false)
+    assert !g4.allowed
+}
+
+test "merge_train never auto-resolves conflict touching redline or protected boundary" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-mt-redline-conf-")?
+        let repo = std.path.join(tmp.path(), "repo")
+        let data_dir = std.path.join(tmp.path(), "data")
+        let wt1 = std.path.join(tmp.path(), "wt1")
+        let wt2 = std.path.join(tmp.path(), "wt2")
+
+        let res = try {
+            std.sys.Fs.make_dir_all(repo) catch { e => fail GitError { command: "mkdir", message: e.path } }
+            std.sys.Fs.make_dir_all(data_dir) catch { e => fail GitError { command: "mkdir", message: e.path } }
+            let _ = run_git_ok(repo, ["init", "-b", "main"])?
+            let _ = run_git_ok(repo, ["config", "user.name", "Sol Test"])?
+            let _ = run_git_ok(repo, ["config", "user.email", "test@sol.local"])?
+
+            std.sys.write_text(std.path.join(repo, ".env.sample"), "HOST=localhost\n") catch { _ => fail GitError { command: "write", message: "env" } }
+            let base_sha = git_commit_all(repo, "init")? ?? ""
+            git_create_worktree(repo, wt1, "sol/env1", "main")?
+            git_create_worktree(repo, wt2, "sol/env2", "main")?
+
+            std.sys.write_text(std.path.join(wt1, ".env.sample"), "HOST=localhost\nFOO=1\n") catch { _ => fail GitError { command: "write", message: "env1" } }
+            let _ = git_commit_all(wt1, "add FOO")?
+            std.sys.write_text(std.path.join(wt2, ".env.sample"), "HOST=localhost\nBAR=2\n") catch { _ => fail GitError { command: "write", message: "env2" } }
+            let _ = git_commit_all(wt2, "add BAR")?
+
+            let sb = create_merge_train_sandbox(repo, data_dir, "batch-env", .GitRepo, "main")?
+            let c1 = MergeTrainCandidate {
+                card_id: "e1", card_seq: 1u64, card_title: "Add FOO", card_goal: "Add FOO",
+                worktree_path: .Some(wt1.clone()), branch_name: .Some("sol/env1"), sandbox_mode: "git_worktree",
+                base_sha: .Some(base_sha.clone()), risk_level: .Low, risk_reasons: [], depends_on_card_ids: [], external_changes: [],
+            }
+            let c2 = MergeTrainCandidate {
+                card_id: "e2", card_seq: 2u64, card_title: "Add BAR", card_goal: "Add BAR",
+                worktree_path: .Some(wt2.clone()), branch_name: .Some("sol/env2"), sandbox_mode: "git_worktree",
+                base_sha: .Some(base_sha), risk_level: .Low, risk_reasons: [], depends_on_card_ids: [], external_changes: [],
+            }
+            let m1 = merge_candidate_into_train(sb, c1, [], domain.default_protected_boundary(), domain.default_redline_config(), false)
+            assert m1 is .Merged { .. }
+            let m2 = merge_candidate_into_train(sb, c2, ["Add FOO"], domain.default_protected_boundary(), domain.default_redline_config(), false)
+            match m2 {
+                .IntentConflict { touches_protected_or_redline, .. } => assert touches_protected_or_redline
+                _ => fail GitError { command: "env_conflict", message: "expected IntentConflict with touches_protected_or_redline=true" }
+            }
+            cleanup_merge_train_sandbox(sb)
+            git_remove_worktree(repo, wt1)?
+            git_remove_worktree(repo, wt2)?
+            true
+        }
+        let _ = try tmp.close()
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("redline conflict test failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}

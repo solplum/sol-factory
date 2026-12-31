@@ -151,30 +151,54 @@ pub fn default_redline_config() -> RedlineConfig {
 
 pub fn default_role_routing_config() -> RoleRoutingConfig {
     let routes: Vec<RoleRouteEntry> = [
-        RoleRouteEntry { role: "lead", engine: "agy_acp", model: "gemini-2.5-pro", effort: "high" },
-        RoleRouteEntry { role: "builder", engine: "codex", model: "codex-default", effort: "high" },
-        RoleRouteEntry { role: "prover", engine: "agy_headless", model: "gemini-2.5-flash", effort: "medium" },
-        RoleRouteEntry { role: "gatekeeper", engine: "claude", model: "claude-sonnet-4-20250514", effort: "high" },
-        RoleRouteEntry { role: "steward", engine: "zcode", model: "zcode-default", effort: "medium" },
+        RoleRouteEntry { role: "lead", engine: "agy_acp", model: "gemini-4-carbon-high", effort: "high" },
+        RoleRouteEntry { role: "builder", engine: "codex", model: "gpt-6.3-astra", effort: "high" },
+        RoleRouteEntry { role: "prover", engine: "agy_headless", model: "gemini-helium-high", effort: "high" },
+        RoleRouteEntry { role: "gatekeeper", engine: "claude", model: "opus", effort: "high" },
+        RoleRouteEntry { role: "breaker", engine: "agy_headless", model: "gemini-helium-high", effort: "high" },
+        RoleRouteEntry { role: "steward", engine: "agy_headless", model: "gemini-helium-high", effort: "high" },
     ]
     RoleRoutingConfig { routes }
 }
 
+priv fn engine_provider_family(engine: str) -> str {
+    let lower = std.text.ascii_lower_str(engine.trim())
+    match lower {
+        "agy_acp" | "agy_headless" | "agy" => "agy"
+        "codex" => "codex"
+        "claude" => "claude"
+        "zcode" => "zcode"
+        _ => lower
+    }
+}
+
+/// Complementary heterogeneous Gatekeeper selection:
+/// - Antigravity-authored -> Codex (Astra) or Claude (Opus)
+/// - Codex-authored -> Antigravity (Carbon)
+/// - Claude-authored -> Codex (Astra) or Antigravity (Carbon)
 pub fn pick_heterogeneous_gatekeeper(builder_engine: str, routing: RoleRoutingConfig) -> str {
-    let preferred = "claude"
-    for r in routing.routes {
-        if r.role == "gatekeeper" {
-            preferred = r.engine.clone()
+    let author_family = engine_provider_family(builder_engine)
+    if author_family == "codex" {
+        return "agy_headless"
+    }
+    if author_family == "agy" {
+        for r in routing.routes {
+            if r.role == "gatekeeper" {
+                let gf = engine_provider_family(r.engine)
+                if gf == "codex" || gf == "claude" {
+                    return r.engine.clone()
+                }
+            }
         }
-    }
-    if preferred != builder_engine {
-        return preferred
-    }
-    if builder_engine == "codex" {
-        return "claude"
-    }
-    if builder_engine == "claude" {
         return "codex"
+    }
+    if author_family == "claude" {
+        return "codex"
+    }
+    for r in routing.routes {
+        if r.role == "gatekeeper" && engine_provider_family(r.engine) != author_family {
+            return r.engine.clone()
+        }
     }
     "codex"
 }
@@ -191,11 +215,11 @@ pub fn compile_spec_from_prompt(
     let lead_engine = "agy_acp"
     let builder_engine = "codex"
     let prover_engine = "agy_headless"
-    let gate_engine = "claude"
-    let lead_model = "gemini-2.5-pro"
-    let builder_model = "codex-default"
-    let prover_model = "gemini-2.5-flash"
-    let gate_model = "claude-sonnet-4-20250514"
+    let gate_engine = "agy_headless"
+    let lead_model = "gemini-4-carbon-high"
+    let builder_model = "gpt-6.3-astra"
+    let prover_model = "gemini-helium-high"
+    let gate_model = "gemini-4-carbon-high"
     for r in routing.routes {
         if r.role == "lead" {
             lead_engine = r.engine.clone()

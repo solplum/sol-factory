@@ -170,6 +170,15 @@ export async function setNightShiftPowerGuard(enabled: boolean): Promise<{ activ
   return invoke<{ active: boolean }>('set_night_shift_power_guard', { enabled });
 }
 
+export async function launchCliLogin(
+  engine: 'agy' | 'codex' | 'claude',
+): Promise<{ launched: boolean; command: string }> {
+  if (!isTauriRuntime()) {
+    throw new Error(tCurrent('error.tauriCliLogin'));
+  }
+  return invoke<{ launched: boolean; command: string }>('launch_cli_login', { engine });
+}
+
 export async function listenThemesUpdated(cb: (theme?: LoadedTheme) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => undefined;

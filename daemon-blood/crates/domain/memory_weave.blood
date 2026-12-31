@@ -1,0 +1,2146 @@
+namespace domain
+
+pub const MAX_L0_GLOBAL: u64 = 12
+pub const WEEKLY_WEAVE_INTERVAL_MS: i64 = 604_800_000
+
+@derive(Eq, Show)
+pub struct MemoryWeaveError {
+    pub code: str
+    pub message: str
+}
+
+pub struct GitRevertRecord {
+    pub repo_id: str
+    pub commit_sha: str
+    pub subject: str
+    pub body: str
+    pub reverted_sha: Option<str>
+}
+
+pub struct RepoWeaveProfile {
+    pub repo_id: str
+    pub repo_root: str
+    pub stack_tags: Vec<str>
+    pub storage_scope: VerifierStorageScope
+    pub has_lint: bool
+    pub has_test: bool
+    pub has_typecheck: bool
+    pub has_verifier_skill: bool
+}
+
+pub struct WeaveCandidateInput {
+    pub rule_id: str
+    pub repo_id: Option<str>
+    pub factory_id: Option<str>
+    pub source_card_id: Option<str>
+    pub source_card_title: Option<str>
+    pub source_card_merge_sha: Option<str>
+    pub source_card_reverted: bool
+    pub source_card_had_rollback_audit: bool
+    pub source_card_reject_count: u64
+    pub source_kind: RuleSourceKind
+    pub rule_status: RuleStatus
+    pub canonical_en: str
+    pub display_zh: str
+    pub codification_level: Option<CodificationLevel>
+    pub target_file: Option<str>
+    pub wants_hardening_card: bool
+    pub wants_repo_export: bool
+    pub wants_l0_promotion: bool
+}
+
+pub struct WeaveAutoMutation {
+    pub action_kind: WeaveActionKind
+    pub target_entry_id: Option<str>
+    pub retire_entry_ids: Vec<str>
+    pub upsert_entry: Option<MemoryEntryV4>
+}
+
+pub struct WeavePlanResult {
+    pub items: Vec<WeaveDecisionItem>
+    pub auto_mutations: Vec<WeaveAutoMutation>
+    pub filtered_reverted_count: u64
+    pub auto_apply_count: u64
+    pub require_approval_count: u64
+    pub no_op_count: u64
+    pub deduped_count: u64
+    pub promoted_l1_count: u64
+    pub retired_count: u64
+    pub briefing_line_zh: str
+    pub briefing_line_en: str
+}
+
+// --- Cloning helpers for V4 structs ---
+
+pub fn clone_memory_entry_v4(e: MemoryEntryV4) -> MemoryEntryV4 {
+    let sids: Vec<str> = []
+    for s in e.source_rule_ids {
+        sids.push(s.clone())
+    }
+    let vids: Vec<str> = []
+    for r in e.verified_repo_ids {
+        vids.push(r.clone())
+    }
+    MemoryEntryV4 {
+        id: e.id.clone(),
+        scope: e.scope,
+        stack_tag: e.stack_tag.clone(),
+        repo_id: e.repo_id.clone(),
+        canonical_en: e.canonical_en.clone(),
+        display_zh: e.display_zh.clone(),
+        source_rule_ids: sids,
+        verified_repo_ids: vids,
+        status: e.status.clone(),
+        storage_path: e.storage_path.clone(),
+        created_at: e.created_at,
+        updated_at: e.updated_at,
+    }
+}
+
+pub fn clone_weave_decision_item(it: WeaveDecisionItem) -> WeaveDecisionItem {
+    let sids: Vec<str> = []
+    for s in it.source_rule_ids {
+        sids.push(s.clone())
+    }
+    let vids: Vec<str> = []
+    for r in it.verified_repo_ids {
+        vids.push(r.clone())
+    }
+    WeaveDecisionItem {
+        id: it.id.clone(),
+        bucket: it.bucket,
+        action_kind: it.action_kind,
+        target_scope: it.target_scope,
+        stack_tag: it.stack_tag.clone(),
+        repo_id: it.repo_id.clone(),
+        canonical_en: it.canonical_en.clone(),
+        display_zh: it.display_zh.clone(),
+        reason: it.reason.clone(),
+        source_rule_ids: sids,
+        verified_repo_ids: vids,
+        conflict_with_id: it.conflict_with_id.clone(),
+        replace_candidates_json: it.replace_candidates_json.clone(),
+        reverted_commit_evidence: it.reverted_commit_evidence.clone(),
+        applied: it.applied,
+        approved: it.approved,
+        chosen_replace_id: it.chosen_replace_id.clone(),
+    }
+}
+
+// --- Path Isolation Guard ---
+
+priv fn normalize_slash_path(raw: str) -> str {
+    let s = raw.trim().replace("\\", "/")
+    while s.contains("//") {
+        s = s.replace("//", "/")
+    }
+    while s.len() > 1 && s.ends_with("/") {
+        s = s[0..s.len() - 1].clone()
+    }
+    s
+}
+
+priv fn has_parent_traversal_segment(norm_path: str) -> bool {
+    for seg in norm_path.split("/") {
+        if seg == ".." {
+            return true
+        }
+    }
+    false
+}
+
+priv fn targets_forbidden_agent_home(norm_path: str) -> bool {
+    let lower = std.text.ascii_lower_str(norm_path)
+    if lower == ".gemini" || lower == ".agents" || lower == "~/.gemini" || lower == "~/.agents" {
+        return true
+    }
+    if lower.starts_with("~/.gemini/") || lower.starts_with("~/.agents/") {
+        return true
+    }
+    if lower.starts_with(".gemini/") || lower.starts_with(".agents/") {
+        return true
+    }
+    for seg in lower.split("/") {
+        if seg == ".gemini" || seg == ".agents" {
+            return true
+        }
+    }
+    false
+}
+
+/// Rejects any path that targets `~/.gemini/` or `~/.agents/` (or contains traversal).
+/// Used even for repo-interop checks so home agent directories are NEVER touched.
+pub fn assert_not_forbidden_agent_path(path: str) fails { MemoryWeaveError } {
+    let norm = normalize_slash_path(path)
+    if norm.is_empty() {
+        fail MemoryWeaveError {
+            code: "isolated_memory_path_violation",
+            message: "Memory path must not be empty",
+        }
+    }
+    if has_parent_traversal_segment(norm) {
+        fail MemoryWeaveError {
+            code: "isolated_memory_path_violation",
+            message: "Path traversal ('..') is forbidden in memory path: $path",
+        }
+    }
+    if targets_forbidden_agent_home(norm) {
+        fail MemoryWeaveError {
+            code: "isolated_memory_path_violation",
+            message: "Memory isolation violation: access to ~/.gemini/ or ~/.agents/ is strictly forbidden ($path)",
+        }
+    }
+}
+
+/// Enforces strict storage isolation: `path` must NEVER target `~/.gemini/` or `~/.agents/`,
+/// must not traverse with `..`, and must live strictly under `data_dir`.
+pub fn assert_isolated_memory_path(path: str, data_dir: str) fails { MemoryWeaveError } {
+    let norm_path = normalize_slash_path(path)
+    let norm_data = normalize_slash_path(data_dir)
+    if norm_path.is_empty() || norm_data.is_empty() {
+        fail MemoryWeaveError {
+            code: "isolated_memory_path_violation",
+            message: "Memory path and data_dir must be non-empty",
+        }
+    }
+    if has_parent_traversal_segment(norm_path) || has_parent_traversal_segment(norm_data) {
+        fail MemoryWeaveError {
+            code: "isolated_memory_path_violation",
+            message: "Path traversal ('..') is forbidden in isolated memory paths ($path)",
+        }
+    }
+    if targets_forbidden_agent_home(norm_path) || targets_forbidden_agent_home(norm_data) {
+        fail MemoryWeaveError {
+            code: "isolated_memory_path_violation",
+            message: "Memory isolation violation: path targeting ~/.gemini/ or ~/.agents/ is strictly forbidden ($path)",
+        }
+    }
+    let prefix = if norm_data == "/" { "/" } else { "$norm_data/" }
+    if norm_path != norm_data && !norm_path.starts_with(prefix) {
+        fail MemoryWeaveError {
+            code: "isolated_memory_path_violation",
+            message: "Memory path '$path' escapes isolated data_dir '$data_dir'",
+        }
+    }
+}
+
+// --- L0 Cap & Stack-Agnostic Discipline Guards ---
+
+pub fn enforce_l0_cap(current_active_l0_count: u64) fails { MemoryWeaveError } {
+    if current_active_l0_count >= MAX_L0_GLOBAL {
+        fail MemoryWeaveError {
+            code: "l0_cap_reached",
+            message: "L0 global memory hard cap reached (${current_active_l0_count}/${MAX_L0_GLOBAL}); retire or replace an existing L0 entry first",
+        }
+    }
+}
+
+priv fn is_ascii_word_ch(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn contains_token_boundary(lower: str, needle: str) -> bool {
+    let from: u64 = 0
+    let n = lower.len()
+    let m = needle.len()
+    if m == 0 || m > n {
+        return false
+    }
+    while from + m <= n {
+        let found = try lower.find_from(needle, from)
+        let .Ok(idx) = found else { return false }
+        let before_ok = if idx == 0 { true } else { !is_ascii_word_ch(lower.byte(idx - 1)) }
+        let end_idx = idx + m
+        let after_ok = if end_idx >= n { true } else { !is_ascii_word_ch(lower.byte(end_idx)) }
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+/// Detects whether a rule mentions concrete tech-stack/framework/toolchain concepts
+/// that belong in `l1_stack` instead of `l0_global`.
+/// Returns `.Some(normalized_stack_tag)` if stack-specific, `.None` if tech-stack-agnostic.
+pub fn is_stack_specific_rule(canonical_en: str, display_zh: str) -> Option<str> {
+    let combined = "${canonical_en}\n${display_zh}"
+    let lower = std.text.ascii_lower_str(combined)
+
+    let blood_kw: [str; 8] = [
+        "workspace.blood",
+        "package.blood",
+        "blood check",
+        "blood test",
+        "blood lint",
+        "bsqlite",
+        "linear struct",
+        "blood_db",
+    ]
+    for k in blood_kw {
+        if lower.contains(k) {
+            return .Some("blood")
+        }
+    }
+    if lower.contains(".blood") {
+        return .Some("blood")
+    }
+
+    let rust_kw: [str; 10] = [
+        "cargo.toml",
+        "cargo test",
+        "cargo clippy",
+        "cargo check",
+        "cargo build",
+        "rustc",
+        "rustfmt",
+        "tokio",
+        "serde",
+        "clippy",
+    ]
+    for k in rust_kw {
+        if contains_token_boundary(lower, k) || lower.contains(k) {
+            return .Some("rust")
+        }
+    }
+    if contains_token_boundary(lower, "rust") || contains_token_boundary(lower, "cargo") {
+        return .Some("rust")
+    }
+
+    let ts_react_kw: [str; 13] = [
+        "react",
+        "useeffect",
+        "usestate",
+        "usememo",
+        "usecallback",
+        "tsx",
+        "jsx",
+        "typescript",
+        "tsconfig",
+        "vite",
+        "nextjs",
+        "next.js",
+        "tailwind",
+    ]
+    for k in ts_react_kw {
+        if contains_token_boundary(lower, k) {
+            return .Some("typescript-react")
+        }
+    }
+
+    let node_kw: [str; 9] = [
+        "package.json",
+        "node_modules",
+        "pnpm",
+        "npm run",
+        "npm test",
+        "yarn",
+        "vitest",
+        "eslint",
+        "prettier",
+    ]
+    for k in node_kw {
+        if lower.contains(k) {
+            return .Some("node")
+        }
+    }
+
+    let py_kw: [str; 9] = [
+        "pyproject.toml",
+        "pytest",
+        "python",
+        "ruff",
+        "pydantic",
+        "fastapi",
+        "django",
+        "poetry",
+        "pip install",
+    ]
+    for k in py_kw {
+        if contains_token_boundary(lower, k) || lower.contains(k) {
+            return .Some("python")
+        }
+    }
+
+    let go_kw: [str; 6] = [
+        "go.mod",
+        "go test",
+        "go vet",
+        "golang",
+        "goroutine",
+        "gofmt",
+    ]
+    for k in go_kw {
+        if lower.contains(k) {
+            return .Some("go")
+        }
+    }
+
+    let swift_kw: [str; 5] = [
+        "package.swift",
+        "swiftui",
+        "xcode",
+        "xcrun",
+        "wkwebview",
+    ]
+    for k in swift_kw {
+        if lower.contains(k) {
+            return .Some("swift")
+        }
+    }
+
+    let docker_kw: [str; 4] = [
+        "dockerfile",
+        "docker-compose",
+        "docker build",
+        "containerfile",
+    ]
+    for k in docker_kw {
+        if lower.contains(k) {
+            return .Some("docker")
+        }
+    }
+
+    .None
+}
+
+/// Validates that a rule is eligible for L0 global memory:
+/// - passes Blood hard-coded safety floor
+/// - non-empty canonicalEn
+/// - strictly tech-stack-agnostic engineering discipline or communication taste
+pub fn validate_l0_eligibility(canonical_en: str, display_zh: str) fails { MemoryWeaveError } {
+    if canonical_en.trim().is_empty() {
+        fail MemoryWeaveError {
+            code: "invalid_rule",
+            message: "canonicalEn must not be empty",
+        }
+    }
+    if check_rule_safety_floor(canonical_en, display_zh) is .Some(reason) {
+        fail MemoryWeaveError {
+            code: "rule_safety_rejected",
+            message: reason,
+        }
+    }
+    if is_stack_specific_rule(canonical_en, display_zh) is .Some(tag) {
+        fail MemoryWeaveError {
+            code: "l0_stack_specific_rejected",
+            message: "L0 global memory only accepts tech-stack-agnostic discipline and taste; route '$tag'-specific rule to l1_stack",
+        }
+    }
+}
+
+// --- Normalized Stack Tags & Real Repo Stack Fingerprinting ---
+
+pub fn normalize_stack_tag(raw: str) -> str {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    if lower.is_empty() {
+        return ""
+    }
+    let clean = std.bytes.Bytes.new()
+    let prev_dash = true
+    let i: u64 = 0
+    while i < lower.len() {
+        let b = lower.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+        if ok {
+            clean.push_byte(b)
+            prev_dash = false
+        } else if (b == 45 || b == 95 || b == 32 || b == 47 || b == 46) && !prev_dash {
+            clean.push_byte(45)
+            prev_dash = true
+        }
+        i += 1
+    }
+    let slug = clean.to_str() ?? ""
+    while slug.ends_with("-") {
+        slug = slug[0..slug.len() - 1].clone()
+    }
+    match slug {
+        "ts-react" | "react-ts" | "react-typescript" | "typescript-react" | "react" | "tsx" => "typescript-react"
+        "ts" | "typescript" => "typescript"
+        "js" | "javascript" | "nodejs" | "node-js" | "node" => "node"
+        "rs" | "rustlang" | "cargo" | "rust" => "rust"
+        "py" | "py3" | "python3" | "python" => "python"
+        "golang" | "go" => "go"
+        "swift" | "swiftui" => "swift"
+        "blood" | "blood-lang" => "blood"
+        "docker" | "dockerfile" | "container" => "docker"
+        "tauri" => "tauri"
+        _ => slug
+    }
+}
+
+priv fn push_unique_tag(mut tags: Vec<str>, tag: str) {
+    let norm = normalize_stack_tag(tag)
+    if !norm.is_empty() && !tags.contains(norm) {
+        tags.push(norm)
+    }
+}
+
+priv fn path_basename(p: str) -> str {
+    let norm = normalize_slash_path(p)
+    let parts = norm.split("/")
+    if parts.is_empty() {
+        return ""
+    }
+    parts[parts.len() - 1].clone()
+}
+
+/// Deterministic stack fingerprinting from real observed repository files and manifest contents.
+/// Produces sorted, normalized stack tags (e.g. `blood`, `rust`, `typescript-react`, `node`, `python`, `go`, `swift`, `docker`).
+pub fn detect_repo_stack_fingerprint(
+    rel_files: [str],
+    package_json_text: Option<str>,
+    cargo_toml_text: Option<str>,
+    pyproject_text: Option<str>,
+) -> Vec<str> {
+    let tags: Vec<str> = []
+    let has_pkg_json = false
+    let has_tsconfig = false
+    let has_tsx_file = false
+
+    for i in 0..rel_files.len() {
+        let f = normalize_slash_path(rel_files[i])
+        let base = path_basename(f)
+        let base_lower = std.text.ascii_lower_str(base)
+        let full_lower = std.text.ascii_lower_str(f)
+
+        if base_lower == "workspace.blood" || base_lower == "package.blood" || base_lower.ends_with(".blood") {
+            push_unique_tag(mut tags, "blood")
+        }
+        if base_lower == "cargo.toml" || base_lower.ends_with(".rs") {
+            push_unique_tag(mut tags, "rust")
+        }
+        if base_lower == "tauri.conf.json" || full_lower.contains("src-tauri/cargo.toml") {
+            push_unique_tag(mut tags, "tauri")
+            push_unique_tag(mut tags, "rust")
+        }
+        if base_lower == "package.json" {
+            has_pkg_json = true
+            push_unique_tag(mut tags, "node")
+        }
+        if base_lower == "tsconfig.json" || base_lower.ends_with(".ts") {
+            has_tsconfig = true
+        }
+        if base_lower.ends_with(".tsx") || base_lower.ends_with(".jsx") {
+            has_tsx_file = true
+        }
+        if base_lower == "pyproject.toml"
+            || base_lower == "requirements.txt"
+            || base_lower == "setup.py"
+            || base_lower == "pipfile"
+            || base_lower == "poetry.lock"
+            || base_lower.ends_with(".py")
+        {
+            push_unique_tag(mut tags, "python")
+        }
+        if base_lower == "go.mod" || base_lower.ends_with(".go") {
+            push_unique_tag(mut tags, "go")
+        }
+        if base_lower == "package.swift"
+            || base_lower.ends_with(".swift")
+            || base_lower.ends_with(".xcodeproj")
+            || base_lower.ends_with(".xcworkspace")
+        {
+            push_unique_tag(mut tags, "swift")
+        }
+        if base_lower == "dockerfile"
+            || base_lower.starts_with("dockerfile.")
+            || base_lower == "containerfile"
+            || base_lower == "docker-compose.yml"
+            || base_lower == "docker-compose.yaml"
+            || base_lower == "compose.yml"
+            || base_lower == "compose.yaml"
+        {
+            push_unique_tag(mut tags, "docker")
+        }
+    }
+
+    if cargo_toml_text is .Some(ct) {
+        let ct_lower = std.text.ascii_lower_str(ct)
+        if !ct_lower.trim().is_empty() {
+            push_unique_tag(mut tags, "rust")
+        }
+        if ct_lower.contains("tauri") {
+            push_unique_tag(mut tags, "tauri")
+        }
+    }
+
+    if pyproject_text is .Some(py) {
+        if !py.trim().is_empty() {
+            push_unique_tag(mut tags, "python")
+        }
+    }
+
+    let has_react = false
+    let has_ts_dep = has_tsconfig
+    if package_json_text is .Some(pj) {
+        let pj_lower = std.text.ascii_lower_str(pj)
+        if !pj_lower.trim().is_empty() {
+            has_pkg_json = true
+            push_unique_tag(mut tags, "node")
+        }
+        if pj_lower.contains("\"react\"") || pj_lower.contains("\"react-dom\"") || pj_lower.contains("\"next\"") {
+            has_react = true
+        }
+        if pj_lower.contains("\"typescript\"") {
+            has_ts_dep = true
+        }
+        if pj_lower.contains("@tauri-apps/") {
+            push_unique_tag(mut tags, "tauri")
+        }
+    }
+
+    if has_react || has_tsx_file {
+        push_unique_tag(mut tags, "typescript-react")
+    } else if has_ts_dep && has_pkg_json {
+        push_unique_tag(mut tags, "typescript")
+    } else if has_tsconfig {
+        push_unique_tag(mut tags, "typescript")
+    }
+
+    tags.sort()
+    tags
+}
+
+/// Filters L1 stack memory packs strictly to those whose normalized stack tag appears in `repo_fingerprint`,
+/// preventing cross-stack pollution.
+pub fn filter_l1_entries_for_repo(
+    repo_fingerprint: [str],
+    all_entries: [MemoryEntryV4],
+) -> Vec<MemoryEntryV4> {
+    let norm_fp: Vec<str> = []
+    for i in 0..repo_fingerprint.len() {
+        push_unique_tag(mut norm_fp, repo_fingerprint[i])
+    }
+    let out: Vec<MemoryEntryV4> = []
+    for i in 0..all_entries.len() {
+        let e = all_entries[i]
+        if e.scope != .L1Stack || e.status != "active" {
+            continue
+        }
+        if e.stack_tag is .Some(tag) {
+            let norm = normalize_stack_tag(tag)
+            if norm_fp.contains(norm) {
+                out.push(clone_memory_entry_v4(e))
+            }
+        }
+    }
+    out
+}
+
+// --- L2 Zero-Pollution Storage Boundary ---
+
+@derive(Copy, Eq, Show)
+pub struct RepoAgentsPresence {
+    pub has_agents_md: bool
+    pub has_agents_skills: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct RepoCodificationFlags {
+    pub has_lint: bool
+    pub has_test: bool
+    pub has_typecheck: bool
+    pub has_verifier_skill: bool
+}
+
+pub fn resolve_l2_storage_scope(presence: RepoAgentsPresence) -> VerifierStorageScope {
+    if presence.has_agents_md || presence.has_agents_skills {
+        .RepoInterop
+    } else {
+        .FactoryPrivate
+    }
+}
+
+pub fn sanitize_id_segment(raw: str) -> str fails { MemoryWeaveError } {
+    let t = raw.trim()
+    if t.is_empty() || t.contains("..") || t.contains("/") || t.contains("\\") {
+        fail MemoryWeaveError {
+            code: "invalid_path_segment",
+            message: "Unsafe or empty identifier segment rejected: '$raw'",
+        }
+    }
+    t.clone()
+}
+
+/// Resolves L2 project rules storage path:
+/// - `<data_dir>/projects/<repo-id>/rules.md` (zero pollution) unless the repo already has `AGENTS.md` or `.agents/skills/`.
+/// - `<repo_root>/AGENTS.md` when repo already opted into `AGENTS.md` or `.agents/skills/`.
+pub fn resolve_l2_rules_path(
+    data_dir: str,
+    repo_id: str,
+    repo_root: str,
+    presence: RepoAgentsPresence,
+) -> (VerifierStorageScope, str) fails { MemoryWeaveError } {
+    let scope = resolve_l2_storage_scope(presence)
+    match scope {
+        .RepoInterop => {
+            assert_not_forbidden_agent_path(repo_root)?
+            let p = std.path.join(repo_root, "AGENTS.md")
+            assert_not_forbidden_agent_path(p)?
+            (.RepoInterop, p)
+        }
+        .FactoryPrivate => {
+            let safe_id = sanitize_id_segment(repo_id)?
+            let p = std.path.join(data_dir, "projects/$safe_id/rules.md")
+            assert_isolated_memory_path(p, data_dir)?
+            (.FactoryPrivate, p)
+        }
+    }
+}
+
+// --- Weekly Auto-Weave Schedule Helper ---
+
+pub fn should_run_weekly_weave(last_completed_ms: Option<i64>, now_ms: i64) -> bool {
+    match last_completed_ms {
+        .None => true
+        .Some(last) => {
+            if now_ms < last {
+                false
+            } else {
+                (now_ms - last) >= WEEKLY_WEAVE_INTERVAL_MS
+            }
+        }
+    }
+}
+
+// --- Dual-Source Git Revert / Ghost Lesson Filter ---
+
+priv fn is_revert_generic_word(w: str) -> bool {
+    match w {
+        "revert" | "reverts" | "reverted" | "rollback" | "rollbacks" | "rolled"
+        | "back" | "commit" | "feat" | "fix" | "chore" | "docs" | "refactor"
+        | "test" | "tests" | "update" | "change" | "changes" | "add" | "added"
+        | "remove" | "removed" | "always" | "never" | "must" | "should"
+        | "before" | "after" | "when" | "with" | "from" | "into" | "that"
+        | "this" | "rule" | "rules" | "code" | "file" | "files" | "repo"
+        | "merge" | "branch" | "card" | "use" | "using" | "avoid" | "keep"
+        | "ensure" | "require" | "prefer" | "allow" | "enable" | "disable" => true
+        _ => false
+    }
+}
+
+priv fn extract_substantive_terms(raw: str) -> Vec<str> {
+    let lower = std.text.ascii_lower_str(raw)
+    let out: Vec<str> = []
+    let cur = ""
+    let i: u64 = 0
+    let n = lower.len()
+    while i < n {
+        let b = lower.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 97 && b <= 122) {
+            cur.push(lower[i..i + 1])
+            i += 1
+        } else {
+            if cur.len() >= 3 && !is_revert_generic_word(cur) {
+                let stemmed = if cur.len() >= 4 && cur.ends_with("s") && !cur.ends_with("ss") {
+                    cur[0..cur.len() - 1].clone()
+                } else {
+                    cur.clone()
+                }
+                if !out.contains(stemmed) {
+                    out.push(stemmed)
+                }
+            }
+            cur = ""
+            i += 1
+        }
+    }
+    if cur.len() >= 3 && !is_revert_generic_word(cur) {
+        let stemmed = if cur.len() >= 4 && cur.ends_with("s") && !cur.ends_with("ss") {
+            cur[0..cur.len() - 1].clone()
+        } else {
+            cur.clone()
+        }
+        if !out.contains(stemmed) {
+            out.push(stemmed)
+        }
+    }
+    out
+}
+
+priv fn sha_matches_prefix(a: str, b: str) -> bool {
+    let sa = std.text.ascii_lower_str(a.trim())
+    let sb = std.text.ascii_lower_str(b.trim())
+    if sa.len() < 7 || sb.len() < 7 {
+        return false
+    }
+    sa.starts_with(sb) || sb.starts_with(sa)
+}
+
+/// Parses `This reverts commit <sha>.` from a git revert commit body.
+pub fn parse_reverted_sha_from_body(body: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(body)
+    let marker = "this reverts commit "
+    if (try lower.find(marker)) is .Ok(idx) {
+        let start = idx + marker.len()
+        let end = start
+        while end < body.len() {
+            let b = body.byte(end)
+            let is_hex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+            if is_hex {
+                end += 1
+            } else {
+                break
+            }
+        }
+        if end >= start + 7 {
+            return .Some(body[start..end].clone())
+        }
+    }
+    .None
+}
+
+/// Dual-source verification against card history AND real git revert commits.
+/// Returns `.Some(reverted_commit_evidence)` when the candidate is a ghost lesson whose
+/// motivating change was reverted.
+pub fn detect_reverted_ghost_lesson(
+    cand: WeaveCandidateInput,
+    git_reverts: [GitRevertRecord],
+) -> Option<str> {
+    if cand.rule_status == .Reverted {
+        return .Some("rule ${cand.rule_id} status is reverted")
+    }
+
+    let cand_terms = extract_substantive_terms(cand.canonical_en)
+    let card_title_terms: Vec<str> = match cand.source_card_title {
+        .Some(t) => extract_substantive_terms(t)
+        .None => []
+    }
+
+    for i in 0..git_reverts.len() {
+        let rev = git_reverts[i]
+        let same_repo = match cand.repo_id {
+            .Some(rid) => rid == rev.repo_id
+            .None => true
+        }
+        if !same_repo {
+            continue
+        }
+
+        // 1. Exact motivating commit SHA match
+        if cand.source_card_merge_sha is .Some(msha) {
+            if rev.reverted_sha is .Some(rsha) {
+                if sha_matches_prefix(msha, rsha) {
+                    return .Some("git revert ${rev.commit_sha} reverted motivating commit $msha (${rev.subject})")
+                }
+            }
+            if msha.len() >= 7 && (rev.body.contains(msha) || rev.subject.contains(msha)) {
+                return .Some("git revert ${rev.commit_sha} references motivating commit $msha (${rev.subject})")
+            }
+        }
+
+        // 2. Source card title matches reverted commit subject
+        let rev_terms = extract_substantive_terms(rev.subject)
+        if !card_title_terms.is_empty() && !rev_terms.is_empty() {
+            let shared_title: u64 = 0
+            for j in 0..card_title_terms.len() {
+                if rev_terms.contains(card_title_terms[j]) {
+                    shared_title += 1
+                }
+            }
+            if shared_title >= 2 && shared_title * 2 >= rev_terms.len() {
+                return .Some("git revert ${rev.commit_sha} reverted card change (${rev.subject})")
+            }
+        }
+
+        // 3. Rule substantive terms strongly match a reverted commit subject in the same repo
+        if !cand_terms.is_empty() && !rev_terms.is_empty() {
+            let shared_rule: u64 = 0
+            for j in 0..cand_terms.len() {
+                if rev_terms.contains(cand_terms[j]) {
+                    shared_rule += 1
+                }
+            }
+            if shared_rule >= 3 || (shared_rule >= 2 && shared_rule * 2 >= rev_terms.len()) {
+                return .Some("git revert ${rev.commit_sha} invalidated lesson (${rev.subject})")
+            }
+        }
+    }
+
+    // 4. Factory card rollback history (when motivating card itself was rolled back)
+    if (cand.source_card_reverted || cand.source_card_had_rollback_audit) && cand.source_kind != .PostMergeRollback {
+        let cid = cand.source_card_id ?? "unknown"
+        return .Some("source card $cid was rolled back in factory history")
+    }
+
+    .None
+}
+
+// --- Synonym Dedupe, Antonym Conflict & Codification Detection ---
+
+priv fn canonical_synonym(word: str) -> str {
+    let w = if word.len() >= 4 && word.ends_with("s") && !word.ends_with("ss") {
+        word[0..word.len() - 1].clone()
+    } else {
+        word.clone()
+    }
+    match w {
+        "execute" | "invoke" | "trigger" | "run" => "run"
+        "verify" | "validate" | "check" | "confirm" => "verify"
+        "land" | "landing" | "merge" | "merging" | "merged" => "merge"
+        "prior" | "before" => "before"
+        "prevent" | "forbid" | "ban" | "prohibit" | "avoid" | "never" => "never"
+        "enforce" | "require" | "ensure" | "must" | "always" => "always"
+        "mock" | "stub" | "fake" => "mock"
+        "revert" | "rollback" => "revert"
+        "spec" | "test" | "unittest" => "test"
+        "format" | "lint" | "linter" => "lint"
+        "change" | "diff" | "edit" | "patch" => "change"
+        "keep" | "maintain" | "preserve" => "keep"
+        "small" | "minimal" | "focused" | "concise" => "minimal"
+        _ => w
+    }
+}
+
+priv fn is_synonym_stopword(w: str) -> bool {
+    match w {
+        "a" | "an" | "the" | "to" | "of" | "in" | "on" | "at" | "by" | "for"
+        | "and" | "or" | "is" | "are" | "be" | "as" | "it" | "its" | "that"
+        | "this" | "with" | "from" | "into" | "than" | "then" | "when" | "if"
+        | "our" | "your" | "their" | "all" | "any" | "do" | "not" | "no" => true
+        _ => false
+    }
+}
+
+priv fn synonym_tokens(text: str) -> Vec<str> {
+    let lower = std.text.ascii_lower_str(text)
+    let out: Vec<str> = []
+    let cur = ""
+    let i: u64 = 0
+    while i < lower.len() {
+        let b = lower.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 97 && b <= 122) {
+            cur.push(lower[i..i + 1])
+            i += 1
+        } else {
+            if cur.len() >= 2 && !is_synonym_stopword(cur) {
+                let c = canonical_synonym(cur)
+                if !out.contains(c) {
+                    out.push(c)
+                }
+            }
+            cur = ""
+            i += 1
+        }
+    }
+    if cur.len() >= 2 && !is_synonym_stopword(cur) {
+        let c = canonical_synonym(cur)
+        if !out.contains(c) {
+            out.push(c)
+        }
+    }
+    out
+}
+
+priv fn has_negative_directive(text: str) -> bool {
+    let lower = std.text.ascii_lower_str(text)
+    let negs: [str; 12] = [
+        "never",
+        "avoid",
+        "forbid",
+        "forbidden",
+        "ban",
+        "prohibit",
+        "disallow",
+        "do not",
+        "don't",
+        "must not",
+        "should not",
+        "without",
+    ]
+    for k in negs {
+        if contains_token_boundary(lower, k) || lower.contains(k) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn extract_numeric_tokens(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= 48 && b <= 57 {
+            cur.push(text[i..i + 1])
+        } else if !cur.is_empty() {
+            out.push(cur.clone())
+            cur = ""
+        }
+        i += 1
+    }
+    if !cur.is_empty() {
+        out.push(cur)
+    }
+    out
+}
+
+/// Checks if two rules express the same engineering rule (exact or synonym paraphrase)
+/// without ever conflating opposite-polarity rules or rules with differing numeric thresholds.
+pub fn are_rules_synonymous(a: str, b: str) -> bool {
+    if detect_obvious_conflict(a, [b.clone()]).is_some() {
+        return false
+    }
+    if has_negative_directive(a) != has_negative_directive(b) {
+        return false
+    }
+    let nums_a = extract_numeric_tokens(a)
+    let nums_b = extract_numeric_tokens(b)
+    if nums_a != nums_b {
+        return false
+    }
+    if detect_duplicate_rule(a, [b.clone()]).is_some() {
+        return true
+    }
+    let ta = synonym_tokens(a)
+    let tb = synonym_tokens(b)
+    if ta.len() < 3 || tb.len() < 3 {
+        return false
+    }
+    let inter: u64 = 0
+    for i in 0..ta.len() {
+        if tb.contains(ta[i]) {
+            inter += 1
+        }
+    }
+    let union_sz = ta.len() + tb.len() - inter
+    let min_sz = if ta.len() < tb.len() { ta.len() } else { tb.len() }
+    union_sz > 0 && (inter * 100 >= union_sz * 60 || (min_sz >= 4 && inter * 100 >= min_sz * 75))
+}
+
+priv fn detect_antonym_pair_conflict(a: str, b: str) -> Option<str> {
+    let la = std.text.ascii_lower_str(a)
+    let lb = std.text.ascii_lower_str(b)
+    let pairs: [(str, str); 6] = [
+        ("tabs", "spaces"),
+        ("rebase", "squash"),
+        ("single quote", "double quote"),
+        ("semicolon", "no semicolon"),
+        ("snake_case", "camelcase"),
+        ("named export", "default export"),
+    ]
+    for pair in pairs {
+        let (x, y) = pair
+        if (la.contains(x) && lb.contains(y)) || (la.contains(y) && lb.contains(x)) {
+            return .Some("Mutually exclusive preference conflict ($x vs $y)")
+        }
+    }
+    .None
+}
+
+/// Checks whether candidate rule conflicts with any existing active memory entry.
+/// Returns `.Some((existing_entry_id, conflict_summary))`.
+pub fn find_conflicting_entry(
+    canonical_en: str,
+    existing_entries: [MemoryEntryV4],
+    target_scope: MemoryScope,
+    stack_tag: Option<str>,
+    repo_id: Option<str>,
+) -> Option<(str, str)> {
+    for i in 0..existing_entries.len() {
+        let ex = existing_entries[i]
+        if ex.status != "active" {
+            continue
+        }
+        // Only compare entries within the same domain (L0 compares with everything;
+        // L1 compares with L0 and same stack; L2 compares with L0, matching stack, or same repo).
+        let same_domain = match ex.scope {
+            .L0Global => true
+            .L1Stack => match target_scope {
+                .L0Global => true
+                .L1Stack | .L2Project => match (ex.stack_tag, stack_tag) {
+                    (.Some(a), .Some(b)) => normalize_stack_tag(a) == normalize_stack_tag(b)
+                    _ => true
+                }
+            }
+            .L2Project => match (ex.repo_id, repo_id) {
+                (.Some(a), .Some(b)) => a == b
+                _ => target_scope == .L0Global
+            }
+        }
+        if !same_domain {
+            continue
+        }
+        if detect_obvious_conflict(canonical_en, [ex.canonical_en.clone()]) is .Some((_line, summary)) {
+            return .Some((ex.id.clone(), summary))
+        }
+        if detect_antonym_pair_conflict(canonical_en, ex.canonical_en) is .Some(summary) {
+            return .Some((ex.id.clone(), summary))
+        }
+    }
+    .None
+}
+
+priv fn is_verifier_skill_covered(lower_line: str) -> bool {
+    let kw: [str; 8] = [
+        "verify-",
+        "verifier skill",
+        "smoke test",
+        "launch doctor drive",
+        "e2e verification",
+        "before/after video",
+        "visual verification",
+        "run verify app",
+    ]
+    for k in kw {
+        if lower_line.contains(k) {
+            return true
+        }
+    }
+    false
+}
+
+/// Checks if a prose rule is already deterministically codified by real repo tooling
+/// (lintCommand, testCommand, typecheck, redline config, or verify-<app> verifier skill).
+pub fn detect_codified_prose_reason(
+    canonical_en: str,
+    flags: RepoCodificationFlags,
+    redline_patterns: [str],
+) -> Option<str> {
+    let md_line = "- $canonical_en\n"
+    let audit = audit_prose_fat(
+        "weave",
+        "rules.md",
+        md_line,
+        flags.has_lint,
+        flags.has_test,
+        flags.has_typecheck,
+        redline_patterns,
+        0,
+    )
+    if !audit.items.is_empty() {
+        return .Some("${audit.items[0].covered_by}: ${audit.items[0].reason}")
+    }
+    let lower = std.text.ascii_lower_str(canonical_en)
+    if flags.has_verifier_skill && is_verifier_skill_covered(lower) {
+        return .Some("verify_skill: Verification step is already codified in verify-<app>/SKILL.md")
+    }
+    .None
+}
+
+priv fn is_one_off_complaint(canonical_en: str, display_zh: str) -> bool {
+    let trimmed = canonical_en.trim()
+    if trimmed.is_empty() {
+        return true
+    }
+    let lower = std.text.ascii_lower_str(trimmed)
+    let noise_phrases: [str; 12] = [
+        "too slow",
+        "looks ugly",
+        "ugly",
+        "annoying",
+        "i hate",
+        "fix this",
+        "broken again",
+        "wtf",
+        "meh",
+        "weird",
+        "bad vibes",
+        "just this once",
+    ]
+    let terms = extract_substantive_terms(trimmed)
+    for np in noise_phrases {
+        if lower.contains(np) && terms.len() < 4 {
+            return true
+        }
+    }
+    let zh_noise: [str; 5] = [
+        "太丑了",
+        "看着难受",
+        "随手改一下",
+        "临时改",
+        "就这一次",
+    ]
+    for zn in zh_noise {
+        if display_zh.contains(zn) && terms.len() < 4 {
+            return true
+        }
+    }
+    // Very short non-directive fragment (< 3 words)
+    let word_count: u64 = 0
+    for tok in trimmed.split(" ") {
+        if !tok.trim().is_empty() {
+            word_count += 1
+        }
+    }
+    word_count < 3
+}
+
+// --- JSON encoding helper for replaceCandidates inside domain ---
+
+priv fn dom_j_str(s: str) -> str {
+    std.json.encode(s)
+}
+
+priv fn dom_j_opt_str(o: Option<str>) -> str {
+    match o {
+        .Some(s) => std.json.encode(s)
+        .None => "null"
+    }
+}
+
+priv fn dom_j_str_arr(xs: [str]) -> str {
+    let out = "["
+    let first = true
+    for i in 0..xs.len() {
+        if !first { out.push(",") }
+        out.push(dom_j_str(xs[i]))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn encode_memory_entry_v4_json(e: MemoryEntryV4) -> str {
+    let out = "{"
+    out.push("\"id\":${dom_j_str(e.id)},")
+    out.push("\"scope\":${dom_j_str(memory_scope_to_wire(e.scope))},")
+    out.push("\"stackTag\":${dom_j_opt_str(e.stack_tag)},")
+    out.push("\"repoId\":${dom_j_opt_str(e.repo_id)},")
+    out.push("\"canonicalEn\":${dom_j_str(e.canonical_en)},")
+    out.push("\"displayZh\":${dom_j_str(e.display_zh)},")
+    out.push("\"sourceRuleIds\":${dom_j_str_arr(e.source_rule_ids.view_of())},")
+    out.push("\"verifiedRepoIds\":${dom_j_str_arr(e.verified_repo_ids.view_of())},")
+    out.push("\"status\":${dom_j_str(e.status)},")
+    out.push("\"storagePath\":${dom_j_str(e.storage_path)},")
+    out.push("\"createdAt\":${e.created_at},")
+    out.push("\"updatedAt\":${e.updated_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_memory_entries_v4_json(xs: [MemoryEntryV4]) -> str {
+    let out = "["
+    let first = true
+    for i in 0..xs.len() {
+        if !first { out.push(",") }
+        out.push(encode_memory_entry_v4_json(xs[i]))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+// --- Core 3-Bucket Memory Weaving Engine ---
+
+priv struct CandidateCluster {
+    pub canonical_en: str
+    pub display_zh: str
+    pub source_rule_ids: Vec<str>
+    pub verified_repo_ids: Vec<str>
+    pub repo_ids_all: Vec<str>
+    pub primary_repo_id: Option<str>
+    pub wants_hardening_card: bool
+    pub wants_repo_export: bool
+    pub wants_l0_promotion: bool
+}
+
+priv fn clone_cluster(c: CandidateCluster) -> CandidateCluster {
+    let sids: Vec<str> = []
+    for s in c.source_rule_ids { sids.push(s.clone()) }
+    let vids: Vec<str> = []
+    for v in c.verified_repo_ids { vids.push(v.clone()) }
+    let aids: Vec<str> = []
+    for a in c.repo_ids_all { aids.push(a.clone()) }
+    CandidateCluster {
+        canonical_en: c.canonical_en.clone(),
+        display_zh: c.display_zh.clone(),
+        source_rule_ids: sids,
+        verified_repo_ids: vids,
+        repo_ids_all: aids,
+        primary_repo_id: c.primary_repo_id.clone(),
+        wants_hardening_card: c.wants_hardening_card,
+        wants_repo_export: c.wants_repo_export,
+        wants_l0_promotion: c.wants_l0_promotion,
+    }
+}
+
+priv fn find_repo_profile(profiles: [RepoWeaveProfile], repo_id: str) -> Option<RepoWeaveProfile> {
+    for i in 0..profiles.len() {
+        if profiles[i].repo_id == repo_id {
+            let p = profiles[i]
+            let tags: Vec<str> = []
+            for t in p.stack_tags {
+                tags.push(t.clone())
+            }
+            return .Some(RepoWeaveProfile {
+                repo_id: p.repo_id.clone(),
+                repo_root: p.repo_root.clone(),
+                stack_tags: tags,
+                storage_scope: p.storage_scope,
+                has_lint: p.has_lint,
+                has_test: p.has_test,
+                has_typecheck: p.has_typecheck,
+                has_verifier_skill: p.has_verifier_skill,
+            })
+        }
+    }
+    .None
+}
+
+priv fn shared_stack_tag_for_repos(
+    repo_ids: [str],
+    profiles: [RepoWeaveProfile],
+    canonical_en: str,
+    display_zh: str,
+) -> Option<str> {
+    if repo_ids.is_empty() {
+        return is_stack_specific_rule(canonical_en, display_zh)
+    }
+    // Prefer an explicit stack tag detected in the rule text if all repos carry it.
+    let rule_hint = is_stack_specific_rule(canonical_en, display_zh)
+    let first_tags: Vec<str> = []
+    if find_repo_profile(profiles, repo_ids[0]) is .Some(p0) {
+        for t in p0.stack_tags {
+            first_tags.push(t.clone())
+        }
+    }
+    let common: Vec<str> = []
+    for i in 0..first_tags.len() {
+        let tag = first_tags[i]
+        let in_all = true
+        let r_idx: u64 = 1
+        while r_idx < repo_ids.len() {
+            if find_repo_profile(profiles, repo_ids[r_idx]) is .Some(pr) {
+                if !pr.stack_tags.contains(tag) {
+                    in_all = false
+                    break
+                }
+            } else {
+                in_all = false
+                break
+            }
+            r_idx += 1
+        }
+        if in_all {
+            common.push(tag.clone())
+        }
+    }
+    if rule_hint is .Some(h) {
+        if common.contains(h) {
+            return .Some(h)
+        }
+    }
+    if !common.is_empty() {
+        // Prefer more specific stack tag over generic "node" when both exist (e.g. typescript-react > node).
+        for c in common {
+            if c != "node" {
+                return .Some(c.clone())
+            }
+        }
+        return .Some(common[0].clone())
+    }
+    .None
+}
+
+priv fn find_synonymous_existing_entry(
+    canonical_en: str,
+    existing_entries: [MemoryEntryV4],
+) -> Option<MemoryEntryV4> {
+    for i in 0..existing_entries.len() {
+        let ex = existing_entries[i]
+        if ex.status != "active" {
+            continue
+        }
+        if are_rules_synonymous(canonical_en, ex.canonical_en) {
+            return .Some(clone_memory_entry_v4(ex))
+        }
+    }
+    .None
+}
+
+priv fn merge_unique_vecs(a: [str], b: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..a.len() {
+        if !a[i].is_empty() && !out.contains(a[i]) {
+            out.push(a[i].clone())
+        }
+    }
+    for j in 0..b.len() {
+        if !b[j].is_empty() && !out.contains(b[j]) {
+            out.push(b[j].clone())
+        }
+    }
+    out
+}
+
+priv fn build_briefing_lines(
+    auto_apply_count: u64,
+    deduped_count: u64,
+    promoted_l1_count: u64,
+    retired_count: u64,
+    require_approval_count: u64,
+    no_op_count: u64,
+) -> (str, str) {
+    if auto_apply_count > 0 {
+        let zh = "自动编织完成 ${auto_apply_count} 项记忆更新（去重合并 ${deduped_count}、晋升技术栈 ${promoted_l1_count}、退役已固化 ${retired_count}），已保留完整快照支持一键撤销。"
+        let en = "Auto-wove ${auto_apply_count} memory update(s) (${deduped_count} deduped, ${promoted_l1_count} promoted to L1 stack, ${retired_count} retired as codified); full snapshot saved for one-click Undo."
+        (zh, en)
+    } else if require_approval_count > 0 {
+        let zh = "本次编织无自动写入，有 ${require_approval_count} 项高影响变更待你拍板（静默过滤 ${no_op_count} 条噪音）。"
+        let en = "No automatic memory changes; ${require_approval_count} high-impact item(s) await your approval (${no_op_count} noise item(s) silently filtered)."
+        (zh, en)
+    } else {
+        let zh = "记忆库保持整洁，本次编织无变更（静默过滤 ${no_op_count} 条噪音）。"
+        let en = "Memory store is clean; no changes needed (${no_op_count} noise item(s) silently filtered)."
+        (zh, en)
+    }
+}
+
+/// Runs the deterministic Blood 3-bucket Cross-Project Memory Weaving planner:
+/// 1. Retires existing active prose entries already codified by real lint/test/typecheck/redline/verify-<app> config (`auto_apply` / `RetireCodified`).
+/// 2. Deduplicates redundant synonym active entries (`auto_apply` / `DedupeMerge`).
+/// 3. Evaluates every candidate against Blood safety floor (`RejectSafetyFloor`), dual-source git revert / card rollback history (`RejectReverted`), and one-off noise (`RejectOneOff`).
+/// 4. Clusters equivalent cross-repo candidates and routes into `auto_apply`, `require_approval`, or silent `no_op`.
+pub fn plan_memory_weave(
+    run_id: str,
+    data_dir: str,
+    candidates: [WeaveCandidateInput],
+    existing_entries: [MemoryEntryV4],
+    repo_profiles: [RepoWeaveProfile],
+    git_reverts: [GitRevertRecord],
+    redline_patterns: [str],
+    now_ms: i64,
+) -> WeavePlanResult {
+    let items: Vec<WeaveDecisionItem> = []
+    let auto_mutations: Vec<WeaveAutoMutation> = []
+    let filtered_reverted_count: u64 = 0
+    let auto_apply_count: u64 = 0
+    let require_approval_count: u64 = 0
+    let no_op_count: u64 = 0
+    let deduped_count: u64 = 0
+    let promoted_l1_count: u64 = 0
+    let retired_count: u64 = 0
+    let item_seq: u64 = 0
+
+    // Collect active L0 entries so PromoteL0Global populates replaceCandidates when L0 is at cap (12).
+    let active_l0_entries: Vec<MemoryEntryV4> = []
+    for i in 0..existing_entries.len() {
+        if existing_entries[i].scope == .L0Global && existing_entries[i].status == "active" {
+            active_l0_entries.push(clone_memory_entry_v4(existing_entries[i]))
+        }
+    }
+    let l0_replace_json = if active_l0_entries.len() >= MAX_L0_GLOBAL {
+        encode_memory_entries_v4_json(active_l0_entries.view_of())
+    } else {
+        "[]"
+    }
+
+    // Aggregate repo tooling flags across profiles for global/stack codification checks.
+    let any_lint = false
+    let any_test = false
+    let any_typecheck = false
+    let any_verifier = false
+    for i in 0..repo_profiles.len() {
+        if repo_profiles[i].has_lint { any_lint = true }
+        if repo_profiles[i].has_test { any_test = true }
+        if repo_profiles[i].has_typecheck { any_typecheck = true }
+        if repo_profiles[i].has_verifier_skill { any_verifier = true }
+    }
+
+    // Track entries retired in Pass 1/2 so later passes don't double-process them.
+    let retired_existing_ids: Vec<str> = []
+
+    // Pass 1: Retire existing active prose entries already codified by real repo lint/test/typecheck/redline/verify-<app>.
+    for i in 0..existing_entries.len() {
+        let ex = existing_entries[i]
+        if ex.status != "active" {
+            continue
+        }
+        let flags = match ex.repo_id {
+            .Some(rid) => match find_repo_profile(repo_profiles, rid) {
+                .Some(p) => RepoCodificationFlags {
+                    has_lint: p.has_lint,
+                    has_test: p.has_test,
+                    has_typecheck: p.has_typecheck,
+                    has_verifier_skill: p.has_verifier_skill,
+                }
+                .None => RepoCodificationFlags {
+                    has_lint: any_lint,
+                    has_test: any_test,
+                    has_typecheck: any_typecheck,
+                    has_verifier_skill: any_verifier,
+                }
+            }
+            .None => RepoCodificationFlags {
+                has_lint: any_lint,
+                has_test: any_test,
+                has_typecheck: any_typecheck,
+                has_verifier_skill: any_verifier,
+            }
+        }
+        if detect_codified_prose_reason(ex.canonical_en, flags, redline_patterns) is .Some(reason) {
+            item_seq += 1
+            let item_id = "${run_id}_item_${item_seq}"
+            retired_existing_ids.push(ex.id.clone())
+            auto_apply_count += 1
+            retired_count += 1
+            let retired_entry = clone_memory_entry_v4(ex)
+            retired_entry.status = "retired"
+            retired_entry.updated_at = now_ms
+            auto_mutations.push(WeaveAutoMutation {
+                action_kind: .RetireCodified,
+                target_entry_id: .Some(ex.id.clone()),
+                retire_entry_ids: [ex.id.clone()],
+                upsert_entry: .Some(retired_entry),
+            })
+            items.push(WeaveDecisionItem {
+                id: item_id,
+                bucket: .AutoApply,
+                action_kind: .RetireCodified,
+                target_scope: ex.scope,
+                stack_tag: ex.stack_tag.clone(),
+                repo_id: ex.repo_id.clone(),
+                canonical_en: ex.canonical_en.clone(),
+                display_zh: ex.display_zh.clone(),
+                reason: "Retired prose rule already codified by tooling ($reason)",
+                source_rule_ids: ex.source_rule_ids.clone(),
+                verified_repo_ids: ex.verified_repo_ids.clone(),
+                conflict_with_id: .None,
+                replace_candidates_json: "[]",
+                reverted_commit_evidence: .None,
+                applied: true,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+        }
+    }
+
+    // Pass 2: Deduplicate synonymous existing active entries within the same scope & stackTag.
+    for i in 0..existing_entries.len() {
+        let a = existing_entries[i]
+        if a.status != "active" || retired_existing_ids.contains(a.id) {
+            continue
+        }
+        let j = i + 1
+        while j < existing_entries.len() {
+            let b = existing_entries[j]
+            if b.status == "active" && !retired_existing_ids.contains(b.id) && a.scope == b.scope && a.stack_tag == b.stack_tag && a.repo_id == b.repo_id {
+                if are_rules_synonymous(a.canonical_en, b.canonical_en) {
+                    item_seq += 1
+                    let item_id = "${run_id}_item_${item_seq}"
+                    retired_existing_ids.push(b.id.clone())
+                    auto_apply_count += 1
+                    deduped_count += 1
+                    let merged = clone_memory_entry_v4(a)
+                    merged.source_rule_ids = merge_unique_vecs(a.source_rule_ids.view_of(), b.source_rule_ids.view_of())
+                    merged.verified_repo_ids = merge_unique_vecs(a.verified_repo_ids.view_of(), b.verified_repo_ids.view_of())
+                    merged.updated_at = now_ms
+                    auto_mutations.push(WeaveAutoMutation {
+                        action_kind: .DedupeMerge,
+                        target_entry_id: .Some(a.id.clone()),
+                        retire_entry_ids: [b.id.clone()],
+                        upsert_entry: .Some(clone_memory_entry_v4(merged)),
+                    })
+                    items.push(WeaveDecisionItem {
+                        id: item_id,
+                        bucket: .AutoApply,
+                        action_kind: .DedupeMerge,
+                        target_scope: a.scope,
+                        stack_tag: a.stack_tag.clone(),
+                        repo_id: a.repo_id.clone(),
+                        canonical_en: a.canonical_en.clone(),
+                        display_zh: a.display_zh.clone(),
+                        reason: "Merged duplicate synonym memory entry '${b.id}' into '${a.id}'",
+                        source_rule_ids: merged.source_rule_ids,
+                        verified_repo_ids: merged.verified_repo_ids,
+                        conflict_with_id: .None,
+                        replace_candidates_json: "[]",
+                        reverted_commit_evidence: .None,
+                        applied: true,
+                        approved: .None,
+                        chosen_replace_id: .None,
+                    })
+                }
+            }
+            j += 1
+        }
+    }
+
+    // Pass 3: Deterministic pre-filter on candidates (safety floor -> git revert ghost check -> one-off noise),
+    // and cluster surviving candidates by semantic equivalence.
+    let clusters: Vec<CandidateCluster> = []
+
+    for i in 0..candidates.len() {
+        let cand = candidates[i]
+        let zh_display = if cand.display_zh.trim().is_empty() {
+            cand.canonical_en.clone()
+        } else {
+            cand.display_zh.clone()
+        }
+
+        // 3a. Blood hard-coded safety floor (ALWAYS overrides everything)
+        if check_rule_safety_floor(cand.canonical_en, zh_display) is .Some(safety_reason) {
+            item_seq += 1
+            no_op_count += 1
+            items.push(WeaveDecisionItem {
+                id: "${run_id}_item_${item_seq}",
+                bucket: .NoOp,
+                action_kind: .RejectSafetyFloor,
+                target_scope: .L2Project,
+                stack_tag: .None,
+                repo_id: cand.repo_id.clone(),
+                canonical_en: cand.canonical_en.clone(),
+                display_zh: zh_display,
+                reason: safety_reason,
+                source_rule_ids: [cand.rule_id.clone()],
+                verified_repo_ids: [],
+                conflict_with_id: .None,
+                replace_candidates_json: "[]",
+                reverted_commit_evidence: .None,
+                applied: false,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+            continue
+        }
+
+        // 3b. Dual-source git revert / card rollback ghost-lesson filter
+        if detect_reverted_ghost_lesson(cand, git_reverts) is .Some(ev) {
+            item_seq += 1
+            no_op_count += 1
+            filtered_reverted_count += 1
+            items.push(WeaveDecisionItem {
+                id: "${run_id}_item_${item_seq}",
+                bucket: .NoOp,
+                action_kind: .RejectReverted,
+                target_scope: .L2Project,
+                stack_tag: .None,
+                repo_id: cand.repo_id.clone(),
+                canonical_en: cand.canonical_en.clone(),
+                display_zh: zh_display,
+                reason: "Ghost lesson filtered: motivating change was reverted ($ev)",
+                source_rule_ids: [cand.rule_id.clone()],
+                verified_repo_ids: [],
+                conflict_with_id: .None,
+                replace_candidates_json: "[]",
+                reverted_commit_evidence: .Some(ev),
+                applied: false,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+            continue
+        }
+
+        // 3c. One-off complaint / non-actionable noise
+        if is_one_off_complaint(cand.canonical_en, zh_display) {
+            item_seq += 1
+            no_op_count += 1
+            items.push(WeaveDecisionItem {
+                id: "${run_id}_item_${item_seq}",
+                bucket: .NoOp,
+                action_kind: .RejectOneOff,
+                target_scope: .L2Project,
+                stack_tag: .None,
+                repo_id: cand.repo_id.clone(),
+                canonical_en: cand.canonical_en.clone(),
+                display_zh: zh_display,
+                reason: "Filtered one-off complaint or non-actionable fragment",
+                source_rule_ids: [cand.rule_id.clone()],
+                verified_repo_ids: [],
+                conflict_with_id: .None,
+                replace_candidates_json: "[]",
+                reverted_commit_evidence: .None,
+                applied: false,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+            continue
+        }
+
+        // Cluster equivalent candidates across repos (never merging opposite-polarity rules).
+        let merged_into_idx: Option<u64> = .None
+        for c_idx in 0..clusters.len() {
+            if are_rules_synonymous(cand.canonical_en, clusters[c_idx].canonical_en) {
+                merged_into_idx = .Some(c_idx)
+                break
+            }
+        }
+        if merged_into_idx is .Some(idx) {
+            let cl = clone_cluster(clusters[idx])
+            if !cl.source_rule_ids.contains(cand.rule_id) {
+                cl.source_rule_ids.push(cand.rule_id.clone())
+            }
+            if cand.repo_id is .Some(rid) {
+                if !rid.is_empty() && !cl.repo_ids_all.contains(rid) {
+                    cl.repo_ids_all.push(rid.clone())
+                }
+                if !rid.is_empty() && cand.rule_status != .Rejected && !cl.verified_repo_ids.contains(rid) {
+                    cl.verified_repo_ids.push(rid.clone())
+                }
+            }
+            if cand.wants_hardening_card { cl.wants_hardening_card = true }
+            if cand.wants_repo_export { cl.wants_repo_export = true }
+            if cand.wants_l0_promotion { cl.wants_l0_promotion = true }
+            if !contains_cjk(cl.display_zh) && contains_cjk(zh_display) {
+                cl.display_zh = zh_display.clone()
+            }
+            clusters[idx] = cl
+        } else {
+            let v_repos: Vec<str> = []
+            let a_repos: Vec<str> = []
+            if cand.repo_id is .Some(rid) {
+                if !rid.is_empty() {
+                    a_repos.push(rid.clone())
+                    if cand.rule_status != .Rejected {
+                        v_repos.push(rid.clone())
+                    }
+                }
+            }
+            clusters.push(CandidateCluster {
+                canonical_en: cand.canonical_en.trim().clone(),
+                display_zh: zh_display,
+                source_rule_ids: [cand.rule_id.clone()],
+                verified_repo_ids: v_repos,
+                repo_ids_all: a_repos,
+                primary_repo_id: cand.repo_id.clone(),
+                wants_hardening_card: cand.wants_hardening_card,
+                wants_repo_export: cand.wants_repo_export,
+                wants_l0_promotion: cand.wants_l0_promotion,
+            })
+        }
+    }
+
+    // Build live list of non-retired existing entries for Pass 4 comparisons.
+    let live_existing: Vec<MemoryEntryV4> = []
+    for i in 0..existing_entries.len() {
+        let ex = existing_entries[i]
+        if ex.status == "active" && !retired_existing_ids.contains(ex.id) {
+            live_existing.push(clone_memory_entry_v4(ex))
+        }
+    }
+
+    // Pass 4: Route each surviving candidate cluster into the 3 buckets.
+    for i in 0..clusters.len() {
+        let cl = clone_cluster(clusters[i])
+        let shared_stack = shared_stack_tag_for_repos(
+            cl.verified_repo_ids.view_of(),
+            repo_profiles,
+            cl.canonical_en,
+            cl.display_zh,
+        )
+        let rule_stack_hint = is_stack_specific_rule(cl.canonical_en, cl.display_zh)
+
+        // 4a. Check conflict against existing active memory entries -> ALWAYS require_approval
+        let probe_scope = if cl.wants_l0_promotion {
+            MemoryScope.L0Global
+        } else if shared_stack.is_some() && cl.verified_repo_ids.len() >= 2 {
+            MemoryScope.L1Stack
+        } else {
+            MemoryScope.L2Project
+        }
+        if find_conflicting_entry(
+            cl.canonical_en,
+            live_existing.view_of(),
+            probe_scope,
+            shared_stack,
+            cl.primary_repo_id,
+        ) is .Some((conflict_id, conflict_summary)) {
+            item_seq += 1
+            require_approval_count += 1
+            items.push(WeaveDecisionItem {
+                id: "${run_id}_item_${item_seq}",
+                bucket: .RequireApproval,
+                action_kind: .ResolveConflict,
+                target_scope: probe_scope,
+                stack_tag: shared_stack.clone(),
+                repo_id: cl.primary_repo_id.clone(),
+                canonical_en: cl.canonical_en.clone(),
+                display_zh: cl.display_zh.clone(),
+                reason: "Same-domain conflict with existing memory '$conflict_id': $conflict_summary",
+                source_rule_ids: cl.source_rule_ids,
+                verified_repo_ids: cl.verified_repo_ids,
+                conflict_with_id: .Some(conflict_id),
+                replace_candidates_json: "[]",
+                reverted_commit_evidence: .None,
+                applied: false,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+            continue
+        }
+
+        // 4b. Check if candidate itself is already codified by repo tooling -> no_op / RejectCovered
+        let p_flags = match cl.primary_repo_id {
+            .Some(rid) => match find_repo_profile(repo_profiles, rid) {
+                .Some(p) => RepoCodificationFlags {
+                    has_lint: p.has_lint,
+                    has_test: p.has_test,
+                    has_typecheck: p.has_typecheck,
+                    has_verifier_skill: p.has_verifier_skill,
+                }
+                .None => RepoCodificationFlags {
+                    has_lint: any_lint,
+                    has_test: any_test,
+                    has_typecheck: any_typecheck,
+                    has_verifier_skill: any_verifier,
+                }
+            }
+            .None => RepoCodificationFlags {
+                has_lint: any_lint,
+                has_test: any_test,
+                has_typecheck: any_typecheck,
+                has_verifier_skill: any_verifier,
+            }
+        }
+        if detect_codified_prose_reason(cl.canonical_en, p_flags, redline_patterns) is .Some(cod_reason) {
+            item_seq += 1
+            no_op_count += 1
+            items.push(WeaveDecisionItem {
+                id: "${run_id}_item_${item_seq}",
+                bucket: .NoOp,
+                action_kind: .RejectCovered,
+                target_scope: .L2Project,
+                stack_tag: shared_stack.clone(),
+                repo_id: cl.primary_repo_id.clone(),
+                canonical_en: cl.canonical_en.clone(),
+                display_zh: cl.display_zh.clone(),
+                reason: "Already codified deterministically by repo tooling ($cod_reason)",
+                source_rule_ids: cl.source_rule_ids,
+                verified_repo_ids: cl.verified_repo_ids,
+                conflict_with_id: .None,
+                replace_candidates_json: "[]",
+                reverted_commit_evidence: .None,
+                applied: false,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+            continue
+        }
+
+        // 4c. Check if already covered by or synonymous with an existing active entry
+        if find_synonymous_existing_entry(cl.canonical_en, live_existing.view_of()) is .Some(ex) {
+            let has_new_rule = for sr in cl.source_rule_ids {
+                if !ex.source_rule_ids.contains(sr) {
+                    break true
+                }
+            } else {
+                false
+            }
+            let has_new_meta = if has_new_rule {
+                true
+            } else {
+                for vr in cl.verified_repo_ids {
+                    if !ex.verified_repo_ids.contains(vr) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+            }
+            if has_new_meta {
+                item_seq += 1
+                auto_apply_count += 1
+                deduped_count += 1
+                let updated = clone_memory_entry_v4(ex)
+                updated.source_rule_ids = merge_unique_vecs(ex.source_rule_ids.view_of(), cl.source_rule_ids.view_of())
+                updated.verified_repo_ids = merge_unique_vecs(ex.verified_repo_ids.view_of(), cl.verified_repo_ids.view_of())
+                updated.updated_at = now_ms
+                auto_mutations.push(WeaveAutoMutation {
+                    action_kind: .DedupeMerge,
+                    target_entry_id: .Some(ex.id.clone()),
+                    retire_entry_ids: [],
+                    upsert_entry: .Some(clone_memory_entry_v4(updated)),
+                })
+                items.push(WeaveDecisionItem {
+                    id: "${run_id}_item_${item_seq}",
+                    bucket: .AutoApply,
+                    action_kind: .DedupeMerge,
+                    target_scope: ex.scope,
+                    stack_tag: ex.stack_tag.clone(),
+                    repo_id: ex.repo_id.clone(),
+                    canonical_en: ex.canonical_en.clone(),
+                    display_zh: ex.display_zh.clone(),
+                    reason: "Merged synonym candidate into existing memory entry '${ex.id}'",
+                    source_rule_ids: updated.source_rule_ids,
+                    verified_repo_ids: updated.verified_repo_ids,
+                    conflict_with_id: .None,
+                    replace_candidates_json: "[]",
+                    reverted_commit_evidence: .None,
+                    applied: true,
+                    approved: .None,
+                    chosen_replace_id: .None,
+                })
+            } else {
+                item_seq += 1
+                no_op_count += 1
+                items.push(WeaveDecisionItem {
+                    id: "${run_id}_item_${item_seq}",
+                    bucket: .NoOp,
+                    action_kind: .RejectCovered,
+                    target_scope: ex.scope,
+                    stack_tag: ex.stack_tag.clone(),
+                    repo_id: ex.repo_id.clone(),
+                    canonical_en: cl.canonical_en.clone(),
+                    display_zh: cl.display_zh.clone(),
+                    reason: "Already covered by active memory entry '${ex.id}'",
+                    source_rule_ids: cl.source_rule_ids,
+                    verified_repo_ids: cl.verified_repo_ids,
+                    conflict_with_id: .None,
+                    replace_candidates_json: "[]",
+                    reverted_commit_evidence: .None,
+                    applied: false,
+                    approved: .None,
+                    chosen_replace_id: .None,
+                })
+            }
+            continue
+        }
+
+        // 4d. First-time export of private project asset into a clean business repo -> require_approval
+        if cl.wants_repo_export {
+            let is_private_repo = match cl.primary_repo_id {
+                .Some(rid) => match find_repo_profile(repo_profiles, rid) {
+                    .Some(p) => p.storage_scope == .FactoryPrivate
+                    .None => true
+                }
+                .None => true
+            }
+            if is_private_repo {
+                item_seq += 1
+                require_approval_count += 1
+                items.push(WeaveDecisionItem {
+                    id: "${run_id}_item_${item_seq}",
+                    bucket: .RequireApproval,
+                    action_kind: .ExportPrivateAsset,
+                    target_scope: .L2Project,
+                    stack_tag: .None,
+                    repo_id: cl.primary_repo_id.clone(),
+                    canonical_en: cl.canonical_en.clone(),
+                    display_zh: cl.display_zh.clone(),
+                    reason: "First-time export of factory-private project rule into a clean business repository requires explicit approval",
+                    source_rule_ids: cl.source_rule_ids,
+                    verified_repo_ids: cl.verified_repo_ids,
+                    conflict_with_id: .None,
+                    replace_candidates_json: "[]",
+                    reverted_commit_evidence: .None,
+                    applied: false,
+                    approved: .None,
+                    chosen_replace_id: .None,
+                })
+                continue
+            }
+        }
+
+        // 4e. Spawning a hardening card touching a business repo -> require_approval
+        if cl.wants_hardening_card {
+            item_seq += 1
+            require_approval_count += 1
+            items.push(WeaveDecisionItem {
+                id: "${run_id}_item_${item_seq}",
+                bucket: .RequireApproval,
+                action_kind: .SpawnHardeningCard,
+                target_scope: .L2Project,
+                stack_tag: shared_stack.clone(),
+                repo_id: cl.primary_repo_id.clone(),
+                canonical_en: cl.canonical_en.clone(),
+                display_zh: cl.display_zh.clone(),
+                reason: "Spawning a hardening task card touching a business repository requires human approval",
+                source_rule_ids: cl.source_rule_ids,
+                verified_repo_ids: cl.verified_repo_ids,
+                conflict_with_id: .None,
+                replace_candidates_json: "[]",
+                reverted_commit_evidence: .None,
+                applied: false,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+            continue
+        }
+
+        // 4f. L0 Global Promotion -> ALWAYS require_approval (populates replaceCandidates if L0 == 12)
+        let cross_stack_agnostic = rule_stack_hint.is_none()
+            && cl.verified_repo_ids.len() >= 2
+            && shared_stack.is_none()
+        let explicit_l0_agnostic = cl.wants_l0_promotion && rule_stack_hint.is_none()
+        if cross_stack_agnostic || explicit_l0_agnostic {
+            item_seq += 1
+            require_approval_count += 1
+            let cap_note = if active_l0_entries.len() >= MAX_L0_GLOBAL {
+                " (L0 is at 12/12 cap; select a replaceCandidate slot to swap)"
+            } else {
+                ""
+            }
+            items.push(WeaveDecisionItem {
+                id: "${run_id}_item_${item_seq}",
+                bucket: .RequireApproval,
+                action_kind: .PromoteL0Global,
+                target_scope: .L0Global,
+                stack_tag: .None,
+                repo_id: .None,
+                canonical_en: cl.canonical_en.clone(),
+                display_zh: cl.display_zh.clone(),
+                reason: "Cross-stack discipline rule verified across ${cl.verified_repo_ids.len()} repo(s) proposed for L0 global memory$cap_note",
+                source_rule_ids: cl.source_rule_ids,
+                verified_repo_ids: cl.verified_repo_ids,
+                conflict_with_id: .None,
+                replace_candidates_json: l0_replace_json.clone(),
+                reverted_commit_evidence: .None,
+                applied: false,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+            continue
+        }
+
+        // 4g. >=2 same-stack repos verified + zero conflict -> Auto-promote to L1 Stack pack!
+        if cl.verified_repo_ids.len() >= 2 {
+            if shared_stack is .Some(tag) {
+                item_seq += 1
+                auto_apply_count += 1
+                promoted_l1_count += 1
+                let entry_id = "mem_l1_${tag}_${run_id}_${item_seq}"
+                let storage_path = std.path.join(data_dir, "memory/stacks/$tag.md")
+                let new_entry = MemoryEntryV4 {
+                    id: entry_id.clone(),
+                    scope: .L1Stack,
+                    stack_tag: .Some(tag.clone()),
+                    repo_id: .None,
+                    canonical_en: cl.canonical_en.clone(),
+                    display_zh: cl.display_zh.clone(),
+                    source_rule_ids: cl.source_rule_ids.clone(),
+                    verified_repo_ids: cl.verified_repo_ids.clone(),
+                    status: "active",
+                    storage_path,
+                    created_at: now_ms,
+                    updated_at: now_ms,
+                }
+                live_existing.push(clone_memory_entry_v4(new_entry))
+                auto_mutations.push(WeaveAutoMutation {
+                    action_kind: .PromoteL1Stack,
+                    target_entry_id: .Some(entry_id),
+                    retire_entry_ids: [],
+                    upsert_entry: .Some(new_entry),
+                })
+                items.push(WeaveDecisionItem {
+                    id: "${run_id}_item_${item_seq}",
+                    bucket: .AutoApply,
+                    action_kind: .PromoteL1Stack,
+                    target_scope: .L1Stack,
+                    stack_tag: .Some(tag.clone()),
+                    repo_id: .None,
+                    canonical_en: cl.canonical_en.clone(),
+                    display_zh: cl.display_zh.clone(),
+                    reason: "Verified across ${cl.verified_repo_ids.len()} '$tag' repos with zero conflict; auto-promoted to L1 stack pack",
+                    source_rule_ids: cl.source_rule_ids,
+                    verified_repo_ids: cl.verified_repo_ids,
+                    conflict_with_id: .None,
+                    replace_candidates_json: "[]",
+                    reverted_commit_evidence: .None,
+                    applied: true,
+                    approved: .None,
+                    chosen_replace_id: .None,
+                })
+                continue
+            }
+        }
+
+        // 4h. Multiple synonym candidate rules collapsed inside the same repo -> DedupeMerge (auto_apply)
+        if cl.source_rule_ids.len() >= 2 {
+            item_seq += 1
+            auto_apply_count += 1
+            deduped_count += 1
+            let storage_path = match cl.primary_repo_id {
+                .Some(rid) => match find_repo_profile(repo_profiles, rid) {
+                    .Some(p) => match p.storage_scope {
+                        .RepoInterop => std.path.join(p.repo_root, "AGENTS.md")
+                        .FactoryPrivate => std.path.join(data_dir, "projects/$rid/rules.md")
+                    }
+                    .None => std.path.join(data_dir, "projects/$rid/rules.md")
+                }
+                .None => std.path.join(data_dir, "memory/l0-global.md")
+            }
+            let entry_id = "mem_l2_${run_id}_${item_seq}"
+            let new_entry = MemoryEntryV4 {
+                id: entry_id.clone(),
+                scope: .L2Project,
+                stack_tag: shared_stack.clone(),
+                repo_id: cl.primary_repo_id.clone(),
+                canonical_en: cl.canonical_en.clone(),
+                display_zh: cl.display_zh.clone(),
+                source_rule_ids: cl.source_rule_ids.clone(),
+                verified_repo_ids: cl.verified_repo_ids.clone(),
+                status: "active",
+                storage_path,
+                created_at: now_ms,
+                updated_at: now_ms,
+            }
+            live_existing.push(clone_memory_entry_v4(new_entry))
+            auto_mutations.push(WeaveAutoMutation {
+                action_kind: .DedupeMerge,
+                target_entry_id: .Some(entry_id),
+                retire_entry_ids: [],
+                upsert_entry: .Some(new_entry),
+            })
+            items.push(WeaveDecisionItem {
+                id: "${run_id}_item_${item_seq}",
+                bucket: .AutoApply,
+                action_kind: .DedupeMerge,
+                target_scope: .L2Project,
+                stack_tag: shared_stack.clone(),
+                repo_id: cl.primary_repo_id.clone(),
+                canonical_en: cl.canonical_en.clone(),
+                display_zh: cl.display_zh.clone(),
+                reason: "Deduplicated and merged ${cl.source_rule_ids.len()} synonymous candidate rules",
+                source_rule_ids: cl.source_rule_ids,
+                verified_repo_ids: cl.verified_repo_ids,
+                conflict_with_id: .None,
+                replace_candidates_json: "[]",
+                reverted_commit_evidence: .None,
+                applied: true,
+                approved: .None,
+                chosen_replace_id: .None,
+            })
+            continue
+        }
+
+        // 4i. Single-repo uncorroborated candidate -> silent no_op (RejectSingleRepo)
+        item_seq += 1
+        no_op_count += 1
+        items.push(WeaveDecisionItem {
+            id: "${run_id}_item_${item_seq}",
+            bucket: .NoOp,
+            action_kind: .RejectSingleRepo,
+            target_scope: .L2Project,
+            stack_tag: shared_stack,
+            repo_id: cl.primary_repo_id.clone(),
+            canonical_en: cl.canonical_en.clone(),
+            display_zh: cl.display_zh.clone(),
+            reason: "Single-repo rule lacks cross-repo corroboration; kept silent to avoid noise",
+            source_rule_ids: cl.source_rule_ids,
+            verified_repo_ids: cl.verified_repo_ids,
+            conflict_with_id: .None,
+            replace_candidates_json: "[]",
+            reverted_commit_evidence: .None,
+            applied: false,
+            approved: .None,
+            chosen_replace_id: .None,
+        })
+    }
+
+    let (briefing_line_zh, briefing_line_en) = build_briefing_lines(
+        auto_apply_count,
+        deduped_count,
+        promoted_l1_count,
+        retired_count,
+        require_approval_count,
+        no_op_count,
+    )
+
+    WeavePlanResult {
+        items,
+        auto_mutations,
+        filtered_reverted_count,
+        auto_apply_count,
+        require_approval_count,
+        no_op_count,
+        deduped_count,
+        promoted_l1_count,
+        retired_count,
+        briefing_line_zh,
+        briefing_line_en,
+    }
+}

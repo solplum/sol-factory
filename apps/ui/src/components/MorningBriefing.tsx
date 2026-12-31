@@ -3,10 +3,13 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  GitBranch,
   RotateCcw,
   ShieldAlert,
   Sparkles,
   Sunrise,
+  TrainFront,
+  Undo2,
 } from 'lucide-react';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
 import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
@@ -18,6 +21,7 @@ import {
   localizeRuleReason,
   localizeVerdict,
 } from '@/i18n';
+import { localizeMergeTrainBatchStatus } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { EvidenceTier } from '@/types';
@@ -44,9 +48,13 @@ export function MorningBriefing() {
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
   const resolveDecisionFork = useFactoryStore((s) => s.resolveDecisionFork);
+  const undoWeaveRun = useFactoryStore((s) => s.undoWeaveRun);
+  const rollbackMergeTrainBatch = useFactoryStore((s) => s.rollbackMergeTrainBatch);
 
   const [noiseOpen, setNoiseOpen] = useState(false);
   const [resolvingDecisionId, setResolvingDecisionId] = useState<string | null>(null);
+  const [undoingWeave, setUndoingWeave] = useState(false);
+  const [rollingBackBatchId, setRollingBackBatchId] = useState<string | null>(null);
 
   if (!briefing) {
     return (
@@ -59,12 +67,23 @@ export function MorningBriefing() {
   const pendingDecisions = (briefing.pendingDecisions ?? []).filter((d) => d.status === 'pending');
   const nightShiftTrail = briefing.nightShiftTrail ?? [];
   const nightShiftPredicates = briefing.nightShiftPredicates ?? [];
+  const weaveSummary = briefing.memoryWeaveAutoSummary ?? null;
+  const landedBatches = briefing.mergeTrainLandedBatches ?? [];
   const hasDecisions = pendingDecisions.length > 0;
   const hasNightShift = nightShiftTrail.length > 0 || nightShiftPredicates.length > 0;
   const hasRedlines = briefing.pendingRedlines.length > 0;
   const hasRules = briefing.pendingRules.length > 0;
   const hasAutoMerged = briefing.autoMerged.length > 0;
-  const allClear = !hasRedlines && !hasRules && !hasAutoMerged && !hasDecisions && !hasNightShift;
+  const hasWeaveSummary = Boolean(weaveSummary);
+  const hasLandedBatches = landedBatches.length > 0;
+  const allClear =
+    !hasRedlines &&
+    !hasRules &&
+    !hasAutoMerged &&
+    !hasDecisions &&
+    !hasNightShift &&
+    !hasWeaveSummary &&
+    !hasLandedBatches;
 
   return (
     <div className="h-full overflow-y-auto px-6 py-6">
@@ -93,6 +112,113 @@ export function MorningBriefing() {
             </p>
           </div>
         </div>
+
+        {weaveSummary && (
+          <div
+            data-testid="briefing-auto-weave-summary"
+            className="forge-surface flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-primary)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-primary)]">
+                <Sparkles className="h-3 w-3" />
+                {t('v4.briefing.autoWeaveLabel')}
+              </span>
+              <span className="truncate text-[var(--text-primary)]">
+                {locale === 'zh-CN' ? weaveSummary.lineZh : weaveSummary.lineEn}
+              </span>
+            </div>
+
+            {weaveSummary.reverted ? (
+              <span
+                data-testid="briefing-weave-reverted"
+                className="shrink-0 rounded-full bg-[var(--bg-pill)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
+              >
+                {t('v4.briefing.weaveReverted')}
+              </span>
+            ) : (
+              weaveSummary.canUndo && (
+                <button
+                  type="button"
+                  data-testid="briefing-weave-undo-btn"
+                  disabled={undoingWeave}
+                  onClick={async () => {
+                    setUndoingWeave(true);
+                    try {
+                      await undoWeaveRun(weaveSummary.runId);
+                    } finally {
+                      setUndoingWeave(false);
+                    }
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20 disabled:opacity-45"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  <span>{t('v4.briefing.weaveUndoBtn')}</span>
+                </button>
+              )
+            )}
+          </div>
+        )}
+
+        {hasLandedBatches && (
+          <section data-testid="briefing-merge-train-landed" className="space-y-2.5">
+            <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              <TrainFront className="h-3.5 w-3.5 text-[var(--color-success)]" />
+              {t('v4.briefing.landedTrainsHeading', { count: landedBatches.length })}
+            </h2>
+            <div className="space-y-2">
+              {landedBatches.map((batch) => (
+                <div
+                  key={batch.id}
+                  data-testid={`briefing-landed-batch-${batch.id}`}
+                  className="forge-surface flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                        <GitBranch className="h-3 w-3 text-[var(--color-success)]" />
+                        {batch.targetBranch}
+                      </span>
+                      <span className="rounded-full bg-[var(--color-success)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--color-success)]">
+                        {localizeMergeTrainBatchStatus(locale, batch.status)}
+                      </span>
+                      <span className="tabular-nums text-[11px] text-[var(--text-secondary)]">
+                        {t('v4.briefing.batchSummary', {
+                          landed: batch.landedCount,
+                          evicted: batch.evictedCount,
+                        })}
+                      </span>
+                    </div>
+                    {batch.snapshotPath && (
+                      <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                        {t('v4.briefing.snapshotReady')} · {batch.snapshotPath}
+                      </div>
+                    )}
+                  </div>
+
+                  {batch.status === 'landed' && (
+                    <button
+                      type="button"
+                      data-testid={`briefing-batch-rollback-${batch.id}`}
+                      disabled={rollingBackBatchId === batch.id}
+                      onClick={async () => {
+                        setRollingBackBatchId(batch.id);
+                        try {
+                          await rollbackMergeTrainBatch(batch.id);
+                        } finally {
+                          setRollingBackBatchId(null);
+                        }
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20 disabled:opacity-45"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>{t('v4.briefing.rollbackBatchBtn')}</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {allClear && (
           <div

@@ -1,0 +1,801 @@
+namespace db
+
+pub struct MemoryStore {
+    pub db: bsqlite.Database
+    pub data_dir: str
+    pub db_path: str
+}
+
+priv fn mem_map_err(e: bsqlite.Error) -> DbError {
+    match e {
+        .Sql { at } => DbError { message: "Memory SQLite SQL error at byte $at" }
+        .Io => DbError { message: "Memory SQLite IO error" }
+        .Truncated => DbError { message: "Memory SQLite file truncated" }
+        .Corrupt => DbError { message: "Memory SQLite database corrupt" }
+        .InvalidHeader => DbError { message: "Memory SQLite invalid header" }
+        .Unsupported => DbError { message: "Memory SQLite unsupported feature" }
+        .NotFound => DbError { message: "Memory SQLite row or object not found" }
+        .Usage => DbError { message: "Memory SQLite usage error" }
+        .Ambiguous => DbError { message: "Memory SQLite ambiguous reference" }
+        .IntegerOverflow => DbError { message: "Memory SQLite integer overflow" }
+        .ResourceLimit => DbError { message: "Memory SQLite resource limit" }
+        .Full => DbError { message: "Memory SQLite database full" }
+        .BrokenPipe => DbError { message: "Memory SQLite broken pipe" }
+        .Busy => DbError { message: "Memory SQLite database busy" }
+        .Constraint => DbError { message: "Memory SQLite constraint violation" }
+        .Mismatch => DbError { message: "Memory SQLite type mismatch" }
+        .Transaction => DbError { message: "Memory SQLite transaction error" }
+        .UnseededRandom => DbError { message: "Memory SQLite unseeded random" }
+    }
+}
+
+priv fn mem_weave_err(e: domain.MemoryWeaveError) -> DbError {
+    DbError { message: "${e.code}: ${e.message}" }
+}
+
+priv fn mem_io_err(ctx: str, e: std.sys.IoError) -> DbError {
+    DbError { message: "$ctx (${e.path})" }
+}
+
+priv fn mem_j_str_array(xs: [str]) -> str {
+    let out = "["
+    let first = true
+    for i in 0..xs.len() {
+        if !first { out.push(",") }
+        out.push(std.json.encode(xs[i]))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+priv fn mem_parse_str_array(raw: str) -> Vec<str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "[]" {
+        return []
+    }
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            if (try el.as_str()) is .Ok(s) {
+                out.push(s)
+            }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn mem_parse_str_array_field(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if (c.opt_field(key) ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            let next_opt = cur.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                if (try el.as_str()) is .Ok(s) {
+                    out.push(s)
+                }
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+// --- Isolated Path Resolution Helpers (NEVER touch ~/.gemini/ or ~/.agents/) ---
+
+pub fn memory_root_dir(data_dir: str) -> str fails { DbError } {
+    let p = std.path.join(data_dir, "memory")
+    domain.assert_isolated_memory_path(p, data_dir) catch { e => fail mem_weave_err(e) }
+    p
+}
+
+pub fn memory_db_path(data_dir: str) -> str fails { DbError } {
+    let p = std.path.join(data_dir, "memory/memory.db")
+    domain.assert_isolated_memory_path(p, data_dir) catch { e => fail mem_weave_err(e) }
+    p
+}
+
+pub fn l0_global_md_path(data_dir: str) -> str fails { DbError } {
+    let p = std.path.join(data_dir, "memory/l0-global.md")
+    domain.assert_isolated_memory_path(p, data_dir) catch { e => fail mem_weave_err(e) }
+    p
+}
+
+pub fn l1_stacks_dir(data_dir: str) -> str fails { DbError } {
+    let p = std.path.join(data_dir, "memory/stacks")
+    domain.assert_isolated_memory_path(p, data_dir) catch { e => fail mem_weave_err(e) }
+    p
+}
+
+pub fn l1_stack_md_path(data_dir: str, stack_tag: str) -> str fails { DbError } {
+    let norm = domain.normalize_stack_tag(stack_tag)
+    if norm.is_empty() {
+        fail DbError { message: "invalid_stack_tag: stackTag must not be empty" }
+    }
+    let p = std.path.join(data_dir, "memory/stacks/$norm.md")
+    domain.assert_isolated_memory_path(p, data_dir) catch { e => fail mem_weave_err(e) }
+    p
+}
+
+pub fn l2_private_rules_path(data_dir: str, repo_id: str) -> str fails { DbError } {
+    let safe_id = domain.sanitize_id_segment(repo_id) catch { e => fail mem_weave_err(e) }
+    let p = std.path.join(data_dir, "projects/$safe_id/rules.md")
+    domain.assert_isolated_memory_path(p, data_dir) catch { e => fail mem_weave_err(e) }
+    p
+}
+
+pub fn weave_snapshot_dir(data_dir: str, run_id: str) -> str fails { DbError } {
+    let safe_id = domain.sanitize_id_segment(run_id) catch { e => fail mem_weave_err(e) }
+    let p = std.path.join(data_dir, "memory/snapshots/$safe_id")
+    domain.assert_isolated_memory_path(p, data_dir) catch { e => fail mem_weave_err(e) }
+    p
+}
+
+// --- Open / Close / Schema Init ---
+
+priv fn init_memory_v4_schema(mut ms: MemoryStore) needs { std.sys.Fs } fails { DbError } {
+    let stmts: [str; 4] = [
+        "CREATE TABLE IF NOT EXISTS memory_entries_v4 (id TEXT PRIMARY KEY, scope TEXT NOT NULL, stack_tag TEXT, repo_id TEXT, canonical_en TEXT NOT NULL, display_zh TEXT NOT NULL, source_rule_ids TEXT NOT NULL DEFAULT '[]', verified_repo_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', storage_path TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_memory_entries_v4_scope ON memory_entries_v4 (scope, status)",
+        "CREATE INDEX IF NOT EXISTS idx_memory_entries_v4_stack ON memory_entries_v4 (stack_tag)",
+        "CREATE INDEX IF NOT EXISTS idx_memory_entries_v4_repo ON memory_entries_v4 (repo_id)",
+    ]
+    for sql in stmts {
+        let _ = ms.db.exec(sql) catch { e => fail mem_map_err(e) }
+    }
+}
+
+pub fn open_memory_store(data_dir: str) -> MemoryStore needs { std.sys.Fs } fails { DbError } {
+    let mem_dir = memory_root_dir(data_dir)?
+    let stacks_dir = l1_stacks_dir(data_dir)?
+    let db_path = memory_db_path(data_dir)?
+    std.sys.Fs.make_dir_all(mem_dir) catch { e => fail mem_io_err("failed to create memory dir", e) }
+    std.sys.Fs.make_dir_all(stacks_dir) catch { e => fail mem_io_err("failed to create memory stacks dir", e) }
+    let handle = bsqlite.Database.open_rw(db_path) catch { e => fail mem_map_err(e) }
+    let ms = MemoryStore {
+        db: handle,
+        data_dir: data_dir.clone(),
+        db_path,
+    }
+    try {
+        init_memory_v4_schema(mut ms)?
+    } catch {
+        e => {
+            close_memory_store(move ms)
+            fail e
+        }
+    }
+    ms
+}
+
+pub fn close_memory_store(move ms: MemoryStore) needs { std.sys.Fs } {
+    bsqlite.Database.close(move ms.db)
+}
+
+// --- CRUD on memory_entries_v4 ---
+
+priv fn read_memory_entry_row(rows: bsqlite.RowSet, i: u64) -> domain.MemoryEntryV4 {
+    domain.MemoryEntryV4 {
+        id: cell_str(rows, i, 0),
+        scope: domain.memory_scope_from_wire(cell_str(rows, i, 1)),
+        stack_tag: cell_opt_str(rows, i, 2),
+        repo_id: cell_opt_str(rows, i, 3),
+        canonical_en: cell_str(rows, i, 4),
+        display_zh: cell_str(rows, i, 5),
+        source_rule_ids: mem_parse_str_array(cell_str(rows, i, 6)),
+        verified_repo_ids: mem_parse_str_array(cell_str(rows, i, 7)),
+        status: cell_str(rows, i, 8),
+        storage_path: cell_str(rows, i, 9),
+        created_at: cell_i64(rows, i, 10),
+        updated_at: cell_i64(rows, i, 11),
+    }
+}
+
+pub fn get_memory_entry_v4(
+    mut ms: MemoryStore,
+    id: str,
+) -> Option<domain.MemoryEntryV4> needs { std.sys.Fs } fails { DbError } {
+    let rows = ms.db.query_params(
+        "SELECT id, scope, stack_tag, repo_id, canonical_en, display_zh, source_rule_ids, verified_repo_ids, status, storage_path, created_at, updated_at FROM memory_entries_v4 WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail mem_map_err(e) }
+    if rows.is_empty() {
+        .None
+    } else {
+        .Some(read_memory_entry_row(rows, 0))
+    }
+}
+
+pub fn count_active_l0_entries(mut ms: MemoryStore) -> u64 needs { std.sys.Fs } fails { DbError } {
+    let rows = ms.db.query(
+        "SELECT COUNT(*) FROM memory_entries_v4 WHERE scope = 'l0_global' AND status = 'active'",
+    ) catch { e => fail mem_map_err(e) }
+    if rows.is_empty() { 0 } else { cell_u64(rows, 0, 0) }
+}
+
+pub fn list_active_l0_entries(
+    mut ms: MemoryStore,
+) -> Vec<domain.MemoryEntryV4> needs { std.sys.Fs } fails { DbError } {
+    let rows = ms.db.query(
+        "SELECT id, scope, stack_tag, repo_id, canonical_en, display_zh, source_rule_ids, verified_repo_ids, status, storage_path, created_at, updated_at FROM memory_entries_v4 WHERE scope = 'l0_global' AND status = 'active' ORDER BY created_at ASC, id ASC",
+    ) catch { e => fail mem_map_err(e) }
+    let out: Vec<domain.MemoryEntryV4> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_memory_entry_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_all_memory_entries_v4(
+    mut ms: MemoryStore,
+) -> Vec<domain.MemoryEntryV4> needs { std.sys.Fs } fails { DbError } {
+    let rows = ms.db.query(
+        "SELECT id, scope, stack_tag, repo_id, canonical_en, display_zh, source_rule_ids, verified_repo_ids, status, storage_path, created_at, updated_at FROM memory_entries_v4 ORDER BY created_at ASC, id ASC",
+    ) catch { e => fail mem_map_err(e) }
+    let out: Vec<domain.MemoryEntryV4> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_memory_entry_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_memory_entries_v4(
+    mut ms: MemoryStore,
+    scope: Option<domain.MemoryScope>,
+    stack_tag: Option<str>,
+    repo_id: Option<str>,
+) -> Vec<domain.MemoryEntryV4> needs { std.sys.Fs } fails { DbError } {
+    let all = list_all_memory_entries_v4(mut ms)?
+    let norm_tag: Option<str> = match stack_tag {
+        .Some(t) => {
+            let nt = domain.normalize_stack_tag(t)
+            if nt.is_empty() { .None } else { .Some(nt) }
+        }
+        .None => .None
+    }
+    let clean_repo: Option<str> = match repo_id {
+        .Some(r) => {
+            let tr = r.trim()
+            if tr.is_empty() { .None } else { .Some(tr.clone()) }
+        }
+        .None => .None
+    }
+    let out: Vec<domain.MemoryEntryV4> = []
+    for e in all {
+        if scope is .Some(sc) {
+            if e.scope != sc {
+                continue
+            }
+        }
+        if norm_tag is .Some(nt) {
+            match e.stack_tag {
+                .Some(et) => {
+                    if domain.normalize_stack_tag(et) != nt {
+                        continue
+                    }
+                }
+                .None => continue
+            }
+        }
+        if clean_repo is .Some(rid) {
+            match e.repo_id {
+                .Some(er) => {
+                    if er != rid {
+                        continue
+                    }
+                }
+                .None => continue
+            }
+        }
+        out.push(domain.clone_memory_entry_v4(e))
+    }
+    out
+}
+
+priv fn upsert_memory_entry_v4_raw(
+    mut ms: MemoryStore,
+    entry: domain.MemoryEntryV4,
+) needs { std.sys.Fs } fails { DbError } {
+    let _ = ms.db.exec_params(
+        "INSERT INTO memory_entries_v4 (id, scope, stack_tag, repo_id, canonical_en, display_zh, source_rule_ids, verified_repo_ids, status, storage_path, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) ON CONFLICT(id) DO UPDATE SET scope=excluded.scope, stack_tag=excluded.stack_tag, repo_id=excluded.repo_id, canonical_en=excluded.canonical_en, display_zh=excluded.display_zh, source_rule_ids=excluded.source_rule_ids, verified_repo_ids=excluded.verified_repo_ids, status=excluded.status, storage_path=excluded.storage_path, created_at=excluded.created_at, updated_at=excluded.updated_at",
+        [
+            val_text(entry.id),
+            val_text(domain.memory_scope_to_wire(entry.scope)),
+            val_opt_text(entry.stack_tag),
+            val_opt_text(entry.repo_id),
+            val_text(entry.canonical_en),
+            val_text(entry.display_zh),
+            val_text(mem_j_str_array(entry.source_rule_ids.view_of())),
+            val_text(mem_j_str_array(entry.verified_repo_ids.view_of())),
+            val_text(entry.status),
+            val_text(entry.storage_path),
+            .Int(entry.created_at),
+            .Int(entry.updated_at),
+        ],
+    ) catch { e => fail mem_map_err(e) }
+}
+
+pub fn upsert_memory_entry_v4(
+    mut ms: MemoryStore,
+    entry: domain.MemoryEntryV4,
+) needs { std.sys.Fs } fails { DbError } {
+    // Path isolation check: L0/L1 must stay inside data_dir; L2 must never target ~/.gemini or ~/.agents.
+    match entry.scope {
+        .L0Global | .L1Stack => {
+            domain.assert_isolated_memory_path(entry.storage_path, ms.data_dir) catch {
+                e => fail mem_weave_err(e)
+            }
+        }
+        .L2Project => {
+            domain.assert_not_forbidden_agent_path(entry.storage_path) catch {
+                e => fail mem_weave_err(e)
+            }
+        }
+    }
+    // Enforce L0 <= 12 hard cap atomically at DB layer when inserting/activating an L0 entry.
+    if entry.scope == .L0Global && entry.status == "active" {
+        let already_active_l0 = match get_memory_entry_v4(mut ms, entry.id)? {
+            .Some(prev) => prev.scope == .L0Global && prev.status == "active"
+            .None => false
+        }
+        if !already_active_l0 {
+            let cnt = count_active_l0_entries(mut ms)?
+            domain.enforce_l0_cap(cnt) catch { e => fail mem_weave_err(e) }
+        }
+    }
+    upsert_memory_entry_v4_raw(mut ms, entry)?
+}
+
+pub fn retire_memory_entry_v4(
+    mut ms: MemoryStore,
+    id: str,
+    now_ms: i64,
+) -> Option<domain.MemoryEntryV4> needs { std.sys.Fs } fails { DbError } {
+    let .Some(existing) = get_memory_entry_v4(mut ms, id)? else {
+        return .None
+    }
+    let updated = domain.clone_memory_entry_v4(existing)
+    updated.status = "retired"
+    updated.updated_at = now_ms
+    upsert_memory_entry_v4_raw(mut ms, domain.clone_memory_entry_v4(updated))?
+    .Some(updated)
+}
+
+pub fn replace_l0_entry_atomic(
+    mut ms: MemoryStore,
+    replace_entry_id: str,
+    new_entry: domain.MemoryEntryV4,
+    now_ms: i64,
+) needs { std.sys.Fs } fails { DbError } {
+    let .Some(old) = get_memory_entry_v4(mut ms, replace_entry_id)? else {
+        fail DbError { message: "replace_entry_not_found: L0 entry '$replace_entry_id' not found" }
+    }
+    if old.scope != .L0Global || old.status != "active" {
+        fail DbError { message: "invalid_replace_entry: entry '$replace_entry_id' is not an active L0 entry" }
+    }
+    domain.assert_isolated_memory_path(new_entry.storage_path, ms.data_dir) catch {
+        e => fail mem_weave_err(e)
+    }
+    let retired = domain.clone_memory_entry_v4(old)
+    retired.status = "retired"
+    retired.updated_at = now_ms
+    upsert_memory_entry_v4_raw(mut ms, retired)?
+    let cnt = count_active_l0_entries(mut ms)?
+    domain.enforce_l0_cap(cnt) catch { e => fail mem_weave_err(e) }
+    upsert_memory_entry_v4_raw(mut ms, new_entry)?
+}
+
+// --- Dual-Track Readable Markdown Sync ---
+
+priv fn render_entry_md_block(e: domain.MemoryEntryV4) -> str {
+    let repos_label = if e.verified_repo_ids.is_empty() {
+        "manual"
+    } else {
+        std.text.join(e.verified_repo_ids, ", ")
+    }
+    let out = ""
+    out.push("- **[${e.id}]** ${e.canonical_en}\n")
+    out.push("  - 中文：${e.display_zh}\n")
+    out.push("  - Status: `${e.status}` | Verified repos: `$repos_label`\n")
+    out
+}
+
+priv fn render_l0_markdown(entries: [domain.MemoryEntryV4]) -> str {
+    let active: Vec<domain.MemoryEntryV4> = []
+    let retired: Vec<domain.MemoryEntryV4> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.scope != .L0Global {
+            continue
+        }
+        if e.status == "active" {
+            active.push(domain.clone_memory_entry_v4(e))
+        } else {
+            retired.push(domain.clone_memory_entry_v4(e))
+        }
+    }
+    let out = ""
+    out.push("# Sol Software Factory — L0 Global Engineering Memory (${active.len()} / ${domain.MAX_L0_GLOBAL})\n\n")
+    out.push("> Strictly isolated under `<data_dir>/memory/`. Tech-stack-agnostic engineering discipline & communication taste only.\n\n")
+    out.push("## Active Rules\n\n")
+    if active.is_empty() {
+        out.push("_No active L0 global rules yet._\n")
+    } else {
+        for a in active {
+            out.push(render_entry_md_block(a))
+        }
+    }
+    if !retired.is_empty() {
+        out.push("\n## Retired / Replaced\n\n")
+        for r in retired {
+            out.push(render_entry_md_block(r))
+        }
+    }
+    out
+}
+
+priv fn render_l1_stack_markdown(stack_tag: str, entries: [domain.MemoryEntryV4]) -> str {
+    let active: Vec<domain.MemoryEntryV4> = []
+    let retired: Vec<domain.MemoryEntryV4> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.status == "active" {
+            active.push(domain.clone_memory_entry_v4(e))
+        } else {
+            retired.push(domain.clone_memory_entry_v4(e))
+        }
+    }
+    let out = ""
+    out.push("# Sol Software Factory — L1 Stack Memory Pack: $stack_tag\n\n")
+    out.push("> Auto-mounted strictly for repositories matching stack tag `$stack_tag`. Zero cross-stack pollution.\n\n")
+    out.push("## Active Rules\n\n")
+    if active.is_empty() {
+        out.push("_No active `$stack_tag` rules._\n")
+    } else {
+        for a in active {
+            out.push(render_entry_md_block(a))
+        }
+    }
+    if !retired.is_empty() {
+        out.push("\n## Retired\n\n")
+        for r in retired {
+            out.push(render_entry_md_block(r))
+        }
+    }
+    out
+}
+
+priv fn render_l2_private_markdown(repo_id: str, entries: [domain.MemoryEntryV4]) -> str {
+    let out = ""
+    out.push("# Sol Software Factory — L2 Project Memory ($repo_id)\n\n")
+    out.push("> Stored privately under `<data_dir>/projects/$repo_id/rules.md` to avoid polluting clean business repositories.\n\n")
+    if entries.is_empty() {
+        out.push("_No project rules recorded._\n")
+    } else {
+        for i in 0..entries.len() {
+            out.push(render_entry_md_block(entries[i]))
+        }
+    }
+    out
+}
+
+/// Regenerates all readable dual-track markdown snapshots under `<data_dir>/memory/`
+/// (`l0-global.md`, `stacks/<tag>.md`) and private L2 `<data_dir>/projects/<repo-id>/rules.md`.
+pub fn sync_memory_markdown_files(mut ms: MemoryStore) needs { std.sys.Fs } fails { DbError } {
+    let all = list_all_memory_entries_v4(mut ms)?
+
+    // 1. Write <data_dir>/memory/l0-global.md
+    let l0_path = l0_global_md_path(ms.data_dir)?
+    let l0_md = render_l0_markdown(all.view_of())
+    std.sys.Fs.write_atomic(l0_path, std.bytes.of_str(l0_md).view_of()) catch {
+        e => fail mem_io_err("failed to write l0-global.md", e)
+    }
+
+    // 2. Group L1 entries by normalized stack tag and write <data_dir>/memory/stacks/<tag>.md
+    let stacks_dir = l1_stacks_dir(ms.data_dir)?
+    std.sys.Fs.make_dir_all(stacks_dir) catch {
+        e => fail mem_io_err("failed to create stacks dir", e)
+    }
+    let stack_tags: Vec<str> = []
+    for e in all {
+        if e.scope == .L1Stack {
+            if e.stack_tag is .Some(st_raw) {
+                let norm = domain.normalize_stack_tag(st_raw)
+                if !norm.is_empty() && !stack_tags.contains(norm) {
+                    stack_tags.push(norm)
+                }
+            }
+        }
+    }
+    for tag in stack_tags {
+        let bucket: Vec<domain.MemoryEntryV4> = []
+        for e in all {
+            if e.scope == .L1Stack {
+                if e.stack_tag is .Some(st_raw) {
+                    if domain.normalize_stack_tag(st_raw) == tag {
+                        bucket.push(domain.clone_memory_entry_v4(e))
+                    }
+                }
+            }
+        }
+        let sp = l1_stack_md_path(ms.data_dir, tag)?
+        let md = render_l1_stack_markdown(tag, bucket.view_of())
+        std.sys.Fs.write_atomic(sp, std.bytes.of_str(md).view_of()) catch {
+            e => fail mem_io_err("failed to write stack markdown", e)
+        }
+    }
+
+    // 3. Write factory-private L2 rules files (<data_dir>/projects/<repo-id>/rules.md)
+    let private_repos: Vec<str> = []
+    for e in all {
+        if e.scope == .L2Project {
+            if e.repo_id is .Some(rid) {
+                if (try domain.assert_isolated_memory_path(e.storage_path, ms.data_dir)).is_ok() {
+                    if !private_repos.contains(rid) {
+                        private_repos.push(rid.clone())
+                    }
+                }
+            }
+        }
+    }
+    for rid in private_repos {
+        let bucket: Vec<domain.MemoryEntryV4> = []
+        for e in all {
+            if e.scope == .L2Project && e.repo_id == .Some(rid.clone()) {
+                if (try domain.assert_isolated_memory_path(e.storage_path, ms.data_dir)).is_ok() {
+                    bucket.push(domain.clone_memory_entry_v4(e))
+                }
+            }
+        }
+        let rp = l2_private_rules_path(ms.data_dir, rid)?
+        if (try std.path.parent(rp)) is .Ok(parent) {
+            std.sys.Fs.make_dir_all(parent) catch {
+                e => fail mem_io_err("failed to create private L2 rules dir", e)
+            }
+        }
+        let md = render_l2_private_markdown(rid, bucket.view_of())
+        std.sys.Fs.write_atomic(rp, std.bytes.of_str(md).view_of()) catch {
+            e => fail mem_io_err("failed to write private L2 rules.md", e)
+        }
+    }
+}
+
+// --- Full Pre-Weave Snapshot & Exact Undo Restore ---
+
+priv fn decode_memory_entries_json(raw: str) -> Vec<domain.MemoryEntryV4> fails { DbError } {
+    let bytes = std.bytes.of_str(raw)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let opt_entries = root.opt_field("entries") catch {
+        _ => fail DbError { message: "corrupt snapshot entries.json: invalid JSON" }
+    }
+    let .Some(arr_c) = opt_entries else {
+        fail DbError { message: "corrupt snapshot entries.json: missing 'entries' array" }
+    }
+    let out: Vec<domain.MemoryEntryV4> = []
+    let cur = arr_c
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        let .Some(el) = next_opt else { break }
+        let id = el.str_or("id", "") ?? ""
+        if id.is_empty() {
+            continue
+        }
+        out.push(domain.MemoryEntryV4 {
+            id,
+            scope: domain.memory_scope_from_wire(el.str_or("scope", "l2_project") ?? "l2_project"),
+            stack_tag: el.opt_str("stackTag") ?? .None,
+            repo_id: el.opt_str("repoId") ?? .None,
+            canonical_en: el.str_or("canonicalEn", "") ?? "",
+            display_zh: el.str_or("displayZh", "") ?? "",
+            source_rule_ids: mem_parse_str_array_field(el, "sourceRuleIds"),
+            verified_repo_ids: mem_parse_str_array_field(el, "verifiedRepoIds"),
+            status: el.str_or("status", "active") ?? "active",
+            storage_path: el.str_or("storagePath", "") ?? "",
+            created_at: el.i64_or("createdAt", 0) ?? 0,
+            updated_at: el.i64_or("updatedAt", 0) ?? 0,
+        })
+    }
+    out
+}
+
+/// Saves a full snapshot of `memory_entries_v4` + `l0-global.md` + `stacks/*.md` + private L2 `rules.md`
+/// under `<data_dir>/memory/snapshots/<runId>/` before applying any `auto_apply` mutations.
+pub fn save_weave_snapshot(
+    mut ms: MemoryStore,
+    run_id: str,
+    now_ms: i64,
+) -> str needs { std.sys.Fs } fails { DbError } {
+    let snap_dir = weave_snapshot_dir(ms.data_dir, run_id)?
+    let snap_stacks = std.path.join(snap_dir, "stacks")
+    let snap_projects = std.path.join(snap_dir, "projects")
+    std.sys.Fs.make_dir_all(snap_stacks) catch { e => fail mem_io_err("failed to create snapshot stacks dir", e) }
+    std.sys.Fs.make_dir_all(snap_projects) catch { e => fail mem_io_err("failed to create snapshot projects dir", e) }
+
+    // 1. Dump full memory_entries_v4 table to entries.json
+    let all = list_all_memory_entries_v4(mut ms)?
+    let entries_json = "{\"runId\":${std.json.encode(run_id)},\"capturedAt\":$now_ms,\"entries\":${domain.encode_memory_entries_v4_json(all.view_of())}}"
+    let entries_path = std.path.join(snap_dir, "entries.json")
+    std.sys.Fs.write_atomic(entries_path, std.bytes.of_str(entries_json).view_of()) catch {
+        e => fail mem_io_err("failed to write snapshot entries.json", e)
+    }
+
+    // 2. Snapshot l0-global.md if present
+    let l0_path = l0_global_md_path(ms.data_dir)?
+    let has_l0_md = std.sys.Fs.exists(l0_path) ?? false
+    if has_l0_md {
+        let dst = std.path.join(snap_dir, "l0-global.md")
+        let _ = std.sys.Fs.copy_file(l0_path, dst) catch {
+            e => fail mem_io_err("failed to snapshot l0-global.md", e)
+        }
+    }
+
+    // 3. Snapshot every stacks/*.md file currently present
+    let stacks_dir = l1_stacks_dir(ms.data_dir)?
+    let stack_files: Vec<str> = []
+    if (try std.sys.Fs.list(stacks_dir)) is .Ok(dir_entries) {
+        for de in dir_entries {
+            if de.kind == .File && de.name.ends_with(".md") {
+                let src = std.path.join(stacks_dir, de.name)
+                let dst = std.path.join(snap_stacks, de.name)
+                let _ = std.sys.Fs.copy_file(src, dst) catch {
+                    e => fail mem_io_err("failed to snapshot stack markdown", e)
+                }
+                stack_files.push(de.name.clone())
+            }
+        }
+    }
+    stack_files.sort()
+
+    // 4. Snapshot any private L2 projects/<repo-id>/rules.md files currently present
+    let projects_root = std.path.join(ms.data_dir, "projects")
+    let project_ids: Vec<str> = []
+    if (try std.sys.Fs.list(projects_root)) is .Ok(p_entries) {
+        for pe in p_entries {
+            if pe.kind == .Dir && !pe.name.starts_with(".") {
+                let rules_src = std.path.join(std.path.join(projects_root, pe.name), "rules.md")
+                if std.sys.Fs.exists(rules_src) ?? false {
+                    let dst_dir = std.path.join(snap_projects, pe.name)
+                    std.sys.Fs.make_dir_all(dst_dir) catch {
+                        e => fail mem_io_err("failed to create snapshot project dir", e)
+                    }
+                    let _ = std.sys.Fs.copy_file(rules_src, std.path.join(dst_dir, "rules.md")) catch {
+                        e => fail mem_io_err("failed to snapshot project rules.md", e)
+                    }
+                    project_ids.push(pe.name.clone())
+                }
+            }
+        }
+    }
+    project_ids.sort()
+
+    // 5. Write manifest.json
+    let has_l0_wire = if has_l0_md { "true" } else { "false" }
+    let manifest = "{\"runId\":${std.json.encode(run_id)},\"capturedAt\":$now_ms,\"hasL0Md\":$has_l0_wire,\"stackFiles\":${mem_j_str_array(stack_files.view_of())},\"projectRuleRepos\":${mem_j_str_array(project_ids.view_of())}}"
+    std.sys.Fs.write_atomic(std.path.join(snap_dir, "manifest.json"), std.bytes.of_str(manifest).view_of()) catch {
+        e => fail mem_io_err("failed to write snapshot manifest.json", e)
+    }
+
+    snap_dir
+}
+
+/// Restores exact pre-weave state of `memory_entries_v4` AND markdown files from `snapshot_dir`.
+/// Fails fast if the snapshot directory or metadata is missing or escapes `data_dir`.
+pub fn restore_weave_snapshot(
+    mut ms: MemoryStore,
+    snapshot_dir: str,
+) needs { std.sys.Fs } fails { DbError } {
+    domain.assert_isolated_memory_path(snapshot_dir, ms.data_dir) catch {
+        e => fail mem_weave_err(e)
+    }
+    let entries_path = std.path.join(snapshot_dir, "entries.json")
+    let manifest_path = std.path.join(snapshot_dir, "manifest.json")
+    let entries_raw = std.sys.Fs.read_text(entries_path) catch {
+        std.sys.IoError { path, .. } => fail DbError { message: "snapshot_missing: cannot read $path" }
+        _ => fail DbError { message: "snapshot_corrupt: entries.json invalid utf8" }
+    }
+    let manifest_raw = std.sys.Fs.read_text(manifest_path) catch {
+        std.sys.IoError { path, .. } => fail DbError { message: "snapshot_missing: cannot read $path" }
+        _ => fail DbError { message: "snapshot_corrupt: manifest.json invalid utf8" }
+    }
+
+    let snap_entries = decode_memory_entries_json(entries_raw)?
+    let m_bytes = std.bytes.of_str(manifest_raw)
+    let m_cur = std.json.Cursor.new(m_bytes.view_of())
+    let has_l0_md = m_cur.bool_or("hasL0Md", false) ?? false
+    let stack_files = mem_parse_str_array_field(m_cur, "stackFiles")
+    let project_repos = mem_parse_str_array_field(m_cur, "projectRuleRepos")
+
+    // 1. Replace SQLite memory_entries_v4 rows atomically with snapshot rows
+    let _ = ms.db.exec("DELETE FROM memory_entries_v4") catch { e => fail mem_map_err(e) }
+    for e in snap_entries {
+        upsert_memory_entry_v4_raw(mut ms, e)?
+    }
+
+    // 2. Restore exact l0-global.md
+    let l0_path = l0_global_md_path(ms.data_dir)?
+    if has_l0_md {
+        let src = std.path.join(snapshot_dir, "l0-global.md")
+        let content = std.sys.Fs.read(src) catch {
+            e => fail mem_io_err("failed to read snapshot l0-global.md", e)
+        }
+        std.sys.Fs.write_atomic(l0_path, content.view_of()) catch {
+            e => fail mem_io_err("failed to restore l0-global.md", e)
+        }
+    } else if std.sys.Fs.exists(l0_path) ?? false {
+        std.sys.Fs.remove(l0_path) catch {
+            e => fail mem_io_err("failed to remove post-snapshot l0-global.md", e)
+        }
+    }
+
+    // 3. Restore exact stacks/*.md (remove any stack files created after snapshot, restore snapped ones)
+    let stacks_dir = l1_stacks_dir(ms.data_dir)?
+    std.sys.Fs.make_dir_all(stacks_dir) catch {
+        e => fail mem_io_err("failed to ensure stacks dir on restore", e)
+    }
+    if (try std.sys.Fs.list(stacks_dir)) is .Ok(existing_files) {
+        for de in existing_files {
+            if de.kind == .File && de.name.ends_with(".md") && !stack_files.contains(de.name) {
+                let extra = std.path.join(stacks_dir, de.name)
+                std.sys.Fs.remove(extra) catch {
+                    e => fail mem_io_err("failed to remove post-snapshot stack md", e)
+                }
+            }
+        }
+    }
+    let snap_stacks = std.path.join(snapshot_dir, "stacks")
+    for sf in stack_files {
+        let safe_sf = domain.sanitize_id_segment(sf) catch { e => fail mem_weave_err(e) }
+        let src = std.path.join(snap_stacks, safe_sf)
+        let dst = std.path.join(stacks_dir, safe_sf)
+        domain.assert_isolated_memory_path(dst, ms.data_dir) catch { e => fail mem_weave_err(e) }
+        let content = std.sys.Fs.read(src) catch {
+            e => fail mem_io_err("failed to read snapshot stack md", e)
+        }
+        std.sys.Fs.write_atomic(dst, content.view_of()) catch {
+            e => fail mem_io_err("failed to restore stack md", e)
+        }
+    }
+
+    // 4. Restore private L2 project rules.md files (and remove newly created ones)
+    let projects_root = std.path.join(ms.data_dir, "projects")
+    if (try std.sys.Fs.list(projects_root)) is .Ok(cur_projects) {
+        for pe in cur_projects {
+            if pe.kind == .Dir && !pe.name.starts_with(".") && !project_repos.contains(pe.name) {
+                let rules_extra = std.path.join(std.path.join(projects_root, pe.name), "rules.md")
+                if std.sys.Fs.exists(rules_extra) ?? false {
+                    std.sys.Fs.remove(rules_extra) catch {
+                        e => fail mem_io_err("failed to remove post-snapshot project rules.md", e)
+                    }
+                }
+            }
+        }
+    }
+    let snap_projects = std.path.join(snapshot_dir, "projects")
+    for rid in project_repos {
+        let safe_rid = domain.sanitize_id_segment(rid) catch { e => fail mem_weave_err(e) }
+        let src = std.path.join(std.path.join(snap_projects, safe_rid), "rules.md")
+        let dst = l2_private_rules_path(ms.data_dir, safe_rid)?
+        if (try std.path.parent(dst)) is .Ok(parent) {
+            std.sys.Fs.make_dir_all(parent) catch {
+                e => fail mem_io_err("failed to ensure private project dir on restore", e)
+            }
+        }
+        let content = std.sys.Fs.read(src) catch {
+            e => fail mem_io_err("failed to read snapshot project rules.md", e)
+        }
+        std.sys.Fs.write_atomic(dst, content.view_of()) catch {
+            e => fail mem_io_err("failed to restore project rules.md", e)
+        }
+    }
+}

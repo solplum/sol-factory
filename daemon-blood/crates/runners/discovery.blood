@@ -8,8 +8,342 @@ pub fn make_error(msg: str) -> RunnerError {
     RunnerError { message: msg.clone() }
 }
 
+pub struct AuthProbeResult {
+    pub status: domain.AuthProbeStatus
+    pub detail: Option<str>
+    pub login_command: Option<str>
+}
+
+pub struct EnrichedEngineStatus {
+    pub base: domain.EngineStatus
+    pub auth_probe_status: domain.AuthProbeStatus
+    pub auth_detail: Option<str>
+    pub login_command: Option<str>
+    pub channel_info: Option<domain.ClaudeChannelInfo>
+    pub discovered_models: Vec<domain.DiscoveredModelEntry>
+}
+
+pub struct DetachedRefreshState {
+    pub pid: u64
+    pub out_path: str
+    pub err_path: str
+    pub done_path: str
+    pub started_at_ms: i64
+}
+
+pub linear struct ModelRefreshJob {
+    child: std.sys.IoChild
+    started_at_ms: i64
+    stdout_buf: std.bytes.Bytes
+    stderr_buf: std.bytes.Bytes
+}
+
+pub linear enum ModelRefreshPoll {
+    Pending { job: ModelRefreshJob }
+    Completed { models: Vec<domain.DiscoveredModelEntry>, raw_stdout: str, finished_at_ms: i64 }
+    Failed { error: str, finished_at_ms: i64 }
+}
+
+pub const DEFAULT_NO_PROXY: str = "localhost,127.0.0.1,::1"
+
+// --- macOS System Proxy Detection & Environment Injection ---
+
+pub fn default_proxy_config() -> domain.ProxyConfig {
+    domain.ProxyConfig {
+        mode: .AutoSystem,
+        http_proxy: .None,
+        https_proxy: .None,
+        all_proxy: .None,
+        no_proxy: DEFAULT_NO_PROXY,
+        detected_from_system: false,
+        manual_http_proxy: .None,
+        manual_https_proxy: .None,
+        manual_all_proxy: .None,
+    }
+}
+
+priv fn format_proxy_url(scheme: str, host: str, port: str) -> str {
+    let h = host.trim()
+    let p = port.trim()
+    let lower = std.text.ascii_lower_str(h)
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("socks5://") || lower.starts_with("socks5h://") || lower.starts_with("socks4://") {
+        return h.clone()
+    }
+    if p.is_empty() {
+        "$scheme://$h"
+    } else {
+        "$scheme://$h:$p"
+    }
+}
+
+/// Pure parser for macOS `scutil --proxy` output.
+/// Reads HTTPEnable/HTTPProxy/HTTPPort, HTTPSEnable/HTTPSProxy/HTTPSPort, SOCKSEnable/SOCKSProxy/SOCKSPort.
+pub fn parse_scutil_proxy_output(raw: str) -> (Option<str>, Option<str>, Option<str>) {
+    let http_enable = false
+    let http_host = ""
+    let http_port = ""
+    let https_enable = false
+    let https_host = ""
+    let https_port = ""
+    let socks_enable = false
+    let socks_host = ""
+    let socks_port = ""
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim()
+        if (try line.find(":")) is .Ok(col) {
+            let key = line[0..col].trim()
+            let val = line[col + 1..line.len()].trim()
+            match key {
+                "HTTPEnable" => http_enable = val == "1"
+                "HTTPProxy" => http_host = val.clone()
+                "HTTPPort" => http_port = val.clone()
+                "HTTPSEnable" => https_enable = val == "1"
+                "HTTPSProxy" => https_host = val.clone()
+                "HTTPSPort" => https_port = val.clone()
+                "SOCKSEnable" => socks_enable = val == "1"
+                "SOCKSProxy" => socks_host = val.clone()
+                "SOCKSPort" => socks_port = val.clone()
+                _ => {}
+            }
+        }
+    }
+
+    let http_proxy: Option<str> = if http_enable && !http_host.is_empty() {
+        .Some(format_proxy_url("http", http_host, http_port))
+    } else {
+        .None
+    }
+    let https_proxy: Option<str> = if https_enable && !https_host.is_empty() {
+        .Some(format_proxy_url("http", https_host, https_port))
+    } else {
+        .None
+    }
+    let all_proxy: Option<str> = if socks_enable && !socks_host.is_empty() {
+        .Some(format_proxy_url("socks5", socks_host, socks_port))
+    } else {
+        .None
+    }
+    (http_proxy, https_proxy, all_proxy)
+}
+
+pub fn detect_macos_system_proxy() -> domain.ProxyConfig needs { std.sys.Process } {
+    let cmd = std.sys.command("scutil")
+    cmd.args.push("--proxy")
+    cmd.timeout_ns = 3_000_000_000u64
+    let out_opt: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run_status(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if out_opt is .Some(out) {
+        if out.status is .Code { code: 0u8 } {
+            let (http_p, https_p, all_p) = parse_scutil_proxy_output(out.stdout)
+            let detected = http_p.is_some() || https_p.is_some() || all_p.is_some()
+            return domain.ProxyConfig {
+                mode: .AutoSystem,
+                http_proxy: http_p,
+                https_proxy: https_p,
+                all_proxy: all_p,
+                no_proxy: DEFAULT_NO_PROXY,
+                detected_from_system: detected,
+                manual_http_proxy: .None,
+                manual_https_proxy: .None,
+                manual_all_proxy: .None,
+            }
+        }
+    }
+    default_proxy_config()
+}
+
+pub fn resolve_effective_proxy_with_cached(
+    saved: domain.ProxyConfig,
+    cached_system: domain.ProxyConfig,
+) -> domain.ProxyConfig {
+    let effective_no_proxy = if saved.no_proxy.trim().is_empty() {
+        DEFAULT_NO_PROXY
+    } else {
+        saved.no_proxy.trim().clone()
+    }
+    match saved.mode {
+        .Direct => domain.ProxyConfig {
+            mode: .Direct,
+            http_proxy: .None,
+            https_proxy: .None,
+            all_proxy: .None,
+            no_proxy: effective_no_proxy,
+            detected_from_system: false,
+            manual_http_proxy: saved.manual_http_proxy.clone(),
+            manual_https_proxy: saved.manual_https_proxy.clone(),
+            manual_all_proxy: saved.manual_all_proxy.clone(),
+        }
+        .Manual => domain.ProxyConfig {
+            mode: .Manual,
+            http_proxy: saved.manual_http_proxy.clone(),
+            https_proxy: saved.manual_https_proxy.clone(),
+            all_proxy: saved.manual_all_proxy.clone(),
+            no_proxy: effective_no_proxy,
+            detected_from_system: false,
+            manual_http_proxy: saved.manual_http_proxy.clone(),
+            manual_https_proxy: saved.manual_https_proxy.clone(),
+            manual_all_proxy: saved.manual_all_proxy.clone(),
+        }
+        .AutoSystem => domain.ProxyConfig {
+            mode: .AutoSystem,
+            http_proxy: cached_system.http_proxy.clone(),
+            https_proxy: cached_system.https_proxy.clone(),
+            all_proxy: cached_system.all_proxy.clone(),
+            no_proxy: effective_no_proxy,
+            detected_from_system: cached_system.detected_from_system,
+            manual_http_proxy: saved.manual_http_proxy.clone(),
+            manual_https_proxy: saved.manual_https_proxy.clone(),
+            manual_all_proxy: saved.manual_all_proxy.clone(),
+        }
+    }
+}
+
+pub fn resolve_effective_proxy(saved: domain.ProxyConfig) -> domain.ProxyConfig needs { std.sys.Process } {
+    let effective_no_proxy = if saved.no_proxy.trim().is_empty() {
+        DEFAULT_NO_PROXY
+    } else {
+        saved.no_proxy.trim().clone()
+    }
+    match saved.mode {
+        .Direct => domain.ProxyConfig {
+            mode: .Direct,
+            http_proxy: .None,
+            https_proxy: .None,
+            all_proxy: .None,
+            no_proxy: effective_no_proxy,
+            detected_from_system: false,
+            manual_http_proxy: saved.manual_http_proxy.clone(),
+            manual_https_proxy: saved.manual_https_proxy.clone(),
+            manual_all_proxy: saved.manual_all_proxy.clone(),
+        }
+        .Manual => domain.ProxyConfig {
+            mode: .Manual,
+            http_proxy: saved.manual_http_proxy.clone(),
+            https_proxy: saved.manual_https_proxy.clone(),
+            all_proxy: saved.manual_all_proxy.clone(),
+            no_proxy: effective_no_proxy,
+            detected_from_system: false,
+            manual_http_proxy: saved.manual_http_proxy.clone(),
+            manual_https_proxy: saved.manual_https_proxy.clone(),
+            manual_all_proxy: saved.manual_all_proxy.clone(),
+        }
+        .AutoSystem => {
+            let sys = detect_macos_system_proxy()
+            domain.ProxyConfig {
+                mode: .AutoSystem,
+                http_proxy: sys.http_proxy,
+                https_proxy: sys.https_proxy,
+                all_proxy: sys.all_proxy,
+                no_proxy: effective_no_proxy,
+                detected_from_system: sys.detected_from_system,
+                manual_http_proxy: saved.manual_http_proxy.clone(),
+                manual_https_proxy: saved.manual_https_proxy.clone(),
+                manual_all_proxy: saved.manual_all_proxy.clone(),
+            }
+        }
+    }
+}
+
+pub fn proxy_env_overlay(proxy: domain.ProxyConfig) -> (Vec<(str, str)>, Vec<str>) {
+    let set_vars: Vec<(str, str)> = []
+    let unset_vars: Vec<str> = []
+    let no_p = if proxy.no_proxy.trim().is_empty() {
+        DEFAULT_NO_PROXY
+    } else {
+        proxy.no_proxy.trim().clone()
+    }
+    match proxy.mode {
+        .Direct => {
+            unset_vars.push("HTTP_PROXY")
+            unset_vars.push("HTTPS_PROXY")
+            unset_vars.push("ALL_PROXY")
+            unset_vars.push("http_proxy")
+            unset_vars.push("https_proxy")
+            unset_vars.push("all_proxy")
+            set_vars.push(("NO_PROXY", no_p.clone()))
+            set_vars.push(("no_proxy", no_p))
+        }
+        .AutoSystem | .Manual => {
+            if proxy.http_proxy is .Some(v) {
+                let tv = v.trim()
+                if !tv.is_empty() {
+                    set_vars.push(("HTTP_PROXY", tv.clone()))
+                    set_vars.push(("http_proxy", tv))
+                }
+            }
+            if proxy.https_proxy is .Some(v) {
+                let tv = v.trim()
+                if !tv.is_empty() {
+                    set_vars.push(("HTTPS_PROXY", tv.clone()))
+                    set_vars.push(("https_proxy", tv))
+                }
+            }
+            if proxy.all_proxy is .Some(v) {
+                let tv = v.trim()
+                if !tv.is_empty() {
+                    set_vars.push(("ALL_PROXY", tv.clone()))
+                    set_vars.push(("all_proxy", tv))
+                }
+            }
+            set_vars.push(("NO_PROXY", no_p.clone()))
+            set_vars.push(("no_proxy", no_p))
+        }
+    }
+    (set_vars, unset_vars)
+}
+
+pub fn build_command_env_with_overlay(
+    set_vars: [(str, str)],
+    unset_vars: [str],
+) -> Vec<str> needs { std.sys.Env } {
+    let env_list: Vec<str> = []
+    let base_vars = std.sys.Env.vars()
+    for i in 0..base_vars.len() {
+        let k = base_vars[i].0
+        let v = base_vars[i].1
+        let skip = false
+        for u in unset_vars {
+            if u == k {
+                skip = true
+            }
+        }
+        if !skip {
+            for s in set_vars {
+                if s.0 == k {
+                    skip = true
+                }
+            }
+        }
+        if !skip {
+            env_list.push("$k=$v")
+        }
+    }
+    for s in set_vars {
+        env_list.push("${s.0}=${s.1}")
+    }
+    env_list
+}
+
+pub fn apply_proxy_env_to_command(
+    mut cmd: std.sys.Command,
+    proxy_opt: Option<domain.ProxyConfig>,
+) needs { std.sys.Env, std.sys.Process } {
+    let proxy = match proxy_opt {
+        .Some(p) => p
+        .None => detect_macos_system_proxy()
+    }
+    let (set_vars, unset_vars) = proxy_env_overlay(proxy)
+    let env_list = build_command_env_with_overlay(set_vars.view_of(), unset_vars.view_of())
+    cmd.env = .Some(env_list)
+}
+
+// --- Binary & Version Discovery ---
+
 pub fn find_binary(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    // 1. Prefer real `which <name>` on current PATH.
     let cmd = std.sys.command("which")
     cmd.args.push(name.clone())
     cmd.timeout_ns = 3_000_000_000u64
@@ -30,7 +364,6 @@ pub fn find_binary(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, st
         }
     }
 
-    // 2. Check standard macOS CLI installation directories for GUI-launched sidecars with minimal PATH.
     let candidates: Vec<str> = []
     if std.sys.Env.var_non_empty("HOME") is .Some(home) {
         candidates.push("$home/.local/bin/$name")
@@ -72,11 +405,1045 @@ pub fn run_version(binary_path: str) -> Option<str> needs { std.sys.Process } {
     .None
 }
 
-pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key: Option<str>) -> Vec<domain.EngineStatus> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let has_anthropic = match anthropic_api_key {
-        .Some(k) => !k.trim().is_empty()
-        .None => std.sys.Env.var_non_empty("ANTHROPIC_API_KEY").is_some()
+// --- Model Classification & Dynamic `agy models` Parser ---
+
+priv fn has_token_marker(lower: str, token: str) -> bool {
+    lower == token
+        || lower.ends_with("-$token")
+        || lower.ends_with("_$token")
+        || lower.ends_with(" $token")
+        || lower.contains("-$token-")
+        || lower.contains("_${token}_")
+        || lower.contains(" $token ")
+        || lower.contains("($token)")
+}
+
+pub fn extract_effort_from_model_str(id: str, display_name: str) -> Option<str> {
+    let id_l = std.text.ascii_lower_str(id.trim())
+    let dn_l = std.text.ascii_lower_str(display_name.trim())
+    if id_l.ends_with("-xhigh") || id_l.contains("-xhigh-") || dn_l.contains("(xhigh)") || dn_l.ends_with(" xhigh") {
+        return .Some("xhigh")
     }
+    if id_l.ends_with("-high") || id_l.contains("-high-") || dn_l.contains("(high)") || dn_l.ends_with(" high") {
+        return .Some("high")
+    }
+    if id_l.ends_with("-medium") || id_l.contains("-medium-") || dn_l.contains("(medium)") || dn_l.ends_with(" medium") {
+        return .Some("medium")
+    }
+    if id_l.ends_with("-low") || id_l.contains("-low-") || dn_l.contains("(low)") || dn_l.ends_with(" low") {
+        return .Some("low")
+    }
+    .None
+}
+
+pub fn extract_family_from_model_str(id: str, display_name: str) -> str {
+    let combined = "${std.text.ascii_lower_str(id)} ${std.text.ascii_lower_str(display_name)}"
+    if combined.contains("orchestrator") {
+        return "orchestrator"
+    }
+    if combined.contains("carbon") {
+        return "carbon"
+    }
+    if combined.contains("neon") {
+        return "neon"
+    }
+    if combined.contains("helium") {
+        return "helium"
+    }
+    if combined.contains("hydrogen") {
+        return "hydrogen"
+    }
+    if combined.contains("opus") {
+        return "claude-opus"
+    }
+    if combined.contains("sonnet") {
+        return "claude-sonnet"
+    }
+    if combined.contains("haiku") {
+        return "claude-haiku"
+    }
+    if combined.contains("astra") {
+        return "astra"
+    }
+    let clean = std.text.ascii_lower_str(id.trim())
+    if clean.ends_with("-xhigh") {
+        return clean[0..clean.len() - 6].clone()
+    }
+    if clean.ends_with("-high") {
+        return clean[0..clean.len() - 5].clone()
+    }
+    if clean.ends_with("-medium") {
+        return clean[0..clean.len() - 7].clone()
+    }
+    if clean.ends_with("-low") {
+        return clean[0..clean.len() - 4].clone()
+    }
+    clean
+}
+
+pub fn classify_model_tier(id: str, display_name: str, family: str, effort: Option<str>) -> domain.CapabilityTier {
+    let id_l = std.text.ascii_lower_str(id.trim())
+    let dn_l = std.text.ascii_lower_str(display_name.trim())
+    let fam_l = std.text.ascii_lower_str(family.trim())
+    let eff = effort ?? ""
+
+    // Explicit low-tier / fast families & suffixes (check BEFORE flagship/workhorse; avoid false-positive on "minimax").
+    if fam_l == "helium" || fam_l == "claude-haiku" || id_l.contains("haiku") || id_l.contains("flash") || dn_l.contains("flash") || dn_l.contains("haiku") {
+        return .T3Fast
+    }
+    if has_token_marker(id_l, "mini") || has_token_marker(id_l, "lite") || has_token_marker(id_l, "nano") || has_token_marker(id_l, "fast") || has_token_marker(id_l, "air") || has_token_marker(id_l, "spark") || has_token_marker(id_l, "small") {
+        return .T3Fast
+    }
+    if eff == "low" {
+        return .T3Fast
+    }
+    if fam_l == "hydrogen" {
+        if eff == "high" || eff == "xhigh" {
+            return .T2Workhorse
+        }
+        return .T3Fast
+    }
+
+    // T1 Flagship models
+    if fam_l == "carbon" {
+        if eff == "high" || eff == "xhigh" || eff.is_empty() {
+            return .T1Flagship
+        }
+        return .T2Workhorse
+    }
+    if fam_l == "orchestrator" {
+        if id_l.contains("neon") || dn_l.contains("neon") {
+            return .T2Workhorse
+        }
+        return .T1Flagship
+    }
+    if fam_l == "neon" {
+        if eff == "xhigh" {
+            return .T1Flagship
+        }
+        return .T2Workhorse
+    }
+    if fam_l == "claude-opus" || id_l == "opus" || id_l.contains("opus") {
+        if eff == "medium" {
+            return .T2Workhorse
+        }
+        return .T1Flagship
+    }
+    if fam_l == "astra" || id_l.contains("astra") {
+        if eff == "medium" {
+            return .T3Fast
+        }
+        return .T1Flagship
+    }
+    if has_token_marker(id_l, "r1") || has_token_marker(id_l, "max") || has_token_marker(id_l, "o3") {
+        return .T1Flagship
+    }
+
+    // Default standard workhorse (Sonnet, MiniMax-M2.5, GLM-4.7, DeepSeek-V3, Kimi-K2, etc.)
+    .T2Workhorse
+}
+
+/// Parses real `agy models` tab-separated output (`<id>\t<Display Name>`) into DiscoveredModelEntry.
+/// Skips header/status lines without a tab separator (e.g. "Fetching available models...").
+pub fn parse_agy_models_output(raw: str) -> Vec<domain.DiscoveredModelEntry> {
+    let out: Vec<domain.DiscoveredModelEntry> = []
+    let seen: std.Set<str> = std.Set.new()
+    for raw_line in raw.lines() {
+        let line = raw_line.replace("\r", "").trim()
+        if line.is_empty() {
+            continue
+        }
+        let tab_idx = match (try line.find("\t")) {
+            .Ok(i) => i
+            .Err(_) => continue
+        }
+        let id = line[0..tab_idx].trim()
+        let display_name = line[tab_idx + 1..line.len()].trim()
+        if id.is_empty() || display_name.is_empty() || id.contains(" ") {
+            continue
+        }
+        if seen.contains(id) {
+            continue
+        }
+        seen.insert(id.clone())
+        let effort = extract_effort_from_model_str(id, display_name)
+        let family = extract_family_from_model_str(id, display_name)
+        let tier = classify_model_tier(id, display_name, family, effort.clone())
+        out.push(domain.DiscoveredModelEntry {
+            id: id.clone(),
+            display_name: display_name.clone(),
+            engine: "agy_headless",
+            family,
+            effort,
+            tier,
+            is_alias: false,
+        })
+    }
+    out
+}
+
+/// Non-blocking event-loop launcher for `agy models` using `std.sys.spawn_io`.
+pub fn start_agy_models_refresh(
+    proxy: Option<domain.ProxyConfig>,
+) -> ModelRefreshJob needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunnerError } {
+    let .Some(agy_bin) = find_binary("agy") else {
+        fail make_error("Antigravity CLI binary `agy` not found on PATH")
+    }
+    let cmd = std.sys.command(agy_bin)
+    cmd.args.push("models")
+    cmd.timeout_ns = 30_000_000_000u64
+    apply_proxy_env_to_command(mut cmd, proxy)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        std.sys.IoError { path, .. } => fail make_error("Failed to spawn `agy models`: $path")
+    }
+    ModelRefreshJob {
+        child,
+        started_at_ms: std.time.wall_ns() / 1_000_000,
+        stdout_buf: std.bytes.Bytes.new(),
+        stderr_buf: std.bytes.Bytes.new(),
+    }
+}
+
+/// Strictly non-blocking single poll step for `ModelRefreshJob`.
+/// Returns `.Pending { job }` immediately if `agy models` is still running.
+pub fn poll_agy_models_refresh(
+    move job: ModelRefreshJob,
+) -> ModelRefreshPoll needs { std.sys.Clock, std.sys.Process } {
+    let ModelRefreshJob { child, started_at_ms, stdout_buf, stderr_buf } = move job
+    // Non-blocking drain (0ns timeout polls once without waiting).
+    let _ = try child.read_stdout_within(mut stdout_buf, 0u64)
+    let _ = try child.read_stderr_within(mut stderr_buf, 0u64)
+    let exit_opt = child.try_wait() catch {
+        std.sys.IoError { path, .. } => {
+            child.abort()
+            return .Failed {
+                error: "try_wait failed on `agy models`: $path",
+                finished_at_ms: std.time.wall_ns() / 1_000_000,
+            }
+        }
+    }
+    if exit_opt.is_none() {
+        return .Pending {
+            job: ModelRefreshJob { child, started_at_ms, stdout_buf, stderr_buf },
+        }
+    }
+    let out_res = try child.close()
+    let finished_at_ms = std.time.wall_ns() / 1_000_000
+    match out_res {
+        .Err(ioe) => .Failed {
+            error: "Failed closing `agy models`: ${ioe.path}",
+            finished_at_ms,
+        }
+        .Ok(out) => {
+            let prefix_stdout = stdout_buf.to_str() ?? ""
+            let combined_stdout = "${prefix_stdout}${out.stdout}"
+            if out.status is .Code { code: 0u8 } {
+                let models = parse_agy_models_output(combined_stdout)
+                .Completed { models, raw_stdout: combined_stdout, finished_at_ms }
+            } else {
+                let prefix_stderr = stderr_buf.to_str() ?? ""
+                let err_text = "${prefix_stderr}${out.stderr}".trim()
+                .Failed {
+                    error: if err_text.is_empty() { "`agy models` exited with non-zero status" } else { err_text },
+                    finished_at_ms,
+                }
+            }
+        }
+    }
+}
+
+pub fn abort_agy_models_refresh(move job: ModelRefreshJob) needs { std.sys.Process } {
+    let ModelRefreshJob { child, .. } = move job
+    child.abort()
+}
+
+/// Event-driven wait helper for `ModelRefreshJob` (uses OS `wait_within`, zero polling sleep).
+pub fn wait_agy_models_refresh(
+    move job: ModelRefreshJob,
+    timeout_ms: u64,
+) -> ModelRefreshPoll needs { std.sys.Clock, std.sys.Process } {
+    let ModelRefreshJob { child, started_at_ms, stdout_buf, stderr_buf } = move job
+    let _ = started_at_ms
+    let wait_ns = if timeout_ms == 0u64 { 20_000_000_000u64 } else { timeout_ms * 1_000_000u64 }
+    let waited = child.wait_within(wait_ns) catch {
+        std.sys.IoError { path, .. } => {
+            child.abort()
+            return .Failed {
+                error: "wait_within failed on `agy models`: $path",
+                finished_at_ms: std.time.wall_ns() / 1_000_000,
+            }
+        }
+    }
+    if waited.is_none() {
+        child.abort()
+        return .Failed {
+            error: "`agy models` timed out after ${timeout_ms}ms",
+            finished_at_ms: std.time.wall_ns() / 1_000_000,
+        }
+    }
+    let out_res = try child.close()
+    let finished_at_ms = std.time.wall_ns() / 1_000_000
+    match out_res {
+        .Err(ioe) => .Failed {
+            error: "Failed closing `agy models`: ${ioe.path}",
+            finished_at_ms,
+        }
+        .Ok(out) => {
+            let prefix_stdout = stdout_buf.to_str() ?? ""
+            let combined_stdout = "${prefix_stdout}${out.stdout}"
+            if out.status is .Code { code: 0u8 } {
+                let models = parse_agy_models_output(combined_stdout)
+                .Completed { models, raw_stdout: combined_stdout, finished_at_ms }
+            } else {
+                let prefix_stderr = stderr_buf.to_str() ?? ""
+                let err_text = "${prefix_stderr}${out.stderr}".trim()
+                .Failed {
+                    error: if err_text.is_empty() { "`agy models` exited with non-zero status" } else { err_text },
+                    finished_at_ms,
+                }
+            }
+        }
+    }
+}
+
+/// Cross-package convenience wrapper that waits on a `ModelRefreshJob` and returns parsed models + raw stdout.
+pub fn wait_agy_models_refresh_result(
+    move job: ModelRefreshJob,
+    timeout_ms: u64,
+) -> (Vec<domain.DiscoveredModelEntry>, str) needs { std.sys.Clock, std.sys.Process } fails { RunnerError } {
+    match wait_agy_models_refresh(move job, timeout_ms) {
+        .Completed { models, raw_stdout, .. } => (models, raw_stdout)
+        .Failed { error, .. } => fail make_error(error)
+        .Pending { job: leftover } => {
+            abort_agy_models_refresh(move leftover)
+            fail make_error("`agy models` refresh still pending after wait")
+        }
+    }
+}
+
+/// Non-blocking detached `agy models` refresh writing stdout atomically to `out_path` and a
+/// completion sentinel to `done_path`. Uses POSIX double-fork reparenting so `run_status` reaps
+/// the launcher immediately in ~3ms with ZERO zombie processes while `agy models` runs in background.
+pub fn start_detached_agy_models_refresh(
+    cache_dir: str,
+    proxy: Option<domain.ProxyConfig>,
+) -> DetachedRefreshState needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunnerError } {
+    let .Some(agy_bin) = find_binary("agy") else {
+        fail make_error("Antigravity CLI binary `agy` not found on PATH")
+    }
+    std.sys.Fs.make_dir_all(cache_dir) catch {
+        std.sys.IoError { path, .. } => fail make_error("Failed to create cache dir: $path")
+    }
+    let started_at_ms = std.time.wall_ns() / 1_000_000
+    let tmp_path = std.path.join(cache_dir, "agy_models_${started_at_ms}.tmp")
+    let out_path = std.path.join(cache_dir, "agy_models_${started_at_ms}.out")
+    let err_path = std.path.join(cache_dir, "agy_models_${started_at_ms}.err")
+    let done_path = std.path.join(cache_dir, "agy_models_${started_at_ms}.done")
+
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    cmd.args.push("(\"$$1\" models > \"$$2\" 2> \"$$3\"; rc=$$?; mv -f \"$$2\" \"$$5\" 2>/dev/null; printf '%s\\n' \"$$rc\" > \"$$4\") </dev/null >/dev/null 2>&1 & echo $$!")
+    cmd.args.push("--")
+    cmd.args.push(agy_bin)
+    cmd.args.push(tmp_path)
+    cmd.args.push(err_path.clone())
+    cmd.args.push(done_path.clone())
+    cmd.args.push(out_path.clone())
+    cmd.timeout_ns = 5_000_000_000u64
+    apply_proxy_env_to_command(mut cmd, proxy)
+
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { path, .. } => fail make_error("Failed to launch detached `agy models`: $path")
+    }
+    let pid_val = std.num.parse_u64(out.stdout.trim()) ?? 0u64
+    if pid_val == 0u64 {
+        fail make_error("Failed to capture detached `agy models` background PID")
+    }
+    DetachedRefreshState {
+        pid: pid_val,
+        out_path,
+        err_path,
+        done_path,
+        started_at_ms,
+    }
+}
+
+pub fn is_pid_alive(pid: u64) -> bool needs { std.sys.Process } {
+    if pid == 0u64 {
+        return false
+    }
+    match (try std.sys.Process.kill(pid, 0i32)) {
+        .Ok(()) => true
+        .Err(e) => e.code == 1i32 // EPERM means process exists under another uid; ESRCH (3) means exited
+    }
+}
+
+pub fn collect_detached_agy_models(out_path: str) -> Vec<domain.DiscoveredModelEntry> needs { std.sys.Fs } fails { RunnerError } {
+    let raw = std.sys.Fs.read_text(out_path) catch {
+        std.sys.IoError { path, .. } => fail make_error("Failed reading detached agy models output: $path")
+        std.Malformed { .. } => fail make_error("Malformed UTF-8 in detached agy models output")
+    }
+    parse_agy_models_output(raw)
+}
+
+pub fn fetch_agy_models_sync(
+    proxy: Option<domain.ProxyConfig>,
+) -> Vec<domain.DiscoveredModelEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunnerError } {
+    let .Some(agy_bin) = find_binary("agy") else {
+        fail make_error("Antigravity CLI binary `agy` not found on PATH")
+    }
+    let cmd = std.sys.command(agy_bin)
+    cmd.args.push("models")
+    cmd.timeout_ns = 30_000_000_000u64
+    apply_proxy_env_to_command(mut cmd, proxy)
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { path, .. } => fail make_error("Failed running `agy models`: $path")
+    }
+    if !(out.status is .Code { code: 0u8 }) {
+        let err_msg = out.stderr.trim()
+        fail make_error(if err_msg.is_empty() { "`agy models` failed with non-zero exit" } else { "`agy models` failed: $err_msg" })
+    }
+    parse_agy_models_output(out.stdout)
+}
+
+// --- Read-Only `cc-switch` (~/.claude/settings.json) Parser & Channel Classifier ---
+
+pub fn is_official_anthropic_url(base_url: Option<str>) -> bool {
+    let .Some(raw) = base_url else { return true }
+    let trimmed = std.text.ascii_lower_str(raw.trim())
+    if trimmed.is_empty() {
+        return true
+    }
+    let clean = if trimmed.ends_with("/") {
+        trimmed[0..trimmed.len() - 1].clone()
+    } else {
+        trimmed
+    }
+    clean == "https://api.anthropic.com"
+        || clean == "http://api.anthropic.com"
+        || clean.starts_with("https://api.anthropic.com/")
+        || clean.starts_with("http://api.anthropic.com/")
+}
+
+pub fn extract_url_host(raw_url: str) -> str {
+    let s = raw_url.trim()
+    let after_scheme = if (try s.find("://")) is .Ok(idx) {
+        s[idx + 3..s.len()].clone()
+    } else {
+        s.clone()
+    }
+    if (try after_scheme.find("/")) is .Ok(slash) {
+        after_scheme[0..slash].clone()
+    } else {
+        after_scheme
+    }
+}
+
+pub fn infer_claude_channel_tier(effective_model: Option<str>, is_official: bool) -> domain.CapabilityTier {
+    match effective_model {
+        .None => if is_official { .T1Flagship } else { .T2Workhorse }
+        .Some(m) => {
+            let trimmed = m.trim()
+            if trimmed.is_empty() {
+                if is_official { .T1Flagship } else { .T2Workhorse }
+            } else {
+                let eff = extract_effort_from_model_str(trimmed, trimmed)
+                let fam = extract_family_from_model_str(trimmed, trimmed)
+                classify_model_tier(trimmed, trimmed, fam, eff)
+            }
+        }
+    }
+}
+
+/// Pure read-only parser for Claude settings JSON + env + keychain key + manual tier override.
+/// NEVER mutates ~/.claude/settings.json.
+pub fn parse_claude_channel_info(
+    settings_json: Option<str>,
+    settings_path: str,
+    env_base_url: Option<str>,
+    env_model: Option<str>,
+    env_api_key_present: bool,
+    keychain_api_key: Option<str>,
+    user_override_tier: Option<domain.CapabilityTier>,
+) -> domain.ClaudeChannelInfo {
+    let json_base_url: Option<str> = .None
+    let json_env_model: Option<str> = .None
+    let json_top_model: Option<str> = .None
+    let opus_alias: Option<str> = .None
+    let sonnet_alias: Option<str> = .None
+    let haiku_alias: Option<str> = .None
+
+    if settings_json is .Some(raw) {
+        let trimmed = raw.trim()
+        if !trimmed.is_empty() {
+            let bytes = std.bytes.of_str(trimmed)
+            let cur = std.json.Cursor.new(bytes.view_of())
+            if (cur.opt_str("model") ?? .None) is .Some(tm) {
+                if !tm.trim().is_empty() {
+                    json_top_model = .Some(tm.trim().clone())
+                }
+            }
+            if (cur.opt_field("env") ?? .None) is .Some(env_c) {
+                if (env_c.opt_str("ANTHROPIC_BASE_URL") ?? .None) is .Some(bu) {
+                    if !bu.trim().is_empty() {
+                        json_base_url = .Some(bu.trim().clone())
+                    }
+                }
+                if (env_c.opt_str("ANTHROPIC_MODEL") ?? .None) is .Some(em) {
+                    if !em.trim().is_empty() {
+                        json_env_model = .Some(em.trim().clone())
+                    }
+                }
+                if (env_c.opt_str("ANTHROPIC_DEFAULT_OPUS_MODEL") ?? .None) is .Some(om) {
+                    if !om.trim().is_empty() {
+                        opus_alias = .Some(om.trim().clone())
+                    }
+                }
+                if (env_c.opt_str("ANTHROPIC_DEFAULT_SONNET_MODEL") ?? .None) is .Some(sm) {
+                    if !sm.trim().is_empty() {
+                        sonnet_alias = .Some(sm.trim().clone())
+                    }
+                }
+                if (env_c.opt_str("ANTHROPIC_DEFAULT_HAIKU_MODEL") ?? .None) is .Some(hm) {
+                    if !hm.trim().is_empty() {
+                        haiku_alias = .Some(hm.trim().clone())
+                    }
+                }
+            }
+        }
+    }
+
+    // Precedence: external env var > settings.json env > settings.json top-level.
+    let base_url: Option<str> = match env_base_url {
+        .Some(v) => if !v.trim().is_empty() { .Some(v.trim().clone()) } else { json_base_url }
+        .None => json_base_url
+    }
+    let is_official = is_official_anthropic_url(base_url.clone())
+
+    let effective_model: Option<str> = match env_model {
+        .Some(v) => if !v.trim().is_empty() { .Some(v.trim().clone()) } else { json_env_model.clone() }
+        .None => json_env_model.clone()
+    }
+    if effective_model.is_none() {
+        effective_model = json_top_model.clone()
+    }
+    if effective_model.is_none() && !is_official {
+        if sonnet_alias.is_some() {
+            effective_model = sonnet_alias.clone()
+        } else if opus_alias.is_some() {
+            effective_model = opus_alias.clone()
+        }
+    }
+
+    let has_keychain_key = match keychain_api_key {
+        .Some(k) => !k.trim().is_empty()
+        .None => false
+    }
+
+    let source: domain.ClaudeChannelSource = if has_keychain_key {
+        .KeychainApiKey
+    } else if !is_official {
+        .CcSwitchThirdParty
+    } else if env_api_key_present {
+        .ApiKeyEnv
+    } else {
+        .OfficialOauth
+    }
+
+    // Night Shift Guard:
+    // ONLY block when endpoint is official Anthropic default AND no API key is configured (true consumer OAuth).
+    // Third-party cc-switch API endpoints (e.g. https://api.minimax.cn/anthropic) ARE allowed for Night Shift!
+    let night_shift_allowed = !is_official || has_keychain_key || env_api_key_present
+
+    let inferred_tier = infer_claude_channel_tier(effective_model.clone(), is_official)
+    let effective_tier = user_override_tier ?? inferred_tier
+
+    let note = match source {
+        .KeychainApiKey => "Factory keychain ANTHROPIC_API_KEY configured in memory; Night Shift allowed with --max-budget-usd."
+        .ApiKeyEnv => "External ANTHROPIC_API_KEY environment variable detected; Night Shift allowed with --max-budget-usd."
+        .CcSwitchThirdParty => {
+            let host = match base_url {
+                .Some(u) => extract_url_host(u)
+                .None => "third-party"
+            }
+            let model_label = effective_model ?? "provider-default"
+            "cc-switch third-party API endpoint ($host, model: $model_label); read-only passthrough active and Night Shift allowed."
+        }
+        .OfficialOauth => "Official Anthropic consumer OAuth session (no API key); unattended Night Shift blocked."
+    }
+
+    domain.ClaudeChannelInfo {
+        source,
+        base_url,
+        is_official_endpoint: is_official,
+        effective_model,
+        opus_alias,
+        sonnet_alias,
+        haiku_alias,
+        inferred_tier,
+        user_override_tier,
+        effective_tier,
+        settings_path: settings_path.clone(),
+        night_shift_allowed,
+        note,
+    }
+}
+
+pub fn inspect_claude_channel(
+    keychain_api_key: Option<str>,
+    user_override_tier: Option<domain.CapabilityTier>,
+) -> domain.ClaudeChannelInfo needs { std.sys.Env, std.sys.Fs } {
+    let settings_path = match std.sys.Env.var_non_empty("HOME") {
+        .Some(home) => "$home/.claude/settings.json"
+        .None => "~/.claude/settings.json"
+    }
+    let settings_json: Option<str> = if std.sys.Fs.exists(settings_path) ?? false {
+        try {
+            .Some(std.sys.Fs.read_text(settings_path)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+            std.Malformed { .. } => .None
+        }
+    } else {
+        .None
+    }
+    let env_base_url = std.sys.Env.var_non_empty("ANTHROPIC_BASE_URL")
+    let env_model = std.sys.Env.var_non_empty("ANTHROPIC_MODEL")
+    let env_api_key_present = std.sys.Env.var_non_empty("ANTHROPIC_API_KEY").is_some()
+    parse_claude_channel_info(
+        settings_json,
+        settings_path,
+        env_base_url,
+        env_model,
+        env_api_key_present,
+        keychain_api_key,
+        user_override_tier,
+    )
+}
+
+/// Read-only inspection of `~/.codex/config.toml` for top-level `model = "..."`.
+pub fn parse_codex_config_model(toml_text: str) -> Option<str> {
+    for raw_line in toml_text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        if line.starts_with("[") {
+            // Stop at first table header so we only read top-level `model = ...`.
+            break
+        }
+        if (try line.find("=")) is .Ok(eq) {
+            let key = line[0..eq].trim()
+            if key == "model" {
+                let raw_val = line[eq + 1..line.len()].trim()
+                if raw_val.len() >= 2 && raw_val.starts_with("\"") {
+                    if (try raw_val.find_from("\"", 1u64)) is .Ok(end_q) {
+                        let m = raw_val[1..end_q].trim()
+                        if !m.is_empty() {
+                            return .Some(m.clone())
+                        }
+                    }
+                } else if raw_val.len() >= 2 && raw_val.starts_with("'") {
+                    if (try raw_val.find_from("'", 1u64)) is .Ok(end_q) {
+                        let m = raw_val[1..end_q].trim()
+                        if !m.is_empty() {
+                            return .Some(m.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn inspect_codex_configured_model() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return .None }
+    let path = "$home/.codex/config.toml"
+    if !(std.sys.Fs.exists(path) ?? false) {
+        return .None
+    }
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    parse_codex_config_model(raw)
+}
+
+pub fn discover_codex_models(configured_model: Option<str>) -> Vec<domain.DiscoveredModelEntry> {
+    let out: Vec<domain.DiscoveredModelEntry> = []
+    out.push(domain.DiscoveredModelEntry {
+        id: "default",
+        display_name: "Codex Latest Flagship (Default)",
+        engine: "codex",
+        family: "astra",
+        effort: .Some("high"),
+        tier: .T1Flagship,
+        is_alias: true,
+    })
+    let explicit_id = match configured_model {
+        .Some(m) => if !m.trim().is_empty() && m.trim() != "default" { m.trim().clone() } else { "gpt-6.3-astra" }
+        .None => "gpt-6.3-astra"
+    }
+    let fam = extract_family_from_model_str(explicit_id, explicit_id)
+    let tier = classify_model_tier(explicit_id, explicit_id, fam, .Some("high"))
+    out.push(domain.DiscoveredModelEntry {
+        id: explicit_id.clone(),
+        display_name: if explicit_id == "gpt-6.3-astra" { "GPT-6.3 Astra" } else { explicit_id.clone() },
+        engine: "codex",
+        family: fam,
+        effort: .Some("high"),
+        tier,
+        is_alias: false,
+    })
+    out
+}
+
+pub fn discover_claude_models(channel: domain.ClaudeChannelInfo) -> Vec<domain.DiscoveredModelEntry> {
+    let out: Vec<domain.DiscoveredModelEntry> = []
+    if channel.source == .CcSwitchThirdParty {
+        if channel.effective_model is .Some(em) {
+            if !em.trim().is_empty() {
+                let fam = extract_family_from_model_str(em, em)
+                out.push(domain.DiscoveredModelEntry {
+                    id: em.clone(),
+                    display_name: "$em (cc-switch)",
+                    engine: "claude",
+                    family: fam,
+                    effort: .Some("high"),
+                    tier: channel.effective_tier,
+                    is_alias: false,
+                })
+            }
+        }
+        if channel.opus_alias is .Some(om) {
+            let already = false
+            for e in out { if e.id == om { already = true } }
+            if !already && !om.trim().is_empty() {
+                let t = channel.user_override_tier ?? infer_claude_channel_tier(.Some(om.clone()), false)
+                out.push(domain.DiscoveredModelEntry {
+                    id: om.clone(),
+                    display_name: "$om (opus alias)",
+                    engine: "claude",
+                    family: extract_family_from_model_str(om, om),
+                    effort: .Some("high"),
+                    tier: t,
+                    is_alias: false,
+                })
+            }
+        }
+        if channel.sonnet_alias is .Some(sm) {
+            let already = false
+            for e in out { if e.id == sm { already = true } }
+            if !already && !sm.trim().is_empty() {
+                let t = channel.user_override_tier ?? infer_claude_channel_tier(.Some(sm.clone()), false)
+                out.push(domain.DiscoveredModelEntry {
+                    id: sm.clone(),
+                    display_name: "$sm (sonnet alias)",
+                    engine: "claude",
+                    family: extract_family_from_model_str(sm, sm),
+                    effort: .Some("high"),
+                    tier: t,
+                    is_alias: false,
+                })
+            }
+        }
+        if channel.haiku_alias is .Some(hm) {
+            let already = false
+            for e in out { if e.id == hm { already = true } }
+            if !already && !hm.trim().is_empty() {
+                let t = infer_claude_channel_tier(.Some(hm.clone()), false)
+                out.push(domain.DiscoveredModelEntry {
+                    id: hm.clone(),
+                    display_name: "$hm (haiku alias)",
+                    engine: "claude",
+                    family: extract_family_from_model_str(hm, hm),
+                    effort: .Some("low"),
+                    tier: t,
+                    is_alias: false,
+                })
+            }
+        }
+        if out.is_empty() {
+            out.push(domain.DiscoveredModelEntry {
+                id: "sonnet",
+                display_name: "cc-switch Provider Default",
+                engine: "claude",
+                family: "cc-switch",
+                effort: .Some("high"),
+                tier: channel.effective_tier,
+                is_alias: true,
+            })
+        }
+        return out
+    }
+
+    // Official Anthropic endpoint: dynamic official aliases `opus` and `sonnet`, plus any explicitly resolved model.
+    let opus_tier = channel.user_override_tier ?? .T1Flagship
+    out.push(domain.DiscoveredModelEntry {
+        id: "opus",
+        display_name: "Claude Opus (Latest Alias)",
+        engine: "claude",
+        family: "claude-opus",
+        effort: .Some("high"),
+        tier: opus_tier,
+        is_alias: true,
+    })
+    let sonnet_tier = match channel.user_override_tier {
+        .Some(.T3Fast) => domain.CapabilityTier.T3Fast
+        _ => domain.CapabilityTier.T2Workhorse
+    }
+    out.push(domain.DiscoveredModelEntry {
+        id: "sonnet",
+        display_name: "Claude Sonnet (Latest Alias)",
+        engine: "claude",
+        family: "claude-sonnet",
+        effort: .Some("high"),
+        tier: sonnet_tier,
+        is_alias: true,
+    })
+    if channel.effective_model is .Some(em) {
+        let lower_em = std.text.ascii_lower_str(em.trim())
+        if !lower_em.is_empty() && lower_em != "opus" && lower_em != "sonnet" {
+            out.push(domain.DiscoveredModelEntry {
+                id: em.clone(),
+                display_name: "$em (Resolved)",
+                engine: "claude",
+                family: extract_family_from_model_str(em, em),
+                effort: .Some("high"),
+                tier: channel.effective_tier,
+                is_alias: false,
+            })
+        }
+    }
+    out
+}
+
+// --- Real Live Auth Probes ---
+
+priv fn first_non_empty_line(s: str) -> str {
+    for raw in s.lines() {
+        let t = raw.replace("\r", "").trim()
+        if !t.is_empty() {
+            return t
+        }
+    }
+    ""
+}
+
+pub fn parse_agy_usage_probe(exit_code: u8, stdout: str, stderr: str) -> AuthProbeResult {
+    let combined = if !stdout.trim().is_empty() { stdout } else { stderr }
+    let first = first_non_empty_line(combined)
+    if exit_code == 0u8 {
+        return AuthProbeResult {
+            status: .Authenticated,
+            detail: .Some(if first.is_empty() { "Antigravity CLI session authenticated" } else { first }),
+            login_command: .Some("agy login"),
+        }
+    }
+    let lower = std.text.ascii_lower_str("${stdout} ${stderr}")
+    let is_auth = lower.contains("login")
+        || lower.contains("unauthenticated")
+        || lower.contains("not logged")
+        || lower.contains("sign in")
+        || lower.contains("credential")
+        || lower.contains("token")
+        || lower.contains("auth")
+    AuthProbeResult {
+        status: if is_auth { .Unauthenticated } else { .Error },
+        detail: .Some(if first.is_empty() { "agy usage exited with code $exit_code" } else { first }),
+        login_command: .Some("agy login"),
+    }
+}
+
+pub fn parse_codex_login_status(exit_code: u8, stdout: str, stderr: str, has_api_key: bool) -> AuthProbeResult {
+    let combined = if !stdout.trim().is_empty() { stdout } else { stderr }
+    let first = first_non_empty_line(combined)
+    let lower = std.text.ascii_lower_str("${stdout} ${stderr}")
+    if exit_code == 0u8 && lower.contains("logged in") && !lower.contains("not logged in") {
+        return AuthProbeResult {
+            status: if has_api_key { .ApiKey } else { .Authenticated },
+            detail: .Some(if first.is_empty() { "Codex CLI logged in" } else { first }),
+            login_command: .Some("codex login"),
+        }
+    }
+    if has_api_key {
+        return AuthProbeResult {
+            status: .ApiKey,
+            detail: .Some("OPENAI_API_KEY configured"),
+            login_command: .Some("codex login"),
+        }
+    }
+    AuthProbeResult {
+        status: .Unauthenticated,
+        detail: .Some(if first.is_empty() { "Codex CLI not logged in (exit $exit_code)" } else { first }),
+        login_command: .Some("codex login"),
+    }
+}
+
+/// Parses `claude auth status` JSON output (checking `loggedIn` boolean field).
+pub fn parse_claude_auth_status_json(
+    exit_code: u8,
+    stdout: str,
+    stderr: str,
+    channel: domain.ClaudeChannelInfo,
+) -> AuthProbeResult {
+    let trimmed = stdout.replace("\r", "").trim()
+    let logged_in_opt: Option<bool> = .None
+    let auth_method_opt: Option<str> = .None
+
+    if (try trimmed.find("{")) is .Ok(start) {
+        let slice = trimmed[start..trimmed.len()]
+        let bytes = std.bytes.of_str(slice)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        logged_in_opt = cur.opt_bool("loggedIn") ?? .None
+        auth_method_opt = cur.opt_str("authMethod") ?? .None
+    }
+
+    if channel.source == .KeychainApiKey {
+        return AuthProbeResult {
+            status: .ApiKey,
+            detail: .Some("Factory keychain ANTHROPIC_API_KEY configured"),
+            login_command: .Some("claude auth login"),
+        }
+    }
+    if channel.source == .CcSwitchThirdParty {
+        let host = match channel.base_url {
+            .Some(u) => extract_url_host(u)
+            .None => "third-party"
+        }
+        return AuthProbeResult {
+            status: .ApiKey,
+            detail: .Some("cc-switch third-party API channel ($host)"),
+            login_command: .Some("claude auth login"),
+        }
+    }
+    if logged_in_opt is .Some(true) {
+        let method_desc = auth_method_opt ?? "cli_login"
+        return AuthProbeResult {
+            status: if channel.source == .ApiKeyEnv { .ApiKey } else { .Authenticated },
+            detail: .Some("Claude CLI logged in ($method_desc)"),
+            login_command: .Some("claude auth login"),
+        }
+    }
+    if channel.source == .ApiKeyEnv {
+        return AuthProbeResult {
+            status: .ApiKey,
+            detail: .Some("External ANTHROPIC_API_KEY configured"),
+            login_command: .Some("claude auth login"),
+        }
+    }
+    if logged_in_opt is .Some(false) {
+        return AuthProbeResult {
+            status: .Unauthenticated,
+            detail: .Some("Claude CLI not logged in (loggedIn: false)"),
+            login_command: .Some("claude auth login"),
+        }
+    }
+    let err_line = first_non_empty_line(if !stderr.trim().is_empty() { stderr } else { stdout })
+    AuthProbeResult {
+        status: if exit_code == 0u8 { .Unknown } else { .Unauthenticated },
+        detail: .Some(if err_line.is_empty() { "claude auth status exit $exit_code" } else { err_line }),
+        login_command: .Some("claude auth login"),
+    }
+}
+
+pub fn probe_agy_auth(
+    binary: str,
+    proxy: Option<domain.ProxyConfig>,
+) -> AuthProbeResult needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command(binary)
+    cmd.args.push("usage")
+    cmd.timeout_ns = 12_000_000_000u64
+    apply_proxy_env_to_command(mut cmd, proxy)
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { path, .. } => return AuthProbeResult {
+            status: .Error,
+            detail: .Some("Failed executing `agy usage`: $path"),
+            login_command: .Some("agy login"),
+        }
+    }
+    let code: u8 = match out.status {
+        .Code { code: c } => c
+        _ => 1u8
+    }
+    parse_agy_usage_probe(code, out.stdout, out.stderr)
+}
+
+pub fn probe_codex_auth(
+    binary: str,
+    openai_api_key: Option<str>,
+    proxy: Option<domain.ProxyConfig>,
+) -> AuthProbeResult needs { std.sys.Env, std.sys.Process } {
+    let has_key = match openai_api_key {
+        .Some(k) => !k.trim().is_empty()
+        .None => std.sys.Env.var_non_empty("OPENAI_API_KEY").is_some()
+    }
+    let cmd = std.sys.command(binary)
+    cmd.args.push("login")
+    cmd.args.push("status")
+    cmd.timeout_ns = 10_000_000_000u64
+    apply_proxy_env_to_command(mut cmd, proxy)
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { path, .. } => return AuthProbeResult {
+            status: if has_key { .ApiKey } else { .Error },
+            detail: .Some("Failed executing `codex login status`: $path"),
+            login_command: .Some("codex login"),
+        }
+    }
+    let code: u8 = match out.status {
+        .Code { code: c } => c
+        _ => 1u8
+    }
+    parse_codex_login_status(code, out.stdout, out.stderr, has_key)
+}
+
+pub fn probe_claude_auth(
+    binary: str,
+    anthropic_api_key: Option<str>,
+    channel: domain.ClaudeChannelInfo,
+    proxy: Option<domain.ProxyConfig>,
+) -> AuthProbeResult needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command(binary)
+    cmd.args.push("auth")
+    cmd.args.push("status")
+    cmd.timeout_ns = 10_000_000_000u64
+    let eff_proxy = match proxy {
+        .Some(p) => p
+        .None => detect_macos_system_proxy()
+    }
+    let (set_vars, unset_vars) = proxy_env_overlay(eff_proxy)
+    // Only overlay ANTHROPIC_API_KEY if factory keychain key is explicitly set;
+    // NEVER set or unset ANTHROPIC_* when keychain key is unset (cc-switch passthrough!).
+    if anthropic_api_key is .Some(k) {
+        if !k.trim().is_empty() {
+            set_vars.push(("ANTHROPIC_API_KEY", k.clone()))
+        }
+    }
+    cmd.env = .Some(build_command_env_with_overlay(set_vars.view_of(), unset_vars.view_of()))
+
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { path, .. } => return parse_claude_auth_status_json(1u8, "", "Failed executing `claude auth status`: $path", channel)
+    }
+    let code: u8 = match out.status {
+        .Code { code: c } => c
+        _ => 1u8
+    }
+    parse_claude_auth_status_json(code, out.stdout, out.stderr, channel)
+}
+
+// --- Engine Discovery (Backward-Compatible Base + V4 Enriched) ---
+
+pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key: Option<str>) -> Vec<domain.EngineStatus> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let claude_channel = inspect_claude_channel(anthropic_api_key.clone(), .None)
     let has_openai = match openai_api_key {
         .Some(k) => !k.trim().is_empty()
         .None => std.sys.Env.var_non_empty("OPENAI_API_KEY").is_some()
@@ -104,6 +1471,19 @@ pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key
     let zcode_ver: Option<str> = match zcode_bin {
         .Some(p) => run_version(p)
         .None => Option.None
+    }
+
+    let claude_auth_mode = if !claude_bin.is_some() {
+        "missing"
+    } else if claude_channel.source == .OfficialOauth {
+        "cli_login"
+    } else {
+        "api_key"
+    }
+    let claude_compliance_code = match claude_channel.source {
+        .KeychainApiKey | .ApiKeyEnv => "claude_api_key_ready"
+        .CcSwitchThirdParty => "claude_cc_switch_ready"
+        .OfficialOauth => "claude_consumer_blocked"
     }
 
     let res: Vec<domain.EngineStatus> = []
@@ -150,14 +1530,10 @@ pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key
         binary_path: claude_bin
         version: claude_ver
         available: claude_bin.is_some()
-        auth_mode: if !claude_bin.is_some() { "missing" } else if has_anthropic { "api_key" } else { "cli_login" }
-        night_shift_allowed: claude_bin.is_some() && has_anthropic
-        compliance_note: if has_anthropic {
-            "API key configured in memory; allowed for unattended Night Shift with --max-budget-usd."
-        } else {
-            "Consumer CLI login detected (no ANTHROPIC_API_KEY in memory). Unattended Night Shift blocked until API key is set."
-        }
-        compliance_code: if has_anthropic { "claude_api_key_ready" } else { "claude_consumer_blocked" }
+        auth_mode: claude_auth_mode
+        night_shift_allowed: claude_bin.is_some() && claude_channel.night_shift_allowed
+        compliance_note: claude_channel.note
+        compliance_code: claude_compliance_code
     })
 
     res.push(domain.EngineStatus {
@@ -177,4 +1553,282 @@ pub fn discover_engines_with_keys(anthropic_api_key: Option<str>, openai_api_key
 
 pub fn discover_engines() -> Vec<domain.EngineStatus> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     discover_engines_with_keys(.None, .None)
+}
+
+priv fn clone_models_with_engine(models: [domain.DiscoveredModelEntry], engine_id: str) -> Vec<domain.DiscoveredModelEntry> {
+    let out: Vec<domain.DiscoveredModelEntry> = []
+    for m in models {
+        out.push(domain.DiscoveredModelEntry {
+            id: m.id.clone(),
+            display_name: m.display_name.clone(),
+            engine: engine_id.clone(),
+            family: m.family.clone(),
+            effort: m.effort.clone(),
+            tier: m.tier,
+            is_alias: m.is_alias,
+        })
+    }
+    out
+}
+
+/// Zero-subprocess enrichment path for `/v1/health` and background polls.
+/// Reuses cached `base_engines` and `codex_cfg_model` instead of spawning `which`/`--version`/`scutil`.
+pub fn enrich_cached_engines(
+    base_engines: [domain.EngineStatus],
+    anthropic_api_key: Option<str>,
+    openai_api_key: Option<str>,
+    claude_override_tier: Option<domain.CapabilityTier>,
+    cached_codex_model: Option<str>,
+    cached_agy_models: [domain.DiscoveredModelEntry],
+    cached_probes: std.Map<str, AuthProbeResult>,
+) -> Vec<EnrichedEngineStatus> needs { std.sys.Env, std.sys.Fs } {
+    let claude_channel = inspect_claude_channel(anthropic_api_key.clone(), claude_override_tier)
+    let codex_models = discover_codex_models(cached_codex_model)
+    let claude_models = discover_claude_models(claude_channel.clone())
+    let has_openai = match openai_api_key {
+        .Some(k) => !k.trim().is_empty()
+        .None => std.sys.Env.var_non_empty("OPENAI_API_KEY").is_some()
+    }
+
+    let out: Vec<EnrichedEngineStatus> = []
+    for e in base_engines {
+        let mut_base = e.clone()
+        if mut_base.id == "codex" && mut_base.available {
+            mut_base.auth_mode = if has_openai { "api_key" } else { "cli_login" }
+        }
+        if mut_base.id == "claude" {
+            mut_base.night_shift_allowed = mut_base.available && claude_channel.night_shift_allowed
+            mut_base.compliance_note = claude_channel.note.clone()
+        }
+        if !mut_base.available {
+            let login_cmd: Option<str> = match mut_base.id {
+                "agy_acp" | "agy_headless" => .Some("agy login")
+                "codex" => .Some("codex login")
+                "claude" => .Some("claude auth login")
+                _ => .None
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: .Unauthenticated,
+                auth_detail: .Some("CLI binary not found on PATH"),
+                login_command: login_cmd,
+                channel_info: if e.id == "claude" { .Some(claude_channel.clone()) } else { .None },
+                discovered_models: [],
+            })
+            continue
+        }
+        if mut_base.id == "agy_acp" || mut_base.id == "agy_headless" {
+            let probe = match cached_probes.get_view("agy") {
+                .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                .None => AuthProbeResult { status: .Unknown, detail: .None, login_command: .Some("agy login") }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .None,
+                discovered_models: clone_models_with_engine(cached_agy_models, e.id),
+            })
+        } else if mut_base.id == "codex" {
+            let probe = match cached_probes.get_view("codex") {
+                .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                .None => AuthProbeResult {
+                    status: if has_openai { .ApiKey } else { .Unknown },
+                    detail: if has_openai { .Some("OPENAI_API_KEY configured") } else { .None },
+                    login_command: .Some("codex login"),
+                }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .None,
+                discovered_models: clone_models_with_engine(codex_models.view_of(), "codex"),
+            })
+        } else if mut_base.id == "claude" {
+            let probe = match cached_probes.get_view("claude") {
+                .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                .None => {
+                    let st = match claude_channel.source {
+                        .KeychainApiKey | .ApiKeyEnv | .CcSwitchThirdParty => domain.AuthProbeStatus.ApiKey
+                        .OfficialOauth => domain.AuthProbeStatus.Unknown
+                    }
+                    AuthProbeResult {
+                        status: st,
+                        detail: .Some(claude_channel.note.clone()),
+                        login_command: .Some("claude auth login"),
+                    }
+                }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .Some(claude_channel.clone()),
+                discovered_models: clone_models_with_engine(claude_models.view_of(), "claude"),
+            })
+        } else {
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: .Unknown,
+                auth_detail: .None,
+                login_command: .None,
+                channel_info: .None,
+                discovered_models: [],
+            })
+        }
+    }
+    out
+}
+
+/// Enriches discovered engines with cached/live models, cc-switch channel info, and optional live auth probes.
+/// When `run_live_probes == false`, NEVER blocks on `agy models`, `agy usage`, `codex login status`, or `claude auth status`.
+pub fn discover_enriched_engines(
+    anthropic_api_key: Option<str>,
+    openai_api_key: Option<str>,
+    claude_override_tier: Option<domain.CapabilityTier>,
+    cached_agy_models: [domain.DiscoveredModelEntry],
+    cached_probes: std.Map<str, AuthProbeResult>,
+    proxy: Option<domain.ProxyConfig>,
+    run_live_probes: bool,
+) -> Vec<EnrichedEngineStatus> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let base_engines = discover_engines_with_keys(anthropic_api_key.clone(), openai_api_key.clone())
+    let claude_channel = inspect_claude_channel(anthropic_api_key.clone(), claude_override_tier)
+    let codex_cfg_model = inspect_codex_configured_model()
+    let codex_models = discover_codex_models(codex_cfg_model)
+    let claude_models = discover_claude_models(claude_channel.clone())
+
+    // Run live probes once per binary family when requested.
+    let agy_probe: Option<AuthProbeResult> = .None
+    let codex_probe: Option<AuthProbeResult> = .None
+    let claude_probe: Option<AuthProbeResult> = .None
+
+    if run_live_probes {
+        for e in base_engines {
+            if e.id == "agy_headless" {
+                if e.binary_path is .Some(bin) {
+                    agy_probe = .Some(probe_agy_auth(bin, proxy))
+                }
+            } else if e.id == "codex" {
+                if e.binary_path is .Some(bin) {
+                    codex_probe = .Some(probe_codex_auth(bin, openai_api_key, proxy))
+                }
+            } else if e.id == "claude" {
+                if e.binary_path is .Some(bin) {
+                    claude_probe = .Some(probe_claude_auth(bin, anthropic_api_key, claude_channel, proxy))
+                }
+            }
+        }
+    }
+
+    let out: Vec<EnrichedEngineStatus> = []
+    for e in base_engines {
+        let mut_base = e.clone()
+        // Keep base Claude night_shift_allowed aligned with claude_channel.
+        if mut_base.id == "claude" {
+            mut_base.night_shift_allowed = mut_base.available && claude_channel.night_shift_allowed
+            mut_base.compliance_note = claude_channel.note.clone()
+        }
+
+        if !mut_base.available {
+            let login_cmd: Option<str> = match mut_base.id {
+                "agy_acp" | "agy_headless" => .Some("agy login")
+                "codex" => .Some("codex login")
+                "claude" => .Some("claude auth login")
+                _ => .None
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: .Unauthenticated,
+                auth_detail: .Some("CLI binary not found on PATH"),
+                login_command: login_cmd,
+                channel_info: if e.id == "claude" { .Some(claude_channel.clone()) } else { .None },
+                discovered_models: [],
+            })
+            continue
+        }
+
+        if mut_base.id == "agy_acp" || mut_base.id == "agy_headless" {
+            let probe = match agy_probe {
+                .Some(p) => AuthProbeResult { status: p.status, detail: p.detail.clone(), login_command: p.login_command.clone() }
+                .None => match cached_probes.get_view("agy") {
+                    .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                    .None => AuthProbeResult { status: .Unknown, detail: .None, login_command: .Some("agy login") }
+                }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .None,
+                discovered_models: clone_models_with_engine(cached_agy_models, e.id),
+            })
+        } else if mut_base.id == "codex" {
+            let probe = match codex_probe {
+                .Some(p) => AuthProbeResult { status: p.status, detail: p.detail.clone(), login_command: p.login_command.clone() }
+                .None => match cached_probes.get_view("codex") {
+                    .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                    .None => {
+                        let has_openai = match openai_api_key {
+                            .Some(k) => !k.trim().is_empty()
+                            .None => std.sys.Env.var_non_empty("OPENAI_API_KEY").is_some()
+                        }
+                        AuthProbeResult {
+                            status: if has_openai { .ApiKey } else { .Unknown },
+                            detail: if has_openai { .Some("OPENAI_API_KEY configured") } else { .None },
+                            login_command: .Some("codex login"),
+                        }
+                    }
+                }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .None,
+                discovered_models: clone_models_with_engine(codex_models.view_of(), "codex"),
+            })
+        } else if mut_base.id == "claude" {
+            let probe = match claude_probe {
+                .Some(p) => AuthProbeResult { status: p.status, detail: p.detail.clone(), login_command: p.login_command.clone() }
+                .None => match cached_probes.get_view("claude") {
+                    .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                    .None => {
+                        let st = match claude_channel.source {
+                            .KeychainApiKey | .ApiKeyEnv | .CcSwitchThirdParty => domain.AuthProbeStatus.ApiKey
+                            .OfficialOauth => domain.AuthProbeStatus.Unknown
+                        }
+                        AuthProbeResult {
+                            status: st,
+                            detail: .Some(claude_channel.note.clone()),
+                            login_command: .Some("claude auth login"),
+                        }
+                    }
+                }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .Some(claude_channel.clone()),
+                discovered_models: clone_models_with_engine(claude_models.view_of(), "claude"),
+            })
+        } else {
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: .Unknown,
+                auth_detail: .None,
+                login_command: .None,
+                channel_info: .None,
+                discovered_models: [],
+            })
+        }
+    }
+    out
 }

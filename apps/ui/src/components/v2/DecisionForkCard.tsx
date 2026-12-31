@@ -1,6 +1,6 @@
-import { AlertTriangle, CheckCircle2, Flame, GitFork, Scale } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Flame, GitFork, GitMerge, Scale } from 'lucide-react';
 import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
-import { localizeDecisionForkKind } from '@/i18n';
+import { localizeDecisionForkKind, localizeDecisionMeta } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import type { DecisionForkCard as DecisionForkCardType } from '@/types';
 
@@ -17,6 +17,7 @@ export function DecisionForkCard({
 }: DecisionForkCardProps) {
   const { locale, t } = useI18n();
   const isResolved = decision.status === 'resolved';
+  const isMergeConflict = decision.kind === 'merge_intent_conflict';
 
   return (
     <div
@@ -24,16 +25,33 @@ export function DecisionForkCard({
       className={`rounded-2xl border p-4 ${
         isResolved
           ? 'border-[var(--color-success)]/35 bg-[var(--color-success)]/6'
-          : 'border-[var(--color-warning)]/50 bg-[var(--color-warning)]/8'
+          : isMergeConflict
+            ? 'border-[var(--color-redline)]/50 bg-[var(--color-redline)]/8'
+            : 'border-[var(--color-warning)]/50 bg-[var(--color-warning)]/8'
       }`}
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-warning)]/20 px-2 py-0.5 text-[10px] font-semibold text-[var(--color-warning)]">
-            <GitFork className="h-3 w-3" />
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+              isMergeConflict
+                ? 'bg-[var(--color-redline)]/20 text-[var(--color-redline)]'
+                : 'bg-[var(--color-warning)]/20 text-[var(--color-warning)]'
+            }`}
+          >
+            {isMergeConflict ? <GitMerge className="h-3 w-3" /> : <GitFork className="h-3 w-3" />}
             {t('v2.decision.heading')}
           </span>
-          <span className="rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+          <span
+            data-testid={
+              isMergeConflict ? 'decision-kind-merge-intent-conflict' : `decision-kind-${decision.kind}`
+            }
+            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+              isMergeConflict
+                ? 'border-[var(--color-redline)]/40 bg-[var(--bg-card)] text-[var(--color-redline)]'
+                : 'border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
+            }`}
+          >
             {localizeDecisionForkKind(locale, decision.kind)}
           </span>
         </div>
@@ -66,7 +84,9 @@ export function DecisionForkCard({
             <div className="text-[10px] font-semibold text-[var(--text-muted)]">
               {t('v2.decision.blastRadius')}
             </div>
-            <div className="text-[var(--text-primary)]">{decision.blastRadius}</div>
+            <div className="text-[var(--text-primary)]">
+              {localizeDecisionMeta(locale, decision.blastRadius)}
+            </div>
           </div>
         </div>
 
@@ -76,7 +96,9 @@ export function DecisionForkCard({
             <div className="text-[10px] font-semibold text-[var(--text-muted)]">
               {t('v2.decision.sunkCostRisk')}
             </div>
-            <div className="text-[var(--text-primary)]">{decision.sunkCostRisk}</div>
+            <div className="text-[var(--text-primary)]">
+              {localizeDecisionMeta(locale, decision.sunkCostRisk)}
+            </div>
           </div>
         </div>
       </div>
@@ -121,9 +143,17 @@ export function DecisionForkCard({
                 {primarySummary}
               </div>
               <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-[var(--text-muted)]">
-                <span>{t('v2.decision.optionBlast', { value: opt.blastRadius })}</span>
+                <span>
+                  {t('v2.decision.optionBlast', {
+                    value: localizeDecisionMeta(locale, opt.blastRadius),
+                  })}
+                </span>
                 <span>·</span>
-                <span>{t('v2.decision.optionSunkCost', { value: opt.sunkCostImpact })}</span>
+                <span>
+                  {t('v2.decision.optionSunkCost', {
+                    value: localizeDecisionMeta(locale, opt.sunkCostImpact),
+                  })}
+                </span>
               </div>
             </button>
           );

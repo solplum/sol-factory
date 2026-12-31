@@ -5,7 +5,9 @@ import {
   ArrowLeft,
   CheckCheck,
   GitBranch,
+  GitMerge,
   Info,
+  Loader2,
   Lock,
   MessageSquarePlus,
   Pause,
@@ -13,6 +15,7 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  TrainFront,
   Undo2,
   X,
   Zap,
@@ -32,6 +35,7 @@ import {
   localizeRuleReason,
   localizeWorkspaceKind,
 } from '@/i18n';
+import { localizeMergeTrainItemStatus } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
 import { computeApproveAllPlan } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
@@ -141,6 +145,36 @@ function KanbanCard({
         </div>
       </div>
 
+      {(card.mergeBatchId || card.mergeTrainStatus) && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1">
+          {card.mergeTrainStatus === 'evicted' ? (
+            <span
+              data-testid="card-merge-train-evicted"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/12 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--color-redline)]"
+            >
+              <ShieldAlert className="h-2.5 w-2.5" />
+              {t('v4.board.evictedBadge')}
+            </span>
+          ) : (
+            <span
+              data-testid="card-merge-train-badge"
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${
+                card.mergeTrainStatus === 'verified' || card.mergeTrainStatus === 'landed'
+                  ? 'border-[var(--color-success)]/40 bg-[var(--color-success)]/12 text-[var(--color-success)]'
+                  : card.mergeTrainStatus === 'conflict_paused'
+                    ? 'border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 text-[var(--color-warning)]'
+                    : 'border-[var(--color-link)]/35 bg-[var(--color-link)]/12 text-[var(--color-link)]'
+              }`}
+            >
+              <TrainFront className="h-2.5 w-2.5" />
+              {card.mergeTrainStatus
+                ? localizeMergeTrainItemStatus(locale, card.mergeTrainStatus)
+                : t('v4.board.batchBadge', { id: (card.mergeBatchId ?? '').slice(0, 6) })}
+            </span>
+          )}
+        </div>
+      )}
+
       <BilingualTextBlock
         canonicalEn={card.title}
         displayZh={card.titleZh}
@@ -181,6 +215,7 @@ function KanbanColumn({
   onLockUpstream,
   onTranslateCard,
   lockingCardId,
+  topControls,
 }: {
   id: ColumnState;
   label: string;
@@ -191,6 +226,7 @@ function KanbanColumn({
   onLockUpstream: (cardId: string) => Promise<void>;
   onTranslateCard: (cardId: string) => Promise<void>;
   lockingCardId: string | null;
+  topControls?: React.ReactNode;
 }) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -236,6 +272,8 @@ function KanbanColumn({
           </span>
         </div>
       </div>
+
+      {topControls && <div className="mb-2">{topControls}</div>}
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto pr-0.5">
         {cards.length === 0 ? (
@@ -303,10 +341,14 @@ export function FactoryBoardView() {
   const lockUpstreamCard = useFactoryStore((s) => s.lockUpstreamCard);
   const resolveDecisionFork = useFactoryStore((s) => s.resolveDecisionFork);
   const translateCard = useFactoryStore((s) => s.translateCard);
+  const mergeTrainBatchesByFactory = useFactoryStore((s) => s.mergeTrainBatchesByFactory);
+  const startMergeTrain = useFactoryStore((s) => s.startMergeTrain);
+  const landMergeTrainBatch = useFactoryStore((s) => s.landMergeTrainBatch);
 
   const [lockingCardId, setLockingCardId] = useState<string | null>(null);
   const [resolvingDecisionId, setResolvingDecisionId] = useState<string | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [trainBusy, setTrainBusy] = useState<'run' | 'land' | null>(null);
 
   const grouped = useMemo(() => {
     const map: Record<ColumnState, Card[]> = {
@@ -348,6 +390,36 @@ export function FactoryBoardView() {
   const pendingRules = memoryRules.filter((r) => r.status === 'pending');
   const pendingDecisions = (factoryDetail.decisionCards ?? []).filter((d) => d.status === 'pending');
   const nightShiftTrail = factoryDetail.nightShiftTrail ?? [];
+
+  const factoryBatches = mergeTrainBatchesByFactory[factory.id] ?? [];
+  const landableBatch =
+    factoryBatches.find(
+      (b) => (b.status === 'verified' || b.status === 'partial_evicted') && b.verifiedCount > 0,
+    ) ?? null;
+  const verifiedCardCount = grouped.needs_you.filter(
+    (c) => c.mergeTrainStatus === 'verified',
+  ).length;
+  const verifiedTrainCount = landableBatch ? landableBatch.verifiedCount : verifiedCardCount;
+
+  const handleRunMergeTrain = async () => {
+    if (trainBusy) return;
+    setTrainBusy('run');
+    try {
+      await startMergeTrain(factory.id);
+    } finally {
+      setTrainBusy(null);
+    }
+  };
+
+  const handleLandVerifiedTrain = async () => {
+    if (trainBusy || !landableBatch) return;
+    setTrainBusy('land');
+    try {
+      await landMergeTrainBatch(landableBatch.id);
+    } finally {
+      setTrainBusy(null);
+    }
+  };
 
   const handleLockUpstream = async (cardId: string) => {
     setLockingCardId(cardId);
@@ -523,7 +595,10 @@ export function FactoryBoardView() {
 
       <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden p-3">
         {pendingDecisions.length > 0 && (
-          <div data-testid="board-decisions-banner" className="mb-3 space-y-2">
+          <div
+            data-testid="board-decisions-banner"
+            className="mb-3 max-h-[220px] shrink-0 space-y-2 overflow-y-auto pr-1"
+          >
             {pendingDecisions.map((decision) => (
               <DecisionForkCard
                 key={decision.id}
@@ -555,6 +630,51 @@ export function FactoryBoardView() {
               onLockUpstream={handleLockUpstream}
               onTranslateCard={handleTranslateCard}
               lockingCardId={lockingCardId}
+              topControls={
+                col.id === 'needs_you' ? (
+                  <div
+                    data-testid="needs-you-train-controls"
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="needs-you-land-train-btn"
+                      disabled={verifiedTrainCount === 0 || !landableBatch || trainBusy !== null}
+                      onClick={() => void handleLandVerifiedTrain()}
+                      className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-[var(--color-success)]/15 px-2 py-1 text-[10px] font-semibold text-[var(--color-success)] transition-colors hover:bg-[var(--color-success)]/25 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {trainBusy === 'land' ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <GitMerge className="h-3 w-3" />
+                      )}
+                      <span className="tabular-nums">
+                        {trainBusy === 'land'
+                          ? t('v4.board.landingTrain')
+                          : t('v4.board.landVerifiedTrain', { count: verifiedTrainCount })}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="needs-you-run-train-btn"
+                      disabled={grouped.needs_you.length === 0 || trainBusy !== null}
+                      onClick={() => void handleRunMergeTrain()}
+                      className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {trainBusy === 'run' ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <TrainFront className="h-3 w-3 text-[var(--accent-primary)]" />
+                      )}
+                      <span>
+                        {trainBusy === 'run'
+                          ? t('v4.board.runningTrain')
+                          : t('v4.board.runMergeTrain')}
+                      </span>
+                    </button>
+                  </div>
+                ) : undefined
+              }
             />
           ))}
         </div>

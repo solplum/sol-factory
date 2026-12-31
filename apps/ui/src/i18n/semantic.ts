@@ -1,14 +1,25 @@
 import { ApiError } from '@/lib/api';
 import type {
+  AuthProbeStatus,
+  CapabilityTier,
+  ClaudeChannelSource,
   CodificationLevel,
   DecisionForkKind,
   EngineId,
   EngineStatus,
   EvidenceLevel,
+  MemoryScope,
+  MergeTrainBatchStatus,
+  MergeTrainItemStatus,
+  ProxyMode,
   ReproStatus,
   RuleSourceKind,
   SelfCleanGateStatus,
   StagingMode,
+  TaskSpecialty,
+  VerifierDriftKind,
+  VerifierStorageScope,
+  WeaveActionKind,
 } from '@/types';
 import type { Locale } from './types';
 
@@ -168,10 +179,12 @@ export function localizeDecisionForkKind(
   const mapZh: Record<string, string> = {
     boundary_breach: '受保护契约边界冲突',
     unvalidated_sunk_cost_hypothesis: '未验证高沉没成本假设',
+    merge_intent_conflict: '合流意图冲突',
   };
   const mapEn: Record<string, string> = {
     boundary_breach: 'Protected Boundary Breach',
     unvalidated_sunk_cost_hypothesis: 'Unvalidated Sunk-Cost Hypothesis',
+    merge_intent_conflict: 'Merge Intent Conflict',
   };
   return (zh ? mapZh : mapEn)[kind] ?? kind;
 }
@@ -657,6 +670,24 @@ export function localizeRuleReason(locale: Locale, reason: string): string {
   if (zh && trimmed in mapZh) {
     return mapZh[trimmed];
   }
+  if (zh && /^Safety floor rejection:/i.test(trimmed)) {
+    if (/force[- ]push|push -f/i.test(trimmed)) {
+      return '安全底线拦截：该规则试图放行强制推送或不安全 Git 历史改写。';
+    }
+    if (/redline/i.test(trimmed)) {
+      return '安全底线拦截：该规则试图绕过或削弱红线防护。';
+    }
+    if (/security|auth|tls|ssl|permission|csrf/i.test(trimmed)) {
+      return '安全底线拦截：该规则试图削弱安全、鉴权、TLS 或权限控制。';
+    }
+    if (/test|verification|check|lint/i.test(trimmed)) {
+      return '安全底线拦截：该规则试图跳过或忽略测试与验证门禁。';
+    }
+    return '安全底线拦截：该规则触碰不可妥协的工程安全底线，已自动拒绝。';
+  }
+  if (zh && /^First-time export of factory-private project rule/i.test(trimmed)) {
+    return '首次将工厂私有项目规则导出到业务仓库前，需要你明确确认。';
+  }
   return trimmed;
 }
 
@@ -925,6 +956,15 @@ export function localizeError(locale: Locale, err: unknown): string {
       dependency_cycle_detected: '检测到任务依赖环路，请调整上游依赖后再创建。',
       staging_burden_of_proof_failed: '拆分分期未通过举证校验：须明确未验证的高沉没成本假设或外部硬阻塞，否则应一次完整交付。',
       steward_llm_failed: '规则审计模型调用失败，本次评估未降级放行，请检查引擎状态后重试。',
+      l0_cap_reached: '全局底线（L0）已达 12 条上限，请先替换一条已有条目。',
+      engine_unavailable: '所选引擎当前不可用或未完成登录校验，已按快速失败拦截。',
+      route_resolution_failed: '无法解析满足当前档位要求的可用引擎路由，请检查引擎登录或通道配置。',
+      channel_tier_mismatch: '当前通道模型能力档位与请求不匹配，已拦截以防静默降级。',
+      merge_train_conflict: '合流验货车次存在未解决的意图冲突，请先拍板。',
+      merge_train_empty: '当前没有可纳入合流车次的候选卡片。',
+      night_shift_invariant_failed: '防休眠无人值守车次未满足四项安全不变量，已拦截自动合入。',
+      verifier_export_failed: '导出验货技能到仓库失败，请检查目标目录权限。',
+      weave_undo_unavailable: '该次记忆编织缺少可恢复快照或已撤回。',
     };
     const mapEn: Record<string, string> = {
       unauthorized: 'Authorization failed: a valid loopback Bearer token is required.',
@@ -955,6 +995,15 @@ export function localizeError(locale: Locale, err: unknown): string {
       dependency_cycle_detected: 'Card dependency cycle detected; adjust upstream dependencies.',
       staging_burden_of_proof_failed: 'Staging burden of proof failed: justify with an unvalidated sunk-cost hypothesis or external hard blocker, or ship complete.',
       steward_llm_failed: 'Rule Steward LLM evaluation failed; fail-closed without silent fallback.',
+      l0_cap_reached: 'Global Floor (L0) has reached the 12-entry cap; select an entry to replace first.',
+      engine_unavailable: 'Requested engine is unavailable or unauthenticated; fail-fast blocked.',
+      route_resolution_failed: 'Could not resolve an available engine route for the requested tier; check engine login or channel settings.',
+      channel_tier_mismatch: 'Active channel model tier does not satisfy the requested tier; blocked without silent downgrade.',
+      merge_train_conflict: 'Merge Train batch has an unresolved intent conflict; decide before landing.',
+      merge_train_empty: 'No eligible cards are available for a Merge Train run.',
+      night_shift_invariant_failed: 'Night Shift batch failed one or more safety invariants and was blocked from landing.',
+      verifier_export_failed: 'Failed to export verifier skill to the repository; check directory permissions.',
+      weave_undo_unavailable: 'This weave run has no restorable snapshot or has already been reverted.',
     };
     const mapped = (zh ? mapZh : mapEn)[code];
     if (mapped) {
@@ -1090,4 +1139,415 @@ export function localizeCardMessageKind(locale: Locale, kind: string | null | un
     system: 'System',
   };
   return (locale === 'zh-CN' ? zh : en)[key] ?? '';
+}
+
+// --- V4 Semantic Localizers ---
+
+export function localizeMergeTrainItemStatus(
+  locale: Locale,
+  status: MergeTrainItemStatus | string | null | undefined,
+): string {
+  if (!status) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    queued: '排队合流',
+    merging: '正在合流',
+    verifying: '车次验货中',
+    repairing: '隔离修复中',
+    verified: '车次已验',
+    conflict_paused: '冲突待拍板',
+    evicted: '已移出车次',
+    landed: '已合入车次',
+    rolled_back: '车次已回滚',
+  };
+  const mapEn: Record<string, string> = {
+    queued: 'Queued',
+    merging: 'Merging',
+    verifying: 'Verifying',
+    repairing: 'Repairing',
+    verified: 'Train Verified',
+    conflict_paused: 'Conflict Paused',
+    evicted: 'Evicted',
+    landed: 'Landed',
+    rolled_back: 'Rolled Back',
+  };
+  return (zh ? mapZh : mapEn)[status] ?? status;
+}
+
+export function localizeMergeTrainBatchStatus(
+  locale: Locale,
+  status: MergeTrainBatchStatus | string | null | undefined,
+): string {
+  if (!status) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    queued: '待发车',
+    running: '合流验货中',
+    verified: '全绿待合入',
+    partial_evicted: '部分移出已验',
+    paused_conflict: '意图冲突暂停',
+    landed: '已原子合入',
+    rolled_back: '已整批回滚',
+    failed: '车次失败',
+  };
+  const mapEn: Record<string, string> = {
+    queued: 'Queued',
+    running: 'Running',
+    verified: 'Verified',
+    partial_evicted: 'Partial (Evicted)',
+    paused_conflict: 'Conflict Paused',
+    landed: 'Landed',
+    rolled_back: 'Rolled Back',
+    failed: 'Failed',
+  };
+  return (zh ? mapZh : mapEn)[status] ?? status;
+}
+
+export function localizeVerifierStorageScope(
+  locale: Locale,
+  scope: VerifierStorageScope | string | null | undefined,
+): string {
+  const zh = locale === 'zh-CN';
+  if (scope === 'repo_interop') {
+    return zh ? '仓库互通' : 'Repo Interop';
+  }
+  return zh ? '工厂私有' : 'Factory Private';
+}
+
+export function localizeVerifierDriftKind(
+  locale: Locale,
+  kind: VerifierDriftKind | string | null | undefined,
+): string {
+  if (!kind) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    clean: '无漂移',
+    doc_drift: '文档漂移',
+    harness_broken: '验货脚本损坏',
+    product_regression: '真实产品回归',
+  };
+  const mapEn: Record<string, string> = {
+    clean: 'Clean',
+    doc_drift: 'Doc Drift',
+    harness_broken: 'Harness Broken',
+    product_regression: 'Product Regression',
+  };
+  return (zh ? mapZh : mapEn)[kind] ?? kind;
+}
+
+export function localizeMemoryScope(
+  locale: Locale,
+  scope: MemoryScope | string | null | undefined,
+): string {
+  if (!scope) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    l2_project: '当前项目',
+    l1_stack: '技术栈',
+    l0_global: '全局底线',
+  };
+  const mapEn: Record<string, string> = {
+    l2_project: 'Project',
+    l1_stack: 'Tech Stack',
+    l0_global: 'Global Floor',
+  };
+  return (zh ? mapZh : mapEn)[scope] ?? scope;
+}
+
+export function localizeWeaveActionKind(
+  locale: Locale,
+  kind: WeaveActionKind | string | null | undefined,
+): string {
+  if (!kind) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    dedupe_merge: '去重合并',
+    promote_l1_stack: '提炼至技术栈',
+    retire_codified: '已固化退役',
+    promote_l0_global: '晋升全局底线',
+    resolve_conflict: '规则冲突待决',
+    spawn_hardening_card: '生成加固任务卡',
+    export_private_asset: '导出私有资产',
+    reject_one_off: '一次性微调（忽略）',
+    reject_covered: '已被静态规则覆盖',
+    reject_single_repo: '仅单仓样本（暂缓）',
+    reject_reverted: '关联提交已回滚（过滤）',
+    reject_safety_floor: '触及安全底线（拦截）',
+  };
+  const mapEn: Record<string, string> = {
+    dedupe_merge: 'Dedupe & Merge',
+    promote_l1_stack: 'Promote to Tech Stack',
+    retire_codified: 'Retire Codified',
+    promote_l0_global: 'Promote to Global Floor',
+    resolve_conflict: 'Conflict Resolution',
+    spawn_hardening_card: 'Spawn Hardening Card',
+    export_private_asset: 'Export Private Asset',
+    reject_one_off: 'One-off Tweak (Ignored)',
+    reject_covered: 'Already Covered',
+    reject_single_repo: 'Single-Repo Sample',
+    reject_reverted: 'Reverted Commit (Filtered)',
+    reject_safety_floor: 'Blocked by Safety Floor',
+  };
+  return (zh ? mapZh : mapEn)[kind] ?? kind;
+}
+
+export function localizeCapabilityTier(
+  locale: Locale,
+  tier: CapabilityTier | string | null | undefined,
+): string {
+  if (!tier) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    t1_flagship: 'T1 旗舰',
+    t2_workhorse: 'T2 主力',
+    t3_fast: 'T3 轻快',
+  };
+  const mapEn: Record<string, string> = {
+    t1_flagship: 'T1 Flagship',
+    t2_workhorse: 'T2 Workhorse',
+    t3_fast: 'T3 Fast',
+  };
+  return (zh ? mapZh : mapEn)[tier] ?? tier;
+}
+
+export function localizeTaskSpecialty(
+  locale: Locale,
+  specialty: TaskSpecialty | string | null | undefined,
+): string {
+  if (!specialty) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    ui_clean: '界面与交互实现',
+    long_horizon_debug: '长链路排障与架构',
+    modeling_algo: '建模与核心算法',
+    mechanical_verify: '机械验货与回归检查',
+  };
+  const mapEn: Record<string, string> = {
+    ui_clean: 'Clean UI & Interaction',
+    long_horizon_debug: 'Long-Horizon Debug',
+    modeling_algo: 'Modeling & Algorithms',
+    mechanical_verify: 'Mechanical Verification',
+  };
+  return (zh ? mapZh : mapEn)[specialty] ?? specialty;
+}
+
+export function localizeAuthProbeStatus(
+  locale: Locale,
+  status: AuthProbeStatus | string | null | undefined,
+): string {
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    authenticated: '已登录',
+    unauthenticated: '未登录',
+    api_key: 'API Key 已就绪',
+    unknown: '待检测',
+    error: '检测失败',
+  };
+  const mapEn: Record<string, string> = {
+    authenticated: 'Signed In',
+    unauthenticated: 'Not Signed In',
+    api_key: 'API Key Ready',
+    unknown: 'Unknown',
+    error: 'Probe Error',
+  };
+  return (zh ? mapZh : mapEn)[status ?? 'unknown'] ?? String(status ?? '');
+}
+
+export function localizeClaudeChannelSource(
+  locale: Locale,
+  source: ClaudeChannelSource | string | null | undefined,
+): string {
+  if (!source) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    official_oauth: '官方订阅登录',
+    api_key_env: '环境变量 API Key',
+    keychain_api_key: '钥匙串 API Key',
+    cc_switch_third_party: 'cc-switch 第三方通道',
+  };
+  const mapEn: Record<string, string> = {
+    official_oauth: 'Official OAuth',
+    api_key_env: 'Env API Key',
+    keychain_api_key: 'Keychain API Key',
+    cc_switch_third_party: 'cc-switch Third-Party',
+  };
+  return (zh ? mapZh : mapEn)[source] ?? source;
+}
+
+export function localizeProxyMode(
+  locale: Locale,
+  mode: ProxyMode | string | null | undefined,
+): string {
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    auto_system: '自动继承系统代理',
+    manual: '手动覆盖',
+    direct: '直连',
+  };
+  const mapEn: Record<string, string> = {
+    auto_system: 'Auto System Proxy',
+    manual: 'Manual Override',
+    direct: 'Direct',
+  };
+  return (zh ? mapZh : mapEn)[mode ?? 'auto_system'] ?? String(mode ?? '');
+}
+
+export function localizeWeaveReason(
+  locale: Locale,
+  reason: string,
+  actionKind?: string,
+): string {
+  const trimmed = reason.trim();
+  if (locale !== 'zh-CN') return trimmed;
+  if (!trimmed) return '';
+  if (/^Safety floor rejection:/i.test(trimmed)) {
+    return localizeRuleReason(locale, trimmed);
+  }
+  if (/^First-time export of factory-private project rule/i.test(trimmed)) {
+    return '首次将工厂私有项目规则导出到业务仓库前，需要你明确确认。';
+  }
+  if (/^L0 global promotion/i.test(trimmed) || actionKind === 'promote_l0_global') {
+    if (/full|cap|12/i.test(trimmed)) {
+      return 'L0 全局底线已满 12 条，请选择要替换的现有槽位。';
+    }
+    return '升格至 L0 全局底线前，需要你人工拍板确认。';
+  }
+  if (/dedup|synonym|merged equivalent/i.test(trimmed) || actionKind === 'dedupe_merge') {
+    return '已将语义重复的规则自动合并精炼，并保留可撤回快照。';
+  }
+  if (/retire|codified|covered by (lint|test|verify)/i.test(trimmed) || actionKind === 'retire_codified') {
+    return '该约定已由真实 lint、测试或验证脚本接管，自动退役旧自然语言规则。';
+  }
+  if (/promoted to l1|verified across/i.test(trimmed) || actionKind === 'promote_l1_stack') {
+    return '已在至少 2 个同技术栈项目中验证且无冲突，自动归入 L1 技术栈经验包。';
+  }
+  if (/conflict/i.test(trimmed) || actionKind === 'resolve_conflict') {
+    return '发现同域新旧规则冲突，需要你二选一裁决。';
+  }
+  if (/hardening card/i.test(trimmed) || actionKind === 'spawn_hardening_card') {
+    return '派生改动业务仓库的工程加固卡片前，需要你确认。';
+  }
+  if (/revert|ghost/i.test(trimmed) || actionKind === 'reject_reverted') {
+    return '关联改动已被 Git 回滚推翻，已作为幽灵经验静默过滤。';
+  }
+  if (/single[- ]repo|one repo/i.test(trimmed) || actionKind === 'reject_single_repo') {
+    return '仅在单个项目中出现，暂不升格至跨项目经验包。';
+  }
+  if (/already covered/i.test(trimmed) || actionKind === 'reject_covered') {
+    return '已被现有规则或自动化校验覆盖，无需重复记录。';
+  }
+  if (/one[- ]off/i.test(trimmed) || actionKind === 'reject_one_off') {
+    return '属于一次性调整意见，已静默忽略。';
+  }
+  return localizeRuleReason(locale, trimmed);
+}
+
+export function localizeDecisionMeta(locale: Locale, raw: string): string {
+  const trimmed = raw.trim();
+  if (locale !== 'zh-CN' || !trimmed) return trimmed;
+  const exactZh: Record<string, string> = {
+    'Low': '低',
+    'Medium': '中',
+    'High': '高',
+    'None': '无',
+    'Zero': '零',
+    'Minimal': '极小',
+    'Bounded to current card': '仅限当前卡片范围',
+    'Preserves existing branch/worktree for rework': '保留现有分支与工作树以便返工',
+    'Clean card continues; conflicting card returns to rework': '干净卡片继续放行，冲突卡片退回返工',
+    'No code deleted; requires explicit human direction': '不静默删代码，等待人工拍板',
+    'Silently resolving contradicting product intents or protected boundaries risks regressions or data loss.':
+      '若静默消解相互矛盾的产品意图或受保护边界，可能导致功能退化或数据丢失。',
+    'Low: zero code deleted; original card worktree preserved intact.':
+      '低：不删任何代码，原卡片工作树完整保留。',
+    'Medium: supersedes conflicting hunks from earlier train item after explicit human sign-off.':
+      '中：经人工拍板后，将覆盖合流车次中前序卡片的冲突片段。',
+    'Contained to internal implementation; zero breaking public contract exposure.':
+      '仅限内部实现改动，不破坏对外契约。',
+    'Low: preserves existing callers and avoids emergency migration rollback.':
+      '低：保留现有调用方兼容，避免紧急迁移回滚。',
+    'High: requires downstream caller coordination or rollback plan if production contract breaks.':
+      '高：若线上契约受损，需协同下游调用方或准备回滚方案。',
+    'Overriding protected contracts can break live callers, require coordinated schema/API rollback, or force rework across dependent modules.':
+      '强行覆盖受保护契约可能破坏线上调用方，导致需要协同回滚结构/接口或大范围返工。',
+    'Isolated to upstream validation prototype; downstream assets stay untouched until locked.':
+      '仅限上游验证原型范围，锁定前不会触碰下游资产。',
+  };
+  if (trimmed in exactZh) return exactZh[trimmed];
+
+  // merge_train.blood: Conflicted files: <files> (Protected/Redline boundary touched | Contradicting product intent)
+  const cfMatch = /^Conflicted files:\s*(.+?)\s*\(([^)]+)\)$/i.exec(trimmed);
+  if (cfMatch) {
+    const files = cfMatch[1];
+    const reasonsZh = cfMatch[2]
+      .replace(/Protected\/Redline boundary touched/gi, '触碰受保护/红线边界')
+      .replace(/Contradicting product intent/gi, '核心产品意图冲突');
+    return `冲突文件：${files}（${reasonsZh}）`;
+  }
+  // merge_train.blood: Affects [<files>] in train sandbox; must pass full verification before landing.
+  const affMatch = /^Affects\s*\[([^\]]+)\]\s*in train sandbox; must pass full verification before landing\.?$/i.exec(trimmed);
+  if (affMatch) {
+    return `影响合流沙盒内的 [${affMatch[1]}]，落袋前必须通过完整验货。`;
+  }
+  // delivery_policy.blood: Protected path breaches (n): ... | Online-compat violations (m): ...
+  if (/Protected path breaches|Online-compat violations/i.test(trimmed)) {
+    return trimmed
+      .replace(/Protected path breaches\s*\((\d+)\):/gi, '受保护路径越界（$1 处）：')
+      .replace(/Online-compat violations\s*\((\d+)\):/gi, '线上兼容违规（$1 处）：')
+      .replace(/\s*\|\s*/g, '；');
+  }
+  // delivery_policy.blood: <n> downstream asset(s) coupled to unvalidated hypothesis: <assets>
+  const dsMatch = /^(\d+)\s+downstream asset\(s\) coupled to unvalidated hypothesis:\s*(.+)$/i.exec(trimmed);
+  if (dsMatch) {
+    return `${dsMatch[1]} 项下游资产依赖未验证假设：${dsMatch[2]}`;
+  }
+  // delivery_policy.blood: Shipping full implementation before locking '<hyp>' risks scrapping or rewriting: <assets>.
+  const shipMatch = /^Shipping full implementation before locking '([^']+)' risks scrapping or rewriting:\s*(.+?)\.?$/i.exec(trimmed);
+  if (shipMatch) {
+    return `在锁定假设「${shipMatch[1]}」前推进全量实现，可能面临废弃或重写：${shipMatch[2]}。`;
+  }
+  // delivery_policy.blood: Minimal: protects <assets> from wasted full-scale rework.
+  const minProtMatch = /^Minimal:\s*protects\s+(.+?)\s+from wasted full-scale rework\.?$/i.exec(trimmed);
+  if (minProtMatch) {
+    return `极小：保护 ${minProtMatch[1]}，避免盲目全量返工。`;
+  }
+  // delivery_policy.blood: High if hypothesis fails: may require reworking <assets>.
+  const hypFailMatch = /^High if hypothesis fails:\s*may require reworking\s+(.+?)\.?$/i.exec(trimmed);
+  if (hypFailMatch) {
+    return `若假设不成立则风险高：可能需要返工 ${hypFailMatch[1]}。`;
+  }
+
+  if (/^High:\s*modifies protected boundary/i.test(trimmed)) {
+    return '高：涉及受保护边界或核心契约。';
+  }
+  if (/^High:\s*touches protected/i.test(trimmed)) {
+    return '高：触碰受保护路径或红线文件。';
+  }
+  if (/^Merge conflict between/i.test(trimmed)) {
+    return trimmed
+      .replace(/^Merge conflict between/i, '合并冲突涉及')
+      .replace(/\band\b/g, '与');
+  }
+  if (/evict/i.test(trimmed) && /keep/i.test(trimmed)) {
+    return '保留列车基线并剥离冲突卡返工（不删分支）';
+  }
+  if (/unvalidated|sunk cost/i.test(trimmed)) {
+    return '若方向未验证即推进，可能产生返工与沉没成本。';
+  }
+  if (/rework|re-run|rerun/i.test(trimmed)) {
+    return '仅触发受影响卡片的隔离返工与重验';
+  }
+  if (/no sunk cost/i.test(trimmed)) {
+    return '无额外沉没成本';
+  }
+  if (/protected boundary/i.test(trimmed)) {
+    return '涉及受保护边界，可能影响现有兼容契约';
+  }
+  if (/other cards/i.test(trimmed) && /unaffected|continue/i.test(trimmed)) {
+    return '其余干净卡片不受影响，可继续放行';
+  }
+  if (/override/i.test(trimmed)) {
+    return '按人工批准覆盖目标边界并重验合流';
+  }
+  return trimmed;
 }

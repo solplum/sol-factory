@@ -1,0 +1,931 @@
+namespace server
+
+// --- V4 Pillar C JSON Encoders (Exact camelCase parity with contracts/types.ts) ---
+
+pub fn encode_discovered_model(m: domain.DiscoveredModelEntry) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(m.id)},")
+    out.push("\"displayName\":${j_str(m.display_name)},")
+    out.push("\"engine\":${j_str(m.engine)},")
+    out.push("\"family\":${j_str(m.family)},")
+    out.push("\"effort\":${j_opt_str(m.effort)},")
+    out.push("\"tier\":${j_str(domain.capability_tier_to_wire(m.tier))},")
+    out.push("\"isAlias\":${j_bool(m.is_alias)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_discovered_models(ms: [domain.DiscoveredModelEntry]) -> str {
+    let out = "["
+    let first = true
+    for m in ms {
+        if !first { out.push(",") }
+        out.push(encode_discovered_model(m))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn decode_discovered_models(raw: str) -> Vec<domain.DiscoveredModelEntry> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "[]" {
+        return []
+    }
+    let out: Vec<domain.DiscoveredModelEntry> = []
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            let id = el.str_or("id", "") ?? ""
+            if !id.is_empty() {
+                let display_name = el.str_or("displayName", id) ?? id.clone()
+                let engine = el.str_or("engine", "agy_headless") ?? "agy_headless"
+                let family = el.str_or("family", "") ?? ""
+                let effort = el.opt_str("effort") ?? .None
+                let tier_wire = el.str_or("tier", "t2_workhorse") ?? "t2_workhorse"
+                let is_alias = el.bool_or("isAlias", false) ?? false
+                out.push(domain.DiscoveredModelEntry {
+                    id,
+                    display_name,
+                    engine,
+                    family,
+                    effort,
+                    tier: domain.capability_tier_from_wire(tier_wire),
+                    is_alias,
+                })
+            }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn encode_claude_channel_info(c: domain.ClaudeChannelInfo) -> str {
+    let override_json = match c.user_override_tier {
+        .Some(t) => j_str(domain.capability_tier_to_wire(t))
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"source\":${j_str(domain.claude_channel_source_to_wire(c.source))},")
+    out.push("\"baseUrl\":${j_opt_str(c.base_url)},")
+    out.push("\"isOfficialEndpoint\":${j_bool(c.is_official_endpoint)},")
+    out.push("\"effectiveModel\":${j_opt_str(c.effective_model)},")
+    out.push("\"modelAliases\":{\"opus\":${j_opt_str(c.opus_alias)},\"sonnet\":${j_opt_str(c.sonnet_alias)},\"haiku\":${j_opt_str(c.haiku_alias)}},")
+    out.push("\"inferredTier\":${j_str(domain.capability_tier_to_wire(c.inferred_tier))},")
+    out.push("\"userOverrideTier\":$override_json,")
+    out.push("\"effectiveTier\":${j_str(domain.capability_tier_to_wire(c.effective_tier))},")
+    out.push("\"settingsPath\":${j_str(c.settings_path)},")
+    out.push("\"nightShiftAllowed\":${j_bool(c.night_shift_allowed)},")
+    out.push("\"note\":${j_str(c.note)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_proxy_config(pc: domain.ProxyConfig) -> str {
+    let out = "{"
+    out.push("\"mode\":${j_str(domain.proxy_mode_to_wire(pc.mode))},")
+    out.push("\"httpProxy\":${j_opt_str(pc.http_proxy)},")
+    out.push("\"httpsProxy\":${j_opt_str(pc.https_proxy)},")
+    out.push("\"allProxy\":${j_opt_str(pc.all_proxy)},")
+    out.push("\"noProxy\":${j_str(pc.no_proxy)},")
+    out.push("\"detectedFromSystem\":${j_bool(pc.detected_from_system)},")
+    out.push("\"manualHttpProxy\":${j_opt_str(pc.manual_http_proxy)},")
+    out.push("\"manualHttpsProxy\":${j_opt_str(pc.manual_https_proxy)},")
+    out.push("\"manualAllProxy\":${j_opt_str(pc.manual_all_proxy)}")
+    out.push("}")
+    out
+}
+
+priv fn encode_tier_pool_member(m: domain.TierPoolMember) -> str {
+    let out = "{"
+    out.push("\"engine\":${j_str(m.engine)},")
+    out.push("\"model\":${j_str(m.model)},")
+    out.push("\"displayName\":${j_str(m.display_name)},")
+    out.push("\"effort\":${j_str(m.effort)},")
+    out.push("\"channelLabel\":${j_str(m.channel_label)},")
+    out.push("\"available\":${j_bool(m.available)},")
+    out.push("\"primary\":${j_bool(m.primary)}")
+    out.push("}")
+    out
+}
+
+priv fn encode_tier_pool_members(ms: [domain.TierPoolMember]) -> str {
+    let out = "["
+    let first = true
+    for m in ms {
+        if !first { out.push(",") }
+        out.push(encode_tier_pool_member(m))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn encode_tier_pool_config(tp: domain.TierPoolConfig) -> str {
+    let out = "{"
+    out.push("\"t1Flagship\":${encode_tier_pool_members(tp.t1_flagship.view_of())},")
+    out.push("\"t2Workhorse\":${encode_tier_pool_members(tp.t2_workhorse.view_of())},")
+    out.push("\"t3Fast\":${encode_tier_pool_members(tp.t3_fast.view_of())},")
+    out.push("\"singleEngineMode\":${j_bool(tp.single_engine_mode)},")
+    out.push("\"activeEngineCount\":${tp.active_engine_count},")
+    out.push("\"updatedAt\":${tp.updated_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_enriched_engine_status(e: runners.EnrichedEngineStatus) -> str {
+    let ch_json = match e.channel_info {
+        .Some(ci) => encode_claude_channel_info(ci)
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"id\":${j_str(e.base.id)},")
+    out.push("\"label\":${j_str(e.base.label)},")
+    out.push("\"binaryPath\":${j_opt_str(e.base.binary_path)},")
+    out.push("\"version\":${j_opt_str(e.base.version)},")
+    out.push("\"available\":${j_bool(e.base.available)},")
+    out.push("\"authMode\":${j_str(e.base.auth_mode)},")
+    out.push("\"nightShiftAllowed\":${j_bool(e.base.night_shift_allowed)},")
+    out.push("\"complianceNote\":${j_str(e.base.compliance_note)},")
+    out.push("\"complianceCode\":${j_str(e.base.compliance_code)},")
+    out.push("\"authProbeStatus\":${j_str(domain.auth_probe_status_to_wire(e.auth_probe_status))},")
+    out.push("\"authDetail\":${j_opt_str(e.auth_detail)},")
+    out.push("\"loginCommand\":${j_opt_str(e.login_command)},")
+    out.push("\"channelInfo\":$ch_json,")
+    out.push("\"discoveredModels\":${encode_discovered_models(e.discovered_models.view_of())}")
+    out.push("}")
+    out
+}
+
+pub fn encode_enriched_engines(es: [runners.EnrichedEngineStatus]) -> str {
+    let out = "["
+    let first = true
+    for e in es {
+        if !first { out.push(",") }
+        out.push(encode_enriched_engine_status(e))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn encode_specialty_preference(p: domain.SpecialtyPreference) -> str {
+    let out = "{"
+    out.push("\"specialty\":${j_str(domain.task_specialty_to_wire(p.specialty))},")
+    out.push("\"preferredEngine\":${j_opt_str(p.preferred_engine)},")
+    out.push("\"preferredModel\":${j_opt_str(p.preferred_model)},")
+    out.push("\"preferredEffort\":${j_opt_str(p.preferred_effort)},")
+    out.push("\"tier\":${j_str(domain.capability_tier_to_wire(p.tier))}")
+    out.push("}")
+    out
+}
+
+pub fn encode_specialty_preferences(ps: [domain.SpecialtyPreference]) -> str {
+    let out = "["
+    let first = true
+    for p in ps {
+        if !first { out.push(",") }
+        out.push(encode_specialty_preference(p))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn encode_resolve_route_result(r: domain.ResolveRouteResult) -> str {
+    let sp_json = match r.specialty {
+        .Some(sp) => j_str(domain.task_specialty_to_wire(sp))
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"engine\":${j_str(r.engine)},")
+    out.push("\"model\":${j_str(r.model)},")
+    out.push("\"effort\":${j_str(r.effort)},")
+    out.push("\"serviceTier\":${j_opt_str(r.service_tier)},")
+    out.push("\"tier\":${j_str(domain.capability_tier_to_wire(r.tier))},")
+    out.push("\"specialty\":$sp_json,")
+    out.push("\"channelLabel\":${j_str(r.channel_label)},")
+    out.push("\"heterogeneousReview\":${j_bool(r.heterogeneous_review)},")
+    out.push("\"singleEngineNote\":${j_opt_str(r.single_engine_note)},")
+    out.push("\"warnings\":${j_str_array(r.warnings.view_of())}")
+    out.push("}")
+    out
+}
+
+// --- Settings & Cache Persistence Helpers ---
+
+priv fn pillar_c_record_audit(
+    mut st: DaemonState,
+    entity_type: str,
+    entity_id: str,
+    action: str,
+    detail: str,
+) needs { std.sys.Clock, std.sys.Fs } {
+    let id = next_id(mut st, "aud")
+    let ts = now_ms()
+    let _ = try db.insert_audit_event(
+        mut st.store,
+        domain.AuditEvent {
+            id,
+            entity_type: entity_type.clone(),
+            entity_id: entity_id.clone(),
+            action: action.clone(),
+            actor: "human",
+            detail: detail.clone(),
+            ts,
+        },
+    )
+}
+
+priv fn parse_valid_capability_tier(s: str) -> Option<domain.CapabilityTier> {
+    match s.trim() {
+        "t1_flagship" => .Some(.T1Flagship)
+        "t2_workhorse" => .Some(.T2Workhorse)
+        "t3_fast" => .Some(.T3Fast)
+        _ => .None
+    }
+}
+
+priv fn parse_valid_task_specialty(s: str) -> Option<domain.TaskSpecialty> {
+    match s.trim() {
+        "ui_clean" => .Some(.UiClean)
+        "long_horizon_debug" => .Some(.LongHorizonDebug)
+        "modeling_algo" => .Some(.ModelingAlgo)
+        "mechanical_verify" => .Some(.MechanicalVerify)
+        _ => .None
+    }
+}
+
+priv fn parse_valid_rigor_tier(s: str) -> Option<domain.RigorTier> {
+    match s.trim() {
+        "fast" => .Some(.Fast)
+        "standard" => .Some(.Standard)
+        "rigorous" => .Some(.Rigorous)
+        _ => .None
+    }
+}
+
+priv fn parse_valid_proxy_mode(s: str) -> Option<domain.ProxyMode> {
+    match s.trim() {
+        "auto_system" => .Some(.AutoSystem)
+        "manual" => .Some(.Manual)
+        "direct" => .Some(.Direct)
+        _ => .None
+    }
+}
+
+priv fn is_valid_engine_wire(s: str) -> bool {
+    match s.trim() {
+        "agy_acp" | "agy_headless" | "codex" | "claude" | "zcode" => true
+        _ => false
+    }
+}
+
+priv fn is_valid_effort_wire(s: str) -> bool {
+    match s.trim() {
+        "low" | "medium" | "high" | "xhigh" => true
+        _ => false
+    }
+}
+
+priv fn is_valid_proxy_url(s: str) -> bool {
+    let lower = std.text.ascii_lower_str(s.trim())
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("socks5://")
+        || lower.starts_with("socks5h://")
+        || lower.starts_with("socks4://")
+}
+
+priv fn json_nullable_str_field(body: [u8], key: str) -> (bool, Option<str>) {
+    let cur = std.json.Cursor.new(body)
+    let opt_f = cur.get_field(key) ?? .None
+    let .Some(fc) = opt_f else {
+        return (false, .None)
+    }
+    let k = fc.kind() catch { std.json.Bad { .. } => return (true, .None) }
+    if k == .Null {
+        return (true, .None)
+    }
+    if (try fc.as_str()) is .Ok(s) {
+        let trimmed = s.trim()
+        if trimmed.is_empty() {
+            (true, .None)
+        } else {
+            (true, .Some(trimmed.clone()))
+        }
+    } else {
+        (true, .None)
+    }
+}
+
+pub fn load_claude_tier_override(mut store: db.FactoryStore) -> Option<domain.CapabilityTier> needs { std.sys.Fs } {
+    let raw_opt = db.get_setting(mut store, "v4_claude_channel_tier_override") ?? .None
+    match raw_opt {
+        .Some(raw) => parse_valid_capability_tier(raw)
+        .None => .None
+    }
+}
+
+pub fn load_saved_proxy_config(mut store: db.FactoryStore) -> domain.ProxyConfig needs { std.sys.Fs } {
+    let raw_opt = db.get_setting(mut store, "v4_proxy_config") ?? .None
+    let .Some(raw) = raw_opt else {
+        return runners.default_proxy_config()
+    }
+    let bytes = std.bytes.of_str(raw)
+    let slice = bytes.view_of()
+    let mode_s = json_str_or(slice, "mode", "auto_system")
+    let no_proxy = json_str_or(slice, "noProxy", runners.DEFAULT_NO_PROXY)
+    domain.ProxyConfig {
+        mode: domain.proxy_mode_from_wire(mode_s),
+        http_proxy: .None,
+        https_proxy: .None,
+        all_proxy: .None,
+        no_proxy: if no_proxy.trim().is_empty() { runners.DEFAULT_NO_PROXY } else { no_proxy },
+        detected_from_system: false,
+        manual_http_proxy: json_opt_str(slice, "manualHttpProxy"),
+        manual_https_proxy: json_opt_str(slice, "manualHttpsProxy"),
+        manual_all_proxy: json_opt_str(slice, "manualAllProxy"),
+    }
+}
+
+pub fn load_effective_proxy_config(mut store: db.FactoryStore) -> domain.ProxyConfig needs { std.sys.Fs, std.sys.Process } {
+    let saved = load_saved_proxy_config(mut store)
+    runners.resolve_effective_proxy(saved)
+}
+
+pub fn load_specialty_preferences(mut store: db.FactoryStore) -> Vec<domain.SpecialtyPreference> needs { std.sys.Fs } {
+    let raw_opt = db.get_setting(mut store, "v4_specialty_routing") ?? .None
+    let .Some(raw) = raw_opt else {
+        return runners.default_specialty_preferences()
+    }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let opt_arr = cur.opt_field("preferences") ?? .None
+    let .Some(arr_c) = opt_arr else {
+        return runners.default_specialty_preferences()
+    }
+    let saved: Vec<domain.SpecialtyPreference> = []
+    let iter = arr_c
+    while true {
+        let next_opt = iter.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            let sp_s = el.str_or("specialty", "") ?? ""
+            if parse_valid_task_specialty(sp_s) is .Some(sp) {
+                let tier_s = el.str_or("tier", "t2_workhorse") ?? "t2_workhorse"
+                let tier = parse_valid_capability_tier(tier_s) ?? .T2Workhorse
+                let pe = el.opt_str("preferredEngine") ?? .None
+                let pm = el.opt_str("preferredModel") ?? .None
+                let pef = el.opt_str("preferredEffort") ?? .None
+                saved.push(domain.SpecialtyPreference {
+                    specialty: sp,
+                    preferred_engine: pe,
+                    preferred_model: pm,
+                    preferred_effort: pef,
+                    tier,
+                })
+            }
+        } else {
+            break
+        }
+    }
+    runners.merge_specialty_preferences(saved.view_of())
+}
+
+priv fn load_cached_auth_probes(mut store: db.FactoryStore) -> std.Map<str, runners.AuthProbeResult> needs { std.sys.Fs } {
+    let out: std.Map<str, runners.AuthProbeResult> = std.Map.new()
+    let raw_opt = db.get_setting(mut store, "v4_auth_probe_cache") ?? .None
+    let .Some(raw) = raw_opt else { return out }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let opt_arr = cur.opt_field("probes") ?? .None
+    let .Some(arr_c) = opt_arr else { return out }
+    let iter = arr_c
+    while true {
+        let next_opt = iter.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            let key = el.str_or("key", "") ?? ""
+            let st_s = el.str_or("status", "unknown") ?? "unknown"
+            let detail = el.opt_str("detail") ?? .None
+            let login_cmd = el.opt_str("loginCommand") ?? .None
+            if !key.is_empty() {
+                out.insert(key, runners.AuthProbeResult {
+                    status: domain.auth_probe_status_from_wire(st_s),
+                    detail,
+                    login_command: login_cmd,
+                })
+            }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn save_cached_auth_probes(
+    mut store: db.FactoryStore,
+    engines: [runners.EnrichedEngineStatus],
+    ts: i64,
+) needs { std.sys.Fs } {
+    let arr = "["
+    let first = true
+    for e in engines {
+        let key = match e.base.id {
+            "agy_headless" => "agy"
+            "codex" => "codex"
+            "claude" => "claude"
+            _ => ""
+        }
+        if !key.is_empty() {
+            if !first { arr.push(",") }
+            arr.push("{\"key\":${j_str(key)},\"status\":${j_str(domain.auth_probe_status_to_wire(e.auth_probe_status))},\"detail\":${j_opt_str(e.auth_detail)},\"loginCommand\":${j_opt_str(e.login_command)}}")
+            first = false
+        }
+    }
+    arr.push("]")
+    let _ = try db.put_setting(mut store, "v4_auth_probe_cache", "{\"probes\":$arr,\"updatedAt\":$ts}", ts)
+}
+
+// --- Non-Blocking Detached `agy models` Refresh State Management ---
+
+priv fn load_detached_refresh_job(mut store: db.FactoryStore) -> Option<runners.DetachedRefreshState> needs { std.sys.Fs } {
+    let raw_opt = db.get_setting(mut store, "v4_agy_models_refresh_job") ?? .None
+    let .Some(raw) = raw_opt else { return .None }
+    if raw.trim().is_empty() || raw.trim() == "null" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(raw)
+    let slice = bytes.view_of()
+    let pid = json_u64_or(slice, "pid", 0u64)
+    let out_path = json_str_or(slice, "outPath", "")
+    let err_path = json_str_or(slice, "errPath", "")
+    let done_path = json_str_or(slice, "donePath", "")
+    let started_at = std.json.Cursor.new(slice).i64_or("startedAt", 0i64) ?? 0i64
+    if pid == 0u64 || out_path.is_empty() {
+        return .None
+    }
+    .Some(runners.DetachedRefreshState {
+        pid,
+        out_path,
+        err_path,
+        done_path,
+        started_at_ms: started_at,
+    })
+}
+
+priv fn save_detached_refresh_job(
+    mut store: db.FactoryStore,
+    job_opt: Option<runners.DetachedRefreshState>,
+    ts: i64,
+) needs { std.sys.Fs } {
+    match job_opt {
+        .Some(job) => {
+            let val = "{\"pid\":${job.pid},\"outPath\":${j_str(job.out_path)},\"errPath\":${j_str(job.err_path)},\"donePath\":${j_str(job.done_path)},\"startedAt\":${job.started_at_ms}}"
+            let _ = try db.put_setting(mut store, "v4_agy_models_refresh_job", val, ts)
+        }
+        .None => {
+            let _ = try db.put_setting(mut store, "v4_agy_models_refresh_job", "null", ts)
+        }
+    }
+}
+
+/// Non-blocking poll of any active detached `agy models` refresh.
+/// Returns `(models_refreshing, just_updated)`.
+/// Checks atomic completion sentinel (`donePath`) first, then PID liveness (reparented to PID 1,
+/// zero zombies). Persists parsed models into `model_discovery_cache` on completion.
+priv fn poll_and_harvest_agy_models_refresh(
+    mut st: DaemonState,
+) -> (bool, bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let .Some(job) = load_detached_refresh_job(mut st.store) else {
+        return (false, false)
+    }
+    let done_exists = if job.done_path.is_empty() {
+        false
+    } else {
+        std.sys.Fs.exists(job.done_path) ?? false
+    }
+    if !done_exists && runners.is_pid_alive(job.pid) {
+        return (true, false)
+    }
+    let ts = now_ms()
+    let updated = false
+    if (try runners.collect_detached_agy_models(job.out_path)) is .Ok(models) {
+        if !models.is_empty() {
+            let encoded = encode_discovered_models(models.view_of())
+            let _ = try db.put_model_discovery_cache(mut st.store, "agy", encoded, ts)
+            updated = true
+        }
+    }
+    let _ = try std.sys.Fs.remove(job.out_path)
+    let _ = try std.sys.Fs.remove(job.err_path)
+    if !job.done_path.is_empty() {
+        let _ = try std.sys.Fs.remove(job.done_path)
+    }
+    save_detached_refresh_job(mut st.store, .None, ts)
+    (false, updated)
+}
+
+pub struct V4DiscoverySnapshot {
+    pub engines: Vec<runners.EnrichedEngineStatus>
+    pub tier_pools: domain.TierPoolConfig
+    pub proxy: domain.ProxyConfig
+    pub models_cache_updated_at: Option<i64>
+    pub models_refreshing: bool
+}
+
+/// Lightweight tick helper for `server.blood`'s event loop.
+/// Returns immediately with zero subprocess spawns when no `agy models` refresh is active.
+pub fn tick_poll_agy_models_refresh(mut st: DaemonState) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !st.has_active_models_refresh {
+        return
+    }
+    let (still_running, just_updated) = poll_and_harvest_agy_models_refresh(mut st)
+    st.has_active_models_refresh = still_running
+    if just_updated {
+        let snap = build_v4_health_discovery_snapshot(mut st)
+        let _ = snap
+    }
+}
+
+/// Strictly non-blocking V4 discovery snapshot suitable for both `GET /v1/engines/discovery`
+/// and coordinator `/v1/health` glue (ZERO `which`/`--version`/`scutil` spawns).
+pub fn build_v4_health_discovery_snapshot(
+    mut st: DaemonState,
+) -> V4DiscoverySnapshot needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let refreshing = false
+    let just_updated = false
+    if st.has_active_models_refresh {
+        let pair = poll_and_harvest_agy_models_refresh(mut st)
+        refreshing = pair.0
+        just_updated = pair.1
+        st.has_active_models_refresh = refreshing
+    }
+    let saved_proxy = load_saved_proxy_config(mut st.store)
+    let proxy = runners.resolve_effective_proxy_with_cached(saved_proxy, st.cached_system_proxy)
+    let claude_override = load_claude_tier_override(mut st.store)
+    let cached_probes = load_cached_auth_probes(mut st.store)
+
+    let cached_agy_models: Vec<domain.DiscoveredModelEntry> = []
+    let models_cache_updated_at: Option<i64> = .None
+    if (db.get_model_discovery_cache(mut st.store, "agy") ?? .None) is .Some(pair) {
+        cached_agy_models = decode_discovered_models(pair.0)
+        models_cache_updated_at = .Some(pair.1)
+    }
+
+    let engines = runners.enrich_cached_engines(
+        st.cached_engines.view_of(),
+        st.anthropic_api_key.clone(),
+        st.openai_api_key.clone(),
+        claude_override,
+        st.cached_codex_model.clone(),
+        cached_agy_models.view_of(),
+        cached_probes,
+    )
+    let now = now_ms()
+    let tier_pools = runners.assemble_tier_pools(engines.view_of(), now)
+
+    if just_updated {
+        let updated_ts = models_cache_updated_at ?? now
+        let ws_payload = "{\"modelsCacheUpdatedAt\":$updated_ts,\"tierPools\":${encode_tier_pool_config(tier_pools.clone())},\"engines\":${encode_enriched_engines(engines.view_of())}}"
+        emit_ws(mut st, "engines.models_updated", ws_payload)
+    }
+
+    V4DiscoverySnapshot {
+        engines,
+        tier_pools,
+        proxy,
+        models_cache_updated_at,
+        models_refreshing: refreshing,
+    }
+}
+
+// --- V4 Pillar C HTTP Route Dispatcher (contracts/daemon-api.md Section 2.6) ---
+
+pub fn dispatch_v4_pillar_c(
+    mut st: DaemonState,
+    method: str,
+    segs: [str],
+    query: str,
+    body: [u8],
+) -> Option<http.Response> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let _ = query
+    if segs.len() != 3u64 {
+        return .None
+    }
+    let s1 = segs[1]
+    let s2 = segs[2]
+
+    // 1. GET /v1/engines/discovery
+    if method == "GET" && s1 == "engines" && s2 == "discovery" {
+        let snap = build_v4_health_discovery_snapshot(mut st)
+        let payload = "{"
+        payload.push("\"engines\":${encode_enriched_engines(snap.engines.view_of())},")
+        payload.push("\"tierPools\":${encode_tier_pool_config(snap.tier_pools)},")
+        payload.push("\"proxy\":${encode_proxy_config(snap.proxy)},")
+        payload.push("\"modelsCacheUpdatedAt\":${j_opt_i64(snap.models_cache_updated_at)},")
+        payload.push("\"modelsRefreshing\":${j_bool(snap.models_refreshing)}")
+        payload.push("}")
+        return .Some(json_ok(payload))
+    }
+
+    // 2. POST /v1/engines/refresh-models (non-blocking async refresh of `agy models`)
+    if method == "POST" && s1 == "engines" && s2 == "refresh-models" {
+        let (already_running, just_updated) = poll_and_harvest_agy_models_refresh(mut st)
+        let cache_updated_at: Option<i64> = match (db.get_model_discovery_cache(mut st.store, "agy") ?? .None) {
+            .Some(pair) => .Some(pair.1)
+            .None => .None
+        }
+        if just_updated {
+            let snap = build_v4_health_discovery_snapshot(mut st)
+            let ts_val = snap.models_cache_updated_at ?? now_ms()
+            let ws_payload = "{\"modelsCacheUpdatedAt\":$ts_val,\"tierPools\":${encode_tier_pool_config(snap.tier_pools)},\"engines\":${encode_enriched_engines(snap.engines.view_of())}}"
+            emit_ws(mut st, "engines.models_updated", ws_payload)
+        }
+        if already_running {
+            return .Some(json_ok("{\"started\":false,\"modelsCacheUpdatedAt\":${j_opt_i64(cache_updated_at)},\"modelsRefreshing\":true}"))
+        }
+        let proxy = load_effective_proxy_config(mut st.store)
+        let cache_dir = std.path.join(st.data_dir, "cache")
+        match (try runners.start_detached_agy_models_refresh(cache_dir, .Some(proxy))) {
+            .Ok(job) => {
+                save_detached_refresh_job(mut st.store, .Some(job), now_ms())
+                st.has_active_models_refresh = true
+                return .Some(json_ok("{\"started\":true,\"modelsCacheUpdatedAt\":${j_opt_i64(cache_updated_at)},\"modelsRefreshing\":true}"))
+            }
+            .Err(_) => {
+                return .Some(json_ok("{\"started\":false,\"modelsCacheUpdatedAt\":${j_opt_i64(cache_updated_at)},\"modelsRefreshing\":false}"))
+            }
+        }
+    }
+
+    // 3. POST /v1/engines/probe-auth (live `agy usage`, `codex login status`, `claude auth status` probes)
+    if method == "POST" && s1 == "engines" && s2 == "probe-auth" {
+        let _ = poll_and_harvest_agy_models_refresh(mut st)
+        let proxy = load_effective_proxy_config(mut st.store)
+        let claude_override = load_claude_tier_override(mut st.store)
+        let cached_agy_models: Vec<domain.DiscoveredModelEntry> = match (db.get_model_discovery_cache(mut st.store, "agy") ?? .None) {
+            .Some(pair) => decode_discovered_models(pair.0)
+            .None => []
+        }
+        let empty_probes: std.Map<str, runners.AuthProbeResult> = std.Map.new()
+        let engines = runners.discover_enriched_engines(
+            st.anthropic_api_key.clone(),
+            st.openai_api_key.clone(),
+            claude_override,
+            cached_agy_models.view_of(),
+            empty_probes,
+            .Some(proxy),
+            true,
+        )
+        let ts = now_ms()
+        st.cached_system_proxy = runners.detect_macos_system_proxy()
+        st.cached_codex_model = runners.inspect_codex_configured_model()
+        save_cached_auth_probes(mut st.store, engines.view_of(), ts)
+        return .Some(json_ok("{\"engines\":${encode_enriched_engines(engines.view_of())}}"))
+    }
+
+    // 4. GET /v1/settings/tier-pools
+    if method == "GET" && s1 == "settings" && s2 == "tier-pools" {
+        let snap = build_v4_health_discovery_snapshot(mut st)
+        return .Some(json_ok(encode_tier_pool_config(snap.tier_pools)))
+    }
+
+    // 5. GET /v1/settings/specialty-routing
+    if method == "GET" && s1 == "settings" && s2 == "specialty-routing" {
+        let prefs = load_specialty_preferences(mut st.store)
+        return .Some(json_ok("{\"preferences\":${encode_specialty_preferences(prefs.view_of())}}"))
+    }
+
+    // 6. PUT /v1/settings/specialty-routing
+    if method == "PUT" && s1 == "settings" && s2 == "specialty-routing" {
+        let cur = std.json.Cursor.new(body)
+        let opt_arr = cur.opt_field("preferences") ?? .None
+        let .Some(arr_c) = opt_arr else {
+            return .Some(json_err(400, "invalid_payload", "Request body must include `preferences` array"))
+        }
+        let parsed: Vec<domain.SpecialtyPreference> = []
+        let iter = arr_c
+        while true {
+            let next_opt = iter.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                let sp_raw = el.str_or("specialty", "") ?? ""
+                let .Some(sp) = parse_valid_task_specialty(sp_raw) else {
+                    return .Some(json_err(400, "invalid_specialty", "Unsupported task specialty: $sp_raw"))
+                }
+                let tier_raw = el.str_or("tier", "") ?? ""
+                let .Some(tier) = parse_valid_capability_tier(tier_raw) else {
+                    return .Some(json_err(400, "invalid_tier", "Unsupported capability tier: $tier_raw"))
+                }
+                let pe: Option<str> = match (el.opt_field("preferredEngine") ?? .None) {
+                    .Some(fc) => {
+                        let k = fc.kind() catch { std.json.Bad { .. } => std.json.Kind.Null }
+                        if k == .Null {
+                            .None
+                        } else if (try fc.as_str()) is .Ok(v) {
+                            if v.trim().is_empty() {
+                                .None
+                            } else if !is_valid_engine_wire(v) {
+                                return .Some(json_err(400, "invalid_engine", "Unsupported engine: $v"))
+                            } else {
+                                .Some(v.trim().clone())
+                            }
+                        } else {
+                            return .Some(json_err(400, "invalid_engine", "preferredEngine must be a string or null"))
+                        }
+                    }
+                    .None => .None
+                }
+                let pm: Option<str> = match (el.opt_field("preferredModel") ?? .None) {
+                    .Some(fc) => {
+                        let k = fc.kind() catch { std.json.Bad { .. } => std.json.Kind.Null }
+                        if k == .Null {
+                            .None
+                        } else if (try fc.as_str()) is .Ok(v) {
+                            if v.trim().is_empty() { .None } else { .Some(v.trim().clone()) }
+                        } else {
+                            return .Some(json_err(400, "invalid_model", "preferredModel must be a string or null"))
+                        }
+                    }
+                    .None => .None
+                }
+                let pef: Option<str> = match (el.opt_field("preferredEffort") ?? .None) {
+                    .Some(fc) => {
+                        let k = fc.kind() catch { std.json.Bad { .. } => std.json.Kind.Null }
+                        if k == .Null {
+                            .None
+                        } else if (try fc.as_str()) is .Ok(v) {
+                            if v.trim().is_empty() {
+                                .None
+                            } else if !is_valid_effort_wire(v) {
+                                return .Some(json_err(400, "invalid_effort", "Unsupported effort level: $v"))
+                            } else {
+                                .Some(v.trim().clone())
+                            }
+                        } else {
+                            return .Some(json_err(400, "invalid_effort", "preferredEffort must be a string or null"))
+                        }
+                    }
+                    .None => .None
+                }
+                parsed.push(domain.SpecialtyPreference {
+                    specialty: sp,
+                    preferred_engine: pe,
+                    preferred_model: pm,
+                    preferred_effort: pef,
+                    tier,
+                })
+            } else {
+                break
+            }
+        }
+        let merged = runners.merge_specialty_preferences(parsed.view_of())
+        let encoded = "{\"preferences\":${encode_specialty_preferences(merged.view_of())}}"
+        let _ = try db.put_setting(mut st.store, "v4_specialty_routing", encoded, now_ms())
+        pillar_c_record_audit(mut st, "settings", "specialty_routing", "update", "Updated ${merged.len()} task specialty routing preferences")
+        return .Some(json_ok(encoded))
+    }
+
+    // 7. PUT /v1/settings/claude-channel-tier
+    if method == "PUT" && s1 == "settings" && s2 == "claude-channel-tier" {
+        let (has_field, raw_opt) = json_nullable_str_field(body, "overrideTier")
+        if !has_field {
+            return .Some(json_err(400, "invalid_payload", "Request body must include `overrideTier` (CapabilityTier or null)"))
+        }
+        let override_tier: Option<domain.CapabilityTier> = match raw_opt {
+            .Some(raw_t) => match parse_valid_capability_tier(raw_t) {
+                .Some(t) => .Some(t)
+                .None => return .Some(json_err(400, "invalid_tier", "Unsupported capability tier: $raw_t"))
+            }
+            .None => .None
+        }
+        let store_val = match override_tier {
+            .Some(t) => domain.capability_tier_to_wire(t)
+            .None => ""
+        }
+        let _ = try db.put_setting(mut st.store, "v4_claude_channel_tier_override", store_val, now_ms())
+        // Strictly read-only inspection of ~/.claude/settings.json — NEVER writes ~/.claude/settings.json.
+        let channel = runners.inspect_claude_channel(st.anthropic_api_key.clone(), override_tier)
+        pillar_c_record_audit(mut st, "settings", "claude_channel_tier", "update", "Updated Claude channel tier override to ${if store_val.is_empty() { "auto" } else { store_val }}")
+        return .Some(json_ok(encode_claude_channel_info(channel)))
+    }
+
+    // 8. GET /v1/settings/proxy
+    if method == "GET" && s1 == "settings" && s2 == "proxy" {
+        let eff = load_effective_proxy_config(mut st.store)
+        return .Some(json_ok(encode_proxy_config(eff)))
+    }
+
+    // 9. PUT /v1/settings/proxy
+    if method == "PUT" && s1 == "settings" && s2 == "proxy" {
+        let mode_raw = json_str_or(body, "mode", "")
+        let .Some(mode) = parse_valid_proxy_mode(mode_raw) else {
+            return .Some(json_err(400, "invalid_proxy_mode", "Proxy mode must be one of: auto_system, manual, direct"))
+        }
+        let prev = load_saved_proxy_config(mut st.store)
+        let (has_http, new_http) = json_nullable_str_field(body, "manualHttpProxy")
+        let (has_https, new_https) = json_nullable_str_field(body, "manualHttpsProxy")
+        let (has_all, new_all) = json_nullable_str_field(body, "manualAllProxy")
+        let (has_no, new_no) = json_nullable_str_field(body, "noProxy")
+
+        let m_http = if has_http { new_http } else { prev.manual_http_proxy }
+        let m_https = if has_https { new_https } else { prev.manual_https_proxy }
+        let m_all = if has_all { new_all } else { prev.manual_all_proxy }
+        let no_proxy = if has_no { new_no ?? runners.DEFAULT_NO_PROXY } else { prev.no_proxy }
+
+        if m_http is .Some(u) {
+            if !is_valid_proxy_url(u) {
+                return .Some(json_err(400, "invalid_proxy_url", "Invalid manualHttpProxy URL: $u"))
+            }
+        }
+        if m_https is .Some(u) {
+            if !is_valid_proxy_url(u) {
+                return .Some(json_err(400, "invalid_proxy_url", "Invalid manualHttpsProxy URL: $u"))
+            }
+        }
+        if m_all is .Some(u) {
+            if !is_valid_proxy_url(u) {
+                return .Some(json_err(400, "invalid_proxy_url", "Invalid manualAllProxy URL: $u"))
+            }
+        }
+
+        let saved = domain.ProxyConfig {
+            mode,
+            http_proxy: .None,
+            https_proxy: .None,
+            all_proxy: .None,
+            no_proxy,
+            detected_from_system: false,
+            manual_http_proxy: m_http,
+            manual_https_proxy: m_https,
+            manual_all_proxy: m_all,
+        }
+        let persisted_json = encode_proxy_config(saved.clone())
+        st.cached_system_proxy = runners.detect_macos_system_proxy()
+        let _ = try db.put_setting(mut st.store, "v4_proxy_config", persisted_json, now_ms())
+        let effective = runners.resolve_effective_proxy(saved)
+        pillar_c_record_audit(mut st, "settings", "proxy", "update", "Updated proxy mode to $mode_raw")
+        return .Some(json_ok(encode_proxy_config(effective)))
+    }
+
+    // 10. POST /v1/engines/resolve-route
+    if method == "POST" && s1 == "engines" && s2 == "resolve-route" {
+        let specialty: Option<domain.TaskSpecialty> = match json_opt_str(body, "specialty") {
+            .Some(s) => if s.trim().is_empty() {
+                .None
+            } else {
+                match parse_valid_task_specialty(s) {
+                    .Some(sp) => .Some(sp)
+                    .None => return .Some(json_err(400, "invalid_specialty", "Unsupported task specialty: $s"))
+                }
+            }
+            .None => .None
+        }
+        let tier: Option<domain.CapabilityTier> = match json_opt_str(body, "tier") {
+            .Some(s) => if s.trim().is_empty() {
+                .None
+            } else {
+                match parse_valid_capability_tier(s) {
+                    .Some(t) => .Some(t)
+                    .None => return .Some(json_err(400, "invalid_tier", "Unsupported capability tier: $s"))
+                }
+            }
+            .None => .None
+        }
+        let rigor_tier: Option<domain.RigorTier> = match json_opt_str(body, "rigorTier") {
+            .Some(s) => if s.trim().is_empty() {
+                .None
+            } else {
+                match parse_valid_rigor_tier(s) {
+                    .Some(rt) => .Some(rt)
+                    .None => return .Some(json_err(400, "invalid_rigor_tier", "Unsupported rigorTier: $s"))
+                }
+            }
+            .None => .None
+        }
+        let author_engine = json_opt_str(body, "authorEngine")
+        let require_gatekeeper = json_bool_or(body, "requireGatekeeper", false)
+        let night_shift = json_bool_or(body, "nightShift", false)
+        let fast_authorized = json_bool_or(body, "fastServiceTierAuthorized", false)
+
+        let snap = build_v4_health_discovery_snapshot(mut st)
+        let prefs = load_specialty_preferences(mut st.store)
+        let req = runners.RouteResolveInput {
+            specialty,
+            tier,
+            rigor_tier,
+            author_engine,
+            require_gatekeeper,
+            night_shift,
+            fast_service_tier_authorized: fast_authorized,
+        }
+        match runners.resolve_v4_route(req, snap.engines.view_of(), snap.tier_pools, prefs.view_of()) {
+            .Ok(res) => return .Some(json_ok(encode_resolve_route_result(res)))
+            .Err(err) => return .Some(json_err(422, err.code, err.message))
+        }
+    }
+
+    .None
+}
