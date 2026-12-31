@@ -2,17 +2,22 @@ import { tCurrent } from '@/i18n';
 import type {
   AgentRun,
   ApiErrorEnvelope,
+  AppendNightShiftTsvRequest,
   ApproveAllPlan,
   ApproveAllResponse,
   Card,
   CardDetailResponse,
   CompiledFactorySpec,
+  ConfirmedDefect,
   CreateCardRequest,
+  CreateDecisionForkRequest,
   CreateFactoryRequest,
   CreateRepoRequest,
   DaemonConnection,
   DashboardResponse,
+  DecisionForkCard,
   EvaluateRuleRequest,
+  EvidenceLevel,
   ExternalChangeOp,
   Factory,
   FactoryDetailResponse,
@@ -21,11 +26,18 @@ import type {
   LogsResponse,
   MemoryRule,
   MorningBriefingResponse,
+  NightShiftPredicate,
+  NightShiftTsvRow,
   ProjectInspectResponse,
+  ProseFatAuditResponse,
+  ProtectedBoundaryConfig,
   RedlineConfig,
   Repo,
   RoleRoutingConfig,
   RuntimeSecretsResponse,
+  StagingEvidence,
+  StagingMode,
+  VerifierSkillStatus,
 } from '@/types';
 
 export class ApiError extends Error {
@@ -436,6 +448,264 @@ export class SolFactoryApi {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  }
+
+  // V2 Intelligent Core — Verifier Skills, Evidence Ladder & Night Shift
+  getVerifierSkill(repoId: string): Promise<VerifierSkillStatus> {
+    return this.request<VerifierSkillStatus>(
+      `/v1/repos/${encodeURIComponent(repoId)}/verifier-skill`,
+    );
+  }
+
+  bootstrapVerifierSkill(
+    repoId: string,
+    body: { appName?: string } = {},
+  ): Promise<VerifierSkillStatus> {
+    return this.request<VerifierSkillStatus>(
+      `/v1/repos/${encodeURIComponent(repoId)}/verifier-skill/bootstrap`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  auditVerifierSkill(repoId: string): Promise<VerifierSkillStatus> {
+    return this.request<VerifierSkillStatus>(
+      `/v1/repos/${encodeURIComponent(repoId)}/verifier-skill/audit`,
+      {
+        method: 'POST',
+      },
+    );
+  }
+
+  submitReproCheck(
+    cardId: string,
+    body: {
+      phase: 'before' | 'after' | 'rollback_hypothesis';
+      command: string;
+      exitCode?: number;
+      outputSnippet?: string;
+      hypothesisNote?: string;
+    },
+  ): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/repro-check`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  submitSelfClean(
+    cardId: string,
+    body: { deslopPassed: boolean; noCommentsPassed: boolean; summary?: string },
+  ): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/self-clean`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  submitEvidenceReport(
+    cardId: string,
+    body: {
+      oneSafetyFact: string;
+      proofLevel: EvidenceLevel;
+      confirmedDefects: ConfirmedDefect[];
+      filteredNitpickCount: number;
+      architectSketch?: string;
+      blastRadiusSummary?: string;
+    },
+  ): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/evidence-report`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  getNightShiftTrail(factoryId: string): Promise<{
+    predicate: NightShiftPredicate | null;
+    rows: NightShiftTsvRow[];
+  }> {
+    return this.request<{ predicate: NightShiftPredicate | null; rows: NightShiftTsvRow[] }>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/night-shift/trail`,
+    );
+  }
+
+  putNightShiftPredicate(factoryId: string, body: NightShiftPredicate): Promise<Factory> {
+    return this.request<Factory>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/night-shift/predicate`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  appendNightShiftTsv(
+    factoryId: string,
+    body: AppendNightShiftTsvRequest,
+  ): Promise<NightShiftTsvRow> {
+    return this.request<NightShiftTsvRow>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/night-shift/tsv`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  // V2 Rule Steward & Dual-Track Translation
+  createHardeningCard(
+    ruleId: string,
+    body: { factoryId: string },
+  ): Promise<{ rule: MemoryRule; card: Card }> {
+    return this.request<{ rule: MemoryRule; card: Card }>(
+      `/v1/rules/${encodeURIComponent(ruleId)}/create-hardening-card`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  resolveRuleConflict(
+    ruleId: string,
+    body: {
+      resolution: 'keep_new' | 'keep_existing' | 'merge';
+      mergedCanonicalEn?: string;
+      mergedDisplayZh?: string;
+    },
+  ): Promise<MemoryRule> {
+    return this.request<MemoryRule>(
+      `/v1/rules/${encodeURIComponent(ruleId)}/resolve-conflict`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  auditProseFat(
+    repoId: string,
+    body: { targetFile?: string } = {},
+  ): Promise<ProseFatAuditResponse> {
+    return this.request<ProseFatAuditResponse>(
+      `/v1/repos/${encodeURIComponent(repoId)}/rules/fat-audit`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  trimProseFat(
+    repoId: string,
+    body: { targetFile?: string; linesToRemove: string[] },
+  ): Promise<{ ok: boolean; removedCount: number; targetFile: string }> {
+    return this.request<{ ok: boolean; removedCount: number; targetFile: string }>(
+      `/v1/repos/${encodeURIComponent(repoId)}/rules/fat-trim`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  translateCard(cardId: string, body: { force?: boolean } = {}): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/translate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  // V2 Orthogonal Delivery Architecture
+  updateProtectedBoundary(repoId: string, body: ProtectedBoundaryConfig): Promise<Repo> {
+    return this.request<Repo>(
+      `/v1/repos/${encodeURIComponent(repoId)}/protected-boundary`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  checkCardCompat(
+    cardId: string,
+    body: { diffText?: string; changedFiles?: string[] } = {},
+  ): Promise<{
+    ok: boolean;
+    violations: string[];
+    requiresDecisionFork: boolean;
+    decisionCard?: DecisionForkCard;
+  }> {
+    return this.request<{
+      ok: boolean;
+      violations: string[];
+      requiresDecisionFork: boolean;
+      decisionCard?: DecisionForkCard;
+    }>(`/v1/cards/${encodeURIComponent(cardId)}/check-compat`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  lockUpstreamCard(cardId: string): Promise<{ card: Card; unlockedCardIds: string[] }> {
+    return this.request<{ card: Card; unlockedCardIds: string[] }>(
+      `/v1/cards/${encodeURIComponent(cardId)}/lock-upstream`,
+      {
+        method: 'POST',
+      },
+    );
+  }
+
+  validateStaging(
+    factoryId: string,
+    body: {
+      title: string;
+      description?: string;
+      stagingMode: StagingMode;
+      stagingEvidence?: StagingEvidence;
+    },
+  ): Promise<{ allowed: boolean; code?: string; message?: string }> {
+    return this.request<{ allowed: boolean; code?: string; message?: string }>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/validate-staging`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  listFactoryDecisions(factoryId: string): Promise<DecisionForkCard[]> {
+    return this.request<DecisionForkCard[]>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/decisions`,
+    );
+  }
+
+  createDecisionFork(
+    factoryId: string,
+    body: CreateDecisionForkRequest,
+  ): Promise<DecisionForkCard> {
+    return this.request<DecisionForkCard>(
+      `/v1/factories/${encodeURIComponent(factoryId)}/decisions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  resolveDecisionFork(
+    decisionId: string,
+    body: { optionId: 'option_a' | 'option_b' },
+  ): Promise<DecisionForkCard> {
+    return this.request<DecisionForkCard>(
+      `/v1/decisions/${encodeURIComponent(decisionId)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
   }
 
   artifactStreamUrl(streamUrlOrArtifactId: string): string {

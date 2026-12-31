@@ -13,16 +13,25 @@ import {
   localizeAuditDetail,
   localizeBreakerCheck,
   localizeBreakerDetail,
+  localizeCodificationLevel,
   localizeCompiledSpecItem,
+  localizeDecisionForkKind,
+  localizeDefectSeverity,
   localizeEffort,
   localizeEngineComplianceNote,
   localizeEngineLabel,
   localizeError,
+  localizeEvidenceLevel,
   localizeGatekeeperNotes,
   localizeGatekeeperStatus,
+  localizeReproStatus,
+  localizeRigorTier,
   localizeRiskReason,
   localizeRole,
   localizeRuleReason,
+  localizeRuleSourceKind,
+  localizeSelfCleanGateStatus,
+  localizeStagingMode,
   localizeThemeLabel,
   setActiveLocaleRef,
   tCurrent,
@@ -161,6 +170,24 @@ describe('i18n dictionaries', () => {
     expect(localizeAuditActor('zh-CN', 'human_bulk')).toBe('人工批量');
     expect(localizeAuditDetail('zh-CN', 'merged', 'Merged via serialized queue (abc1234)')).toContain('abc1234');
     expect(localizeError('zh-CN', new ApiError(403, '/v1/cards/c1/approve', 'msg', 'redline_confirmation_required'))).toContain('单卡显式确认');
+    expect(localizeError('zh-CN', new ApiError(409, '/v1/cards/c1/sandbox', 'msg', 'dependency_locked'))).toContain('上游依赖');
+    expect(localizeError('en-US', new ApiError(409, '/v1/factories/f1/cards', 'msg', 'dependency_cycle_detected'))).toContain('cycle');
+    expect(localizeError('zh-CN', new ApiError(422, '/v1/factories/f1/cards', 'msg', 'staging_burden_of_proof_failed'))).toContain('举证');
+    expect(localizeError('en-US', new ApiError(502, '/v1/rules/evaluate', 'msg', 'steward_llm_failed'))).toContain('fail-closed');
+
+    // V2 enum semantic localizers
+    expect(localizeRigorTier('zh-CN', 'rigorous')).toBe('严谨');
+    expect(localizeRigorTier('en-US', 'fast')).toBe('Fast');
+    expect(localizeEvidenceLevel('zh-CN', 'L4')).toContain('L4');
+    expect(localizeEvidenceLevel('en-US', 'L5')).toContain('Formal');
+    expect(localizeReproStatus('zh-CN', 'after_passed')).toContain('通过');
+    expect(localizeSelfCleanGateStatus('zh-CN', 'passed')).toBe('已通过');
+    expect(localizeRuleSourceKind('zh-CN', 'post_merge_rollback')).toContain('回滚');
+    expect(localizeCodificationLevel('zh-CN', 'type_constraint')).toBe('类型约束');
+    expect(localizeStagingMode('zh-CN', 'ship_complete')).toBe('一次完整交付');
+    expect(localizeDecisionForkKind('zh-CN', 'boundary_breach')).toContain('契约');
+    expect(localizeDefectSeverity('zh-CN', 'critical')).toBe('严重');
+
     expect(formatThroughputDate('zh-CN', '2026-12-31')).toBe('12月31日');
     expect(formatThroughputDate('en-US', '2026-12-31')).toBe('Dec 31');
     expect(formatThroughputDate('zh-CN', 'Today')).toBe('今天');

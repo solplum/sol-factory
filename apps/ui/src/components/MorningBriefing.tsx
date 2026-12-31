@@ -9,6 +9,8 @@ import {
   Sunrise,
 } from 'lucide-react';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
+import { DecisionForkCard } from '@/components/v2/DecisionForkCard';
+import { NightShiftTrailPanel } from '@/components/v2/NightShiftTrailPanel';
 import { localizeRiskReason, localizeRuleReason, localizeVerdict } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
@@ -21,8 +23,10 @@ export function MorningBriefing() {
   const rollbackCard = useFactoryStore((s) => s.rollbackCard);
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
+  const resolveDecisionFork = useFactoryStore((s) => s.resolveDecisionFork);
 
   const [noiseOpen, setNoiseOpen] = useState(false);
+  const [resolvingDecisionId, setResolvingDecisionId] = useState<string | null>(null);
 
   if (!briefing) {
     return (
@@ -32,10 +36,15 @@ export function MorningBriefing() {
     );
   }
 
+  const pendingDecisions = (briefing.pendingDecisions ?? []).filter((d) => d.status === 'pending');
+  const nightShiftTrail = briefing.nightShiftTrail ?? [];
+  const nightShiftPredicates = briefing.nightShiftPredicates ?? [];
+  const hasDecisions = pendingDecisions.length > 0;
+  const hasNightShift = nightShiftTrail.length > 0 || nightShiftPredicates.length > 0;
   const hasRedlines = briefing.pendingRedlines.length > 0;
   const hasRules = briefing.pendingRules.length > 0;
   const hasAutoMerged = briefing.autoMerged.length > 0;
-  const allClear = !hasRedlines && !hasRules && !hasAutoMerged;
+  const allClear = !hasRedlines && !hasRules && !hasAutoMerged && !hasDecisions && !hasNightShift;
 
   return (
     <div className="h-full overflow-y-auto px-6 py-6">
@@ -80,6 +89,29 @@ export function MorningBriefing() {
               {t('briefing.allClearDesc')}
             </p>
           </div>
+        )}
+
+        {hasDecisions && (
+          <section data-testid="briefing-decisions" className="space-y-2.5">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-warning)]">
+              {t('v2.decision.pendingBanner', { count: pendingDecisions.length })}
+            </h2>
+            {pendingDecisions.map((decision) => (
+              <DecisionForkCard
+                key={decision.id}
+                decision={decision}
+                resolving={resolvingDecisionId === decision.id}
+                onResolve={async (decisionId, optionId) => {
+                  setResolvingDecisionId(decisionId);
+                  try {
+                    await resolveDecisionFork(decisionId, optionId);
+                  } finally {
+                    setResolvingDecisionId(null);
+                  }
+                }}
+              />
+            ))}
+          </section>
         )}
 
         {hasRedlines && (
@@ -229,6 +261,13 @@ export function MorningBriefing() {
               })}
             </div>
           </section>
+        )}
+
+        {hasNightShift && (
+          <NightShiftTrailPanel
+            rows={nightShiftTrail}
+            predicates={nightShiftPredicates}
+          />
         )}
 
         {briefing.rejectedNoiseCount > 0 && (
