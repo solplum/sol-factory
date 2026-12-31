@@ -670,6 +670,24 @@ export function localizeRuleReason(locale: Locale, reason: string): string {
   if (zh && trimmed in mapZh) {
     return mapZh[trimmed];
   }
+  if (zh && /^Safety floor rejection:/i.test(trimmed)) {
+    if (/force[- ]push|push -f/i.test(trimmed)) {
+      return '安全底线拦截：该规则试图放行强制推送或不安全 Git 历史改写。';
+    }
+    if (/redline/i.test(trimmed)) {
+      return '安全底线拦截：该规则试图绕过或削弱红线防护。';
+    }
+    if (/security|auth|tls|ssl|permission|csrf/i.test(trimmed)) {
+      return '安全底线拦截：该规则试图削弱安全、鉴权、TLS 或权限控制。';
+    }
+    if (/test|verification|check|lint/i.test(trimmed)) {
+      return '安全底线拦截：该规则试图跳过或忽略测试与验证门禁。';
+    }
+    return '安全底线拦截：该规则触碰不可妥协的工程安全底线，已自动拒绝。';
+  }
+  if (zh && /^First-time export of factory-private project rule/i.test(trimmed)) {
+    return '首次将工厂私有项目规则导出到业务仓库前，需要你明确确认。';
+  }
   return trimmed;
 }
 
@@ -1372,4 +1390,105 @@ export function localizeProxyMode(
     direct: 'Direct',
   };
   return (zh ? mapZh : mapEn)[mode ?? 'auto_system'] ?? String(mode ?? '');
+}
+
+export function localizeWeaveReason(
+  locale: Locale,
+  reason: string,
+  actionKind?: string,
+): string {
+  const trimmed = reason.trim();
+  if (locale !== 'zh-CN') return trimmed;
+  if (!trimmed) return '';
+  if (/^Safety floor rejection:/i.test(trimmed)) {
+    return localizeRuleReason(locale, trimmed);
+  }
+  if (/^First-time export of factory-private project rule/i.test(trimmed)) {
+    return '首次将工厂私有项目规则导出到业务仓库前，需要你明确确认。';
+  }
+  if (/^L0 global promotion/i.test(trimmed) || actionKind === 'promote_l0_global') {
+    if (/full|cap|12/i.test(trimmed)) {
+      return 'L0 全局底线已满 12 条，请选择要替换的现有槽位。';
+    }
+    return '升格至 L0 全局底线前，需要你人工拍板确认。';
+  }
+  if (/dedup|synonym|merged equivalent/i.test(trimmed) || actionKind === 'dedupe_merge') {
+    return '已将语义重复的规则自动合并精炼，并保留可撤回快照。';
+  }
+  if (/retire|codified|covered by (lint|test|verify)/i.test(trimmed) || actionKind === 'retire_codified') {
+    return '该约定已由真实 lint、测试或验证脚本接管，自动退役旧自然语言规则。';
+  }
+  if (/promoted to l1|verified across/i.test(trimmed) || actionKind === 'promote_l1_stack') {
+    return '已在至少 2 个同技术栈项目中验证且无冲突，自动归入 L1 技术栈经验包。';
+  }
+  if (/conflict/i.test(trimmed) || actionKind === 'resolve_conflict') {
+    return '发现同域新旧规则冲突，需要你二选一裁决。';
+  }
+  if (/hardening card/i.test(trimmed) || actionKind === 'spawn_hardening_card') {
+    return '派生改动业务仓库的工程加固卡片前，需要你确认。';
+  }
+  if (/revert|ghost/i.test(trimmed) || actionKind === 'reject_reverted') {
+    return '关联改动已被 Git 回滚推翻，已作为幽灵经验静默过滤。';
+  }
+  if (/single[- ]repo|one repo/i.test(trimmed) || actionKind === 'reject_single_repo') {
+    return '仅在单个项目中出现，暂不升格至跨项目经验包。';
+  }
+  if (/already covered/i.test(trimmed) || actionKind === 'reject_covered') {
+    return '已被现有规则或自动化校验覆盖，无需重复记录。';
+  }
+  if (/one[- ]off/i.test(trimmed) || actionKind === 'reject_one_off') {
+    return '属于一次性调整意见，已静默忽略。';
+  }
+  return localizeRuleReason(locale, trimmed);
+}
+
+export function localizeDecisionMeta(locale: Locale, raw: string): string {
+  const trimmed = raw.trim();
+  if (locale !== 'zh-CN' || !trimmed) return trimmed;
+  const exactZh: Record<string, string> = {
+    'Low': '低',
+    'Medium': '中',
+    'High': '高',
+    'None': '无',
+    'Zero': '零',
+    'Minimal': '极小',
+    'Bounded to current card': '仅限当前卡片范围',
+    'Preserves existing branch/worktree for rework': '保留现有分支与工作树以便返工',
+    'Clean card continues; conflicting card returns to rework': '干净卡片继续放行，冲突卡片退回返工',
+    'No code deleted; requires explicit human direction': '不静默删代码，等待人工拍板',
+  };
+  if (trimmed in exactZh) return exactZh[trimmed];
+  if (/^High:\s*modifies protected boundary/i.test(trimmed)) {
+    return '高：涉及受保护边界或核心契约。';
+  }
+  if (/^High:\s*touches protected/i.test(trimmed)) {
+    return '高：触碰受保护路径或红线文件。';
+  }
+  if (/^Merge conflict between/i.test(trimmed)) {
+    return trimmed
+      .replace(/^Merge conflict between/i, '合并冲突涉及')
+      .replace(/\band\b/g, '与');
+  }
+  if (/evict/i.test(trimmed) && /keep/i.test(trimmed)) {
+    return '保留列车基线并剥离冲突卡返工（不删分支）';
+  }
+  if (/unvalidated|sunk cost/i.test(trimmed)) {
+    return '若方向未验证即推进，可能产生返工与沉没成本。';
+  }
+  if (/rework|re-run|rerun/i.test(trimmed)) {
+    return '仅触发受影响卡片的隔离返工与重验';
+  }
+  if (/no sunk cost/i.test(trimmed)) {
+    return '无额外沉没成本';
+  }
+  if (/protected boundary/i.test(trimmed)) {
+    return '涉及受保护边界，可能影响现有兼容契约';
+  }
+  if (/other cards/i.test(trimmed) && /unaffected|continue/i.test(trimmed)) {
+    return '其余干净卡片不受影响，可继续放行';
+  }
+  if (/override/i.test(trimmed)) {
+    return '按人工批准覆盖目标边界并重验合流';
+  }
+  return trimmed;
 }

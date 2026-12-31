@@ -2200,6 +2200,9 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
             }
           : s.briefing,
       }));
+      if (resolved.kind === 'merge_intent_conflict' && resolved.factoryId) {
+        await get().refreshMergeTrains(resolved.factoryId);
+      }
       get().pushToast({ tone: 'success', title: tCurrent('toast.decisionResolved') });
       return resolved;
     } catch (err) {

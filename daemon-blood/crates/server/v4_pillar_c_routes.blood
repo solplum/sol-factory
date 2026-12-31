@@ -536,13 +536,35 @@ pub struct V4DiscoverySnapshot {
     pub models_refreshing: bool
 }
 
+/// Lightweight tick helper for `server.blood`'s event loop.
+/// Returns immediately with zero subprocess spawns when no `agy models` refresh is active.
+pub fn tick_poll_agy_models_refresh(mut st: DaemonState) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !st.has_active_models_refresh {
+        return
+    }
+    let (still_running, just_updated) = poll_and_harvest_agy_models_refresh(mut st)
+    st.has_active_models_refresh = still_running
+    if just_updated {
+        let snap = build_v4_health_discovery_snapshot(mut st)
+        let _ = snap
+    }
+}
+
 /// Strictly non-blocking V4 discovery snapshot suitable for both `GET /v1/engines/discovery`
-/// and coordinator `/v1/health` glue (NEVER blocks waiting on `agy models`).
+/// and coordinator `/v1/health` glue (ZERO `which`/`--version`/`scutil` spawns).
 pub fn build_v4_health_discovery_snapshot(
     mut st: DaemonState,
 ) -> V4DiscoverySnapshot needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let (refreshing, just_updated) = poll_and_harvest_agy_models_refresh(mut st)
-    let proxy = load_effective_proxy_config(mut st.store)
+    let refreshing = false
+    let just_updated = false
+    if st.has_active_models_refresh {
+        let pair = poll_and_harvest_agy_models_refresh(mut st)
+        refreshing = pair.0
+        just_updated = pair.1
+        st.has_active_models_refresh = refreshing
+    }
+    let saved_proxy = load_saved_proxy_config(mut st.store)
+    let proxy = runners.resolve_effective_proxy_with_cached(saved_proxy, st.cached_system_proxy)
     let claude_override = load_claude_tier_override(mut st.store)
     let cached_probes = load_cached_auth_probes(mut st.store)
 
@@ -553,14 +575,14 @@ pub fn build_v4_health_discovery_snapshot(
         models_cache_updated_at = .Some(pair.1)
     }
 
-    let engines = runners.discover_enriched_engines(
+    let engines = runners.enrich_cached_engines(
+        st.cached_engines.view_of(),
         st.anthropic_api_key.clone(),
         st.openai_api_key.clone(),
         claude_override,
+        st.cached_codex_model.clone(),
         cached_agy_models.view_of(),
         cached_probes,
-        .Some(proxy.clone()),
-        false,
     )
     let now = now_ms()
     let tier_pools = runners.assemble_tier_pools(engines.view_of(), now)
@@ -630,6 +652,7 @@ pub fn dispatch_v4_pillar_c(
         match (try runners.start_detached_agy_models_refresh(cache_dir, .Some(proxy))) {
             .Ok(job) => {
                 save_detached_refresh_job(mut st.store, .Some(job), now_ms())
+                st.has_active_models_refresh = true
                 return .Some(json_ok("{\"started\":true,\"modelsCacheUpdatedAt\":${j_opt_i64(cache_updated_at)},\"modelsRefreshing\":true}"))
             }
             .Err(_) => {
@@ -658,6 +681,8 @@ pub fn dispatch_v4_pillar_c(
             true,
         )
         let ts = now_ms()
+        st.cached_system_proxy = runners.detect_macos_system_proxy()
+        st.cached_codex_model = runners.inspect_codex_configured_model()
         save_cached_auth_probes(mut st.store, engines.view_of(), ts)
         return .Some(json_ok("{\"engines\":${encode_enriched_engines(engines.view_of())}}"))
     }
@@ -838,6 +863,7 @@ pub fn dispatch_v4_pillar_c(
             manual_all_proxy: m_all,
         }
         let persisted_json = encode_proxy_config(saved.clone())
+        st.cached_system_proxy = runners.detect_macos_system_proxy()
         let _ = try db.put_setting(mut st.store, "v4_proxy_config", persisted_json, now_ms())
         let effective = runners.resolve_effective_proxy(saved)
         pillar_c_record_audit(mut st, "settings", "proxy", "update", "Updated proxy mode to $mode_raw")

@@ -156,6 +156,52 @@ pub fn detect_macos_system_proxy() -> domain.ProxyConfig needs { std.sys.Process
     default_proxy_config()
 }
 
+pub fn resolve_effective_proxy_with_cached(
+    saved: domain.ProxyConfig,
+    cached_system: domain.ProxyConfig,
+) -> domain.ProxyConfig {
+    let effective_no_proxy = if saved.no_proxy.trim().is_empty() {
+        DEFAULT_NO_PROXY
+    } else {
+        saved.no_proxy.trim().clone()
+    }
+    match saved.mode {
+        .Direct => domain.ProxyConfig {
+            mode: .Direct,
+            http_proxy: .None,
+            https_proxy: .None,
+            all_proxy: .None,
+            no_proxy: effective_no_proxy,
+            detected_from_system: false,
+            manual_http_proxy: saved.manual_http_proxy.clone(),
+            manual_https_proxy: saved.manual_https_proxy.clone(),
+            manual_all_proxy: saved.manual_all_proxy.clone(),
+        }
+        .Manual => domain.ProxyConfig {
+            mode: .Manual,
+            http_proxy: saved.manual_http_proxy.clone(),
+            https_proxy: saved.manual_https_proxy.clone(),
+            all_proxy: saved.manual_all_proxy.clone(),
+            no_proxy: effective_no_proxy,
+            detected_from_system: false,
+            manual_http_proxy: saved.manual_http_proxy.clone(),
+            manual_https_proxy: saved.manual_https_proxy.clone(),
+            manual_all_proxy: saved.manual_all_proxy.clone(),
+        }
+        .AutoSystem => domain.ProxyConfig {
+            mode: .AutoSystem,
+            http_proxy: cached_system.http_proxy.clone(),
+            https_proxy: cached_system.https_proxy.clone(),
+            all_proxy: cached_system.all_proxy.clone(),
+            no_proxy: effective_no_proxy,
+            detected_from_system: cached_system.detected_from_system,
+            manual_http_proxy: saved.manual_http_proxy.clone(),
+            manual_https_proxy: saved.manual_https_proxy.clone(),
+            manual_all_proxy: saved.manual_all_proxy.clone(),
+        }
+    }
+}
+
 pub fn resolve_effective_proxy(saved: domain.ProxyConfig) -> domain.ProxyConfig needs { std.sys.Process } {
     let effective_no_proxy = if saved.no_proxy.trim().is_empty() {
         DEFAULT_NO_PROXY
@@ -1521,6 +1567,119 @@ priv fn clone_models_with_engine(models: [domain.DiscoveredModelEntry], engine_i
             tier: m.tier,
             is_alias: m.is_alias,
         })
+    }
+    out
+}
+
+/// Zero-subprocess enrichment path for `/v1/health` and background polls.
+/// Reuses cached `base_engines` and `codex_cfg_model` instead of spawning `which`/`--version`/`scutil`.
+pub fn enrich_cached_engines(
+    base_engines: [domain.EngineStatus],
+    anthropic_api_key: Option<str>,
+    openai_api_key: Option<str>,
+    claude_override_tier: Option<domain.CapabilityTier>,
+    cached_codex_model: Option<str>,
+    cached_agy_models: [domain.DiscoveredModelEntry],
+    cached_probes: std.Map<str, AuthProbeResult>,
+) -> Vec<EnrichedEngineStatus> needs { std.sys.Env, std.sys.Fs } {
+    let claude_channel = inspect_claude_channel(anthropic_api_key.clone(), claude_override_tier)
+    let codex_models = discover_codex_models(cached_codex_model)
+    let claude_models = discover_claude_models(claude_channel.clone())
+    let has_openai = match openai_api_key {
+        .Some(k) => !k.trim().is_empty()
+        .None => std.sys.Env.var_non_empty("OPENAI_API_KEY").is_some()
+    }
+
+    let out: Vec<EnrichedEngineStatus> = []
+    for e in base_engines {
+        let mut_base = e.clone()
+        if mut_base.id == "codex" && mut_base.available {
+            mut_base.auth_mode = if has_openai { "api_key" } else { "cli_login" }
+        }
+        if mut_base.id == "claude" {
+            mut_base.night_shift_allowed = mut_base.available && claude_channel.night_shift_allowed
+            mut_base.compliance_note = claude_channel.note.clone()
+        }
+        if !mut_base.available {
+            let login_cmd: Option<str> = match mut_base.id {
+                "agy_acp" | "agy_headless" => .Some("agy login")
+                "codex" => .Some("codex login")
+                "claude" => .Some("claude auth login")
+                _ => .None
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: .Unauthenticated,
+                auth_detail: .Some("CLI binary not found on PATH"),
+                login_command: login_cmd,
+                channel_info: if e.id == "claude" { .Some(claude_channel.clone()) } else { .None },
+                discovered_models: [],
+            })
+            continue
+        }
+        if mut_base.id == "agy_acp" || mut_base.id == "agy_headless" {
+            let probe = match cached_probes.get_view("agy") {
+                .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                .None => AuthProbeResult { status: .Unknown, detail: .None, login_command: .Some("agy login") }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .None,
+                discovered_models: clone_models_with_engine(cached_agy_models, e.id),
+            })
+        } else if mut_base.id == "codex" {
+            let probe = match cached_probes.get_view("codex") {
+                .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                .None => AuthProbeResult {
+                    status: if has_openai { .ApiKey } else { .Unknown },
+                    detail: if has_openai { .Some("OPENAI_API_KEY configured") } else { .None },
+                    login_command: .Some("codex login"),
+                }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .None,
+                discovered_models: clone_models_with_engine(codex_models.view_of(), "codex"),
+            })
+        } else if mut_base.id == "claude" {
+            let probe = match cached_probes.get_view("claude") {
+                .Some(cp) => AuthProbeResult { status: cp.status, detail: cp.detail.clone(), login_command: cp.login_command.clone() }
+                .None => {
+                    let st = match claude_channel.source {
+                        .KeychainApiKey | .ApiKeyEnv | .CcSwitchThirdParty => domain.AuthProbeStatus.ApiKey
+                        .OfficialOauth => domain.AuthProbeStatus.Unknown
+                    }
+                    AuthProbeResult {
+                        status: st,
+                        detail: .Some(claude_channel.note.clone()),
+                        login_command: .Some("claude auth login"),
+                    }
+                }
+            }
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: probe.status,
+                auth_detail: probe.detail,
+                login_command: probe.login_command,
+                channel_info: .Some(claude_channel.clone()),
+                discovered_models: clone_models_with_engine(claude_models.view_of(), "claude"),
+            })
+        } else {
+            out.push(EnrichedEngineStatus {
+                base: mut_base,
+                auth_probe_status: .Unknown,
+                auth_detail: .None,
+                login_command: .None,
+                channel_info: .None,
+                discovered_models: [],
+            })
+        }
     }
     out
 }

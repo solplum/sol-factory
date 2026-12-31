@@ -14,7 +14,12 @@ import {
 } from 'lucide-react';
 import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
 import { ProseFatAuditBar, RuleStewardV2Panel } from '@/components/v2/RuleStewardV2Panel';
-import { localizeRuleReason, localizeRuleStatus, localizeVerdict } from '@/i18n';
+import {
+  localizeRuleReason,
+  localizeRuleStatus,
+  localizeVerdict,
+  localizeWeaveReason,
+} from '@/i18n';
 import { localizeMemoryScope, localizeWeaveActionKind } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
 import { formatRelativeTime } from '@/lib/format';
@@ -361,7 +366,7 @@ export function RuleStewardView() {
 
                       {item.reason && (
                         <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                          {item.reason}
+                          {localizeWeaveReason(locale, item.reason, item.actionKind)}
                         </p>
                       )}
 

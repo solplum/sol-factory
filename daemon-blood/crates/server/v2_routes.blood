@@ -20,10 +20,11 @@ priv fn splice_json_fields(base_json: str, extra_fields: str) -> str {
 pub fn encode_repo_v2(mut st: DaemonState, r: domain.Repo) -> str needs { std.sys.Fs } {
     let boundary = db.load_repo_protected_boundary(mut st.store, r.id) ?? domain.default_protected_boundary()
     let v4_meta = (db.load_repo_v4_meta(mut st.store, r.id) ?? .None) ?? domain.default_repo_v4_meta(r.id)
+    let real_scope = prover.resolve_verifier_storage_scope(r.root_path)
     let extra = ""
     push_repo_v2_fields(mut extra, boundary)
     extra.push(",\"stackFingerprint\":${j_str_array(v4_meta.stack_fingerprint.view_of())}")
-    extra.push(",\"verifierStorageScope\":${j_str(domain.verifier_storage_scope_to_wire(v4_meta.verifier_storage_scope))}")
+    extra.push(",\"verifierStorageScope\":${j_str(domain.verifier_storage_scope_to_wire(real_scope))}")
     splice_json_fields(encode_repo(r), extra)
 }
 
@@ -230,7 +231,8 @@ pub fn factory_detail_v2_extra_fields(mut st: DaemonState, f: domain.Factory) ->
         .Some(sk) => encode_verifier_skill_status(sk)
         .None => {
             if (db.get_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo) {
-                encode_verifier_skill_status(prover.discover_verifier_skill(repo.id, repo.root_path))
+                let (discovered, _scope) = prover.discover_verifier_skill_scoped(repo.id, repo.root_path, st.data_dir)
+                encode_verifier_skill_status(discovered)
             } else {
                 "null"
             }
@@ -661,7 +663,13 @@ pub fn dispatch_v2_http(
             let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
                 return .Some(json_err(404, "not_found", "Repo not found: $rid"))
             }
-            let status = prover.discover_verifier_skill(repo.id, repo.root_path)
+            let (status, scope) = prover.discover_verifier_skill_scoped(repo.id, repo.root_path, st.data_dir)
+            let prev_v4 = (db.load_repo_v4_meta(mut st.store, rid) ?? .None) ?? domain.default_repo_v4_meta(rid)
+            let _ = try db.save_repo_v4_meta(mut st.store, domain.RepoV4Meta {
+                repo_id: rid.clone(),
+                stack_fingerprint: prev_v4.stack_fingerprint,
+                verifier_storage_scope: scope,
+            })
             return .Some(json_ok(encode_verifier_skill_status(status)))
         }
         if segs.len() == 5 && segs[3] == "verifier-skill" && segs[4] == "bootstrap" && method == "POST" {
@@ -669,10 +677,11 @@ pub fn dispatch_v2_http(
                 return .Some(json_err(404, "not_found", "Repo not found: $rid"))
             }
             let app_name = json_str_or(body, "appName", repo.name)
-            let status = prover.bootstrap_verifier_skill(
+            let (status, scope) = prover.bootstrap_verifier_skill_scoped(
                 repo.id,
                 repo.root_path,
-                app_name,
+                st.data_dir,
+                .Some(app_name),
                 repo.dev_command,
                 repo.test_command,
                 repo.dev_url,
@@ -680,6 +689,12 @@ pub fn dispatch_v2_http(
             ) catch {
                 e => return .Some(json_err(500, "verifier_skill_failed", "Failed to bootstrap verifier skill: ${e.path}"))
             }
+            let prev_v4 = (db.load_repo_v4_meta(mut st.store, rid) ?? .None) ?? domain.default_repo_v4_meta(rid)
+            let _ = try db.save_repo_v4_meta(mut st.store, domain.RepoV4Meta {
+                repo_id: rid.clone(),
+                stack_fingerprint: prev_v4.stack_fingerprint,
+                verifier_storage_scope: scope,
+            })
             let _ = try db.upsert_verifier_skill_audit(mut st.store, status)
             record_audit(mut st, "repo", rid, "verifier_skill_bootstrapped", "daemon", status.skill_dir)
             return .Some(json_ok(encode_verifier_skill_status(status)))
@@ -688,7 +703,13 @@ pub fn dispatch_v2_http(
             let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
                 return .Some(json_err(404, "not_found", "Repo not found: $rid"))
             }
-            let status = prover.audit_verifier_skill(repo.id, repo.root_path, now_ms())
+            let (status, scope) = prover.audit_verifier_skill_scoped(repo.id, repo.root_path, st.data_dir, now_ms())
+            let prev_v4 = (db.load_repo_v4_meta(mut st.store, rid) ?? .None) ?? domain.default_repo_v4_meta(rid)
+            let _ = try db.save_repo_v4_meta(mut st.store, domain.RepoV4Meta {
+                repo_id: rid.clone(),
+                stack_fingerprint: prev_v4.stack_fingerprint,
+                verifier_storage_scope: scope,
+            })
             let _ = try db.upsert_verifier_skill_audit(mut st.store, status)
             return .Some(json_ok(encode_verifier_skill_status(status)))
         }
@@ -860,6 +881,9 @@ pub fn dispatch_v2_http(
         let encoded = encode_decision_fork_card(dc)
         record_audit(mut st, "decision", did, "resolved", "human", "Chosen $option_id")
         emit_ws(mut st, "decision.resolved", encoded)
+        if dc.kind == .MergeIntentConflict {
+            let _mt_resp = resolve_merge_train_conflict_for_decision(mut st, dc.factory_id, did, option_id)
+        }
         return .Some(json_ok(encoded))
     }
 

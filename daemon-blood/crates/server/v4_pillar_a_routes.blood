@@ -960,6 +960,29 @@ priv fn handle_merge_train_land(
     json_ok(encoded)
 }
 
+/// Resolves the paused Merge Train item linked to a `merge_intent_conflict` DecisionForkCard.
+/// Returns `Some(response)` if a matching paused item was found and processed, `None` otherwise.
+pub fn resolve_merge_train_conflict_for_decision(
+    mut st: DaemonState,
+    factory_id: str,
+    decision_id: str,
+    option_id: str,
+) -> Option<http.Response> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let batches = db.list_merge_train_batches(mut st.store, factory_id) ?? []
+    for batch in batches {
+        for item in batch.items {
+            if item.conflict_decision_id is .Some(did) {
+                if did == decision_id && item.status == .ConflictPaused {
+                    let payload = "{\"optionId\":${j_str(option_id)}}"
+                    let bytes = std.bytes.of_str(payload)
+                    return .Some(handle_merge_train_resolve_conflict(mut st, batch.id, item.id, bytes.view_of()))
+                }
+            }
+        }
+    }
+    .None
+}
+
 priv fn handle_merge_train_rollback(
     mut st: DaemonState,
     batch_id: str,
@@ -1015,7 +1038,7 @@ priv fn handle_merge_train_rollback(
     json_ok(encoded)
 }
 
-priv fn handle_merge_train_resolve_conflict(
+pub fn handle_merge_train_resolve_conflict(
     mut st: DaemonState,
     batch_id: str,
     item_id: str,

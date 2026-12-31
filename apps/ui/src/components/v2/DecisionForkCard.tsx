@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Flame, GitFork, GitMerge, Scale } from 'lucide-react';
 import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
-import { localizeDecisionForkKind } from '@/i18n';
+import { localizeDecisionForkKind, localizeDecisionMeta } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import type { DecisionForkCard as DecisionForkCardType } from '@/types';
 
@@ -84,7 +84,9 @@ export function DecisionForkCard({
             <div className="text-[10px] font-semibold text-[var(--text-muted)]">
               {t('v2.decision.blastRadius')}
             </div>
-            <div className="text-[var(--text-primary)]">{decision.blastRadius}</div>
+            <div className="text-[var(--text-primary)]">
+              {localizeDecisionMeta(locale, decision.blastRadius)}
+            </div>
           </div>
         </div>
 
@@ -94,7 +96,9 @@ export function DecisionForkCard({
             <div className="text-[10px] font-semibold text-[var(--text-muted)]">
               {t('v2.decision.sunkCostRisk')}
             </div>
-            <div className="text-[var(--text-primary)]">{decision.sunkCostRisk}</div>
+            <div className="text-[var(--text-primary)]">
+              {localizeDecisionMeta(locale, decision.sunkCostRisk)}
+            </div>
           </div>
         </div>
       </div>
@@ -139,9 +143,17 @@ export function DecisionForkCard({
                 {primarySummary}
               </div>
               <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-[var(--text-muted)]">
-                <span>{t('v2.decision.optionBlast', { value: opt.blastRadius })}</span>
+                <span>
+                  {t('v2.decision.optionBlast', {
+                    value: localizeDecisionMeta(locale, opt.blastRadius),
+                  })}
+                </span>
                 <span>·</span>
-                <span>{t('v2.decision.optionSunkCost', { value: opt.sunkCostImpact })}</span>
+                <span>
+                  {t('v2.decision.optionSunkCost', {
+                    value: localizeDecisionMeta(locale, opt.sunkCostImpact),
+                  })}
+                </span>
               </div>
             </button>
           );

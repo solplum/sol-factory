@@ -595,7 +595,10 @@ export function FactoryBoardView() {
 
       <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden p-3">
         {pendingDecisions.length > 0 && (
-          <div data-testid="board-decisions-banner" className="mb-3 space-y-2">
+          <div
+            data-testid="board-decisions-banner"
+            className="mb-3 max-h-[220px] shrink-0 space-y-2 overflow-y-auto pr-1"
+          >
             {pendingDecisions.map((decision) => (
               <DecisionForkCard
                 key={decision.id}

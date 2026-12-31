@@ -14,6 +14,9 @@ pub struct DaemonState {
     pub ws_outbox: Vec<str>
     pub run_logs: std.Map<str, Vec<str>>
     pub cached_engines: Vec<domain.EngineStatus>
+    pub cached_system_proxy: domain.ProxyConfig
+    pub cached_codex_model: Option<str>
+    pub has_active_models_refresh: bool
     pub id_counter: u64
 }
 
@@ -109,6 +112,8 @@ pub fn init_daemon_state(
     let redline_config = load_redline_config(mut store)
     let routing_config = load_routing_config(mut store)
     let cached_engines = runners.discover_engines()
+    let cached_system_proxy = runners.detect_macos_system_proxy()
+    let cached_codex_model = runners.inspect_codex_configured_model()
     let _recovered = db.recover_orphaned_runs(mut store, started_at_ms) ?? 0
     DaemonState {
         store,
@@ -124,6 +129,9 @@ pub fn init_daemon_state(
         ws_outbox: [],
         run_logs: std.Map.new(),
         cached_engines,
+        cached_system_proxy,
+        cached_codex_model,
+        has_active_models_refresh: false,
         id_counter: 0,
     }
 }
@@ -941,6 +949,13 @@ pub fn dispatch_http(
             let save_res = try db.upsert_repo(mut st.store, repo)
             if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
             persist_repo_boundary_from_body(mut st, repo.id, body)
+            let stack_fp = scan_repo_stack_fingerprint(repo.root_path)
+            let v_scope = prover.resolve_verifier_storage_scope(repo.root_path)
+            let _ = try db.save_repo_v4_meta(mut st.store, domain.RepoV4Meta {
+                repo_id: repo.id.clone(),
+                stack_fingerprint: stack_fp,
+                verifier_storage_scope: v_scope,
+            })
             record_audit(mut st, "repo", repo.id, "created", "human", "Registered repo ${repo.name} (${repo.root_path})")
             return json_ok(encode_repo_v2(mut st, repo))
         }

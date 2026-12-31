@@ -339,7 +339,7 @@ pub fn run_daemon_server(
         let tick_ms = now_ms()
         if tick_ms - last_models_poll_ms >= 500 {
             last_models_poll_ms = tick_ms
-            let _snap = build_v4_health_discovery_snapshot(mut st)
+            tick_poll_agy_models_refresh(mut st)
         }
 
         // Poll connected WebSocket clients & flush any queued broadcast envelopes.

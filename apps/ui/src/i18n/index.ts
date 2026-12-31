@@ -17,6 +17,7 @@ export {
   localizeCodificationLevel,
   localizeCompiledSpecItem,
   localizeDecisionForkKind,
+  localizeDecisionMeta,
   localizeDefectSeverity,
   localizeEffort,
   localizeEngineComplianceNote,
@@ -38,6 +39,7 @@ export {
   localizeStageStep,
   localizeStagingMode,
   localizeThemeLabel,
+  localizeWeaveReason,
   localizeWorkspaceKind,
 } from './semantic';
 

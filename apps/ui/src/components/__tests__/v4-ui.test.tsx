@@ -6,7 +6,13 @@ import { FactoryBoardView } from '@/components/FactoryBoardView';
 import { MorningBriefing } from '@/components/MorningBriefing';
 import { RuleStewardView } from '@/components/RuleStewardView';
 import { DecisionForkCard } from '@/components/v2/DecisionForkCard';
-import { setActiveLocaleRef, type Locale } from '@/i18n';
+import {
+  localizeDecisionMeta,
+  localizeRuleReason,
+  localizeWeaveReason,
+  setActiveLocaleRef,
+  type Locale,
+} from '@/i18n';
 import { SolFactoryApi } from '@/lib/api';
 import { launchCliLogin } from '@/lib/tauri';
 import {
@@ -891,5 +897,24 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
 
     // Outside Tauri runtime, launchCliLogin must fail fast with a localized error
     await expect(launchCliLogin('codex')).rejects.toThrow(/macOS/);
+  });
+
+  it('localizes V4 weave, safety-floor, and DecisionFork meta prose cleanly in zh-CN', () => {
+    expect(
+      localizeWeaveReason(
+        'zh-CN',
+        'First-time export of factory-private project rule into a clean business repository requires explicit approval',
+        'export_private_asset',
+      ),
+    ).toBe('首次将工厂私有项目规则导出到业务仓库前，需要你明确确认。');
+    expect(
+      localizeRuleReason(
+        'zh-CN',
+        'Safety floor rejection: rule attempts to permit force-push (push --force)',
+      ),
+    ).toContain('安全底线拦截');
+    expect(localizeDecisionMeta('zh-CN', 'No code deleted; requires explicit human direction')).toBe(
+      '不静默删代码，等待人工拍板',
+    );
   });
 });
