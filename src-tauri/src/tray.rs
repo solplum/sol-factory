@@ -18,6 +18,7 @@ pub struct TraySnapshot {
     pub redlines: u32,
     pub title: String,
     pub tooltip: String,
+    pub sleep_guard_active: bool,
 }
 
 #[derive(Default)]
@@ -33,13 +34,25 @@ impl TrayState {
             .clone()
     }
 
-    pub fn update(&self, working: u32, needs_you: u32, redlines: u32, title: String, tooltip: String) {
+    pub fn update(
+        &self,
+        working: u32,
+        needs_you: u32,
+        redlines: u32,
+        title: String,
+        tooltip: String,
+    ) {
         let mut guard = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         guard.working = working;
         guard.needs_you = needs_you;
         guard.redlines = redlines;
         guard.title = title;
         guard.tooltip = tooltip;
+    }
+
+    pub fn set_sleep_guard_active(&self, active: bool) {
+        let mut guard = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        guard.sleep_guard_active = active;
     }
 }
 
@@ -53,28 +66,36 @@ pub struct TrayLocaleReport {
     pub working: u32,
     pub needs_you: u32,
     pub redlines: u32,
+    pub sleep_guard_active: bool,
 }
 
-fn format_badge_title(working: u32, needs_you: u32, redlines: u32) -> String {
-    if working == 0 && needs_you == 0 && redlines == 0 {
+pub fn format_badge_title(working: u32, needs_you: u32, redlines: u32) -> String {
+    let _ = working;
+    if needs_you == 0 && redlines == 0 {
         String::new()
     } else if redlines > 0 {
-        format!(" {} · !{}", needs_you, redlines)
-    } else if needs_you > 0 {
-        format!(" {} · {}", working, needs_you)
+        if needs_you > 0 {
+            format!(" {} · !{}", needs_you, redlines)
+        } else {
+            format!(" !{}", redlines)
+        }
     } else {
-        format!(" {}", working)
+        format!(" {}", needs_you)
     }
 }
 
-fn build_localized_menu(app: &AppHandle, locale: Locale) -> Result<Menu<Wry>, String> {
-    let s = tray_strings(locale);
+fn build_localized_menu(
+    app: &AppHandle,
+    locale: Locale,
+    sleep_guard_active: bool,
+) -> Result<Menu<Wry>, String> {
+    let s = tray_strings(locale, sleep_guard_active);
     let open_map = MenuItem::with_id(app, "open_factory_map", s.open_factory_map, true, None::<&str>)
         .map_err(|e| format!("Failed to create tray item: {}", e))?;
     let briefing = MenuItem::with_id(app, "morning_briefing", s.morning_briefing, true, None::<&str>)
         .map_err(|e| format!("Failed to create tray item: {}", e))?;
-    let night_shift =
-        MenuItem::with_id(app, "toggle_night_shift", s.toggle_night_shift, true, None::<&str>)
+    let sleep_guard =
+        MenuItem::with_id(app, "toggle_night_shift", s.sleep_guard, true, None::<&str>)
             .map_err(|e| format!("Failed to create tray item: {}", e))?;
     let open_themes = MenuItem::with_id(app, "open_themes_dir", s.open_themes_dir, true, None::<&str>)
         .map_err(|e| format!("Failed to create tray item: {}", e))?;
@@ -85,7 +106,7 @@ fn build_localized_menu(app: &AppHandle, locale: Locale) -> Result<Menu<Wry>, St
 
     Menu::with_items(
         app,
-        &[&open_map, &briefing, &night_shift, &open_themes, &sep, &quit],
+        &[&open_map, &briefing, &sleep_guard, &open_themes, &sep, &quit],
     )
     .map_err(|e| format!("Failed to build tray menu: {}", e))
 }
@@ -95,11 +116,16 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
         .try_state::<LocaleState>()
         .map(|s| s.current())
         .unwrap_or(Locale::EnUs);
-    let menu = build_localized_menu(app, locale)?;
+    let sleep_guard_active = app
+        .try_state::<PowerGuardState>()
+        .map(|p| p.is_enabled())
+        .unwrap_or(false);
+    let menu = build_localized_menu(app, locale, sleep_guard_active)?;
     let tooltip = format_tray_tooltip(locale, 0, 0, 0);
 
     if let Some(tray_state) = app.try_state::<TrayState>() {
         tray_state.update(0, 0, 0, String::new(), tooltip.clone());
+        tray_state.set_sleep_guard_active(sleep_guard_active);
     }
 
     let icon_bytes = include_bytes!("../icons/tray-icon@2x.png");
@@ -166,7 +192,7 @@ pub fn rebuild_tray_for_locale(app: &AppHandle, locale: Locale) -> Result<TrayLo
         .unwrap_or_default();
     let title = format_badge_title(snap.working, snap.needs_you, snap.redlines);
     let tooltip = format_tray_tooltip(locale, snap.working, snap.needs_you, snap.redlines);
-    let menu = build_localized_menu(app, locale)?;
+    let menu = build_localized_menu(app, locale, snap.sleep_guard_active)?;
 
     tray.set_menu(Some(menu))
         .map_err(|e| format!("Failed to update tray menu: {}", e))?;
@@ -176,18 +202,44 @@ pub fn rebuild_tray_for_locale(app: &AppHandle, locale: Locale) -> Result<TrayLo
         .map_err(|e| format!("Failed to update tray tooltip: {}", e))?;
 
     if let Some(tray_state) = app.try_state::<TrayState>() {
-        tray_state.update(snap.working, snap.needs_you, snap.redlines, title.clone(), tooltip.clone());
+        tray_state.update(
+            snap.working,
+            snap.needs_you,
+            snap.redlines,
+            title.clone(),
+            tooltip.clone(),
+        );
     }
 
     Ok(TrayLocaleReport {
         locale: locale.as_str().to_string(),
-        menu_labels: tray_menu_labels(locale),
+        menu_labels: tray_menu_labels(locale, snap.sleep_guard_active),
         title,
         tooltip,
         working: snap.working,
         needs_you: snap.needs_you,
         redlines: snap.redlines,
+        sleep_guard_active: snap.sleep_guard_active,
     })
+}
+
+pub fn set_sleep_guard_menu_state(app: &AppHandle, active: bool) -> Result<(), String> {
+    if let Some(tray_state) = app.try_state::<TrayState>() {
+        tray_state.set_sleep_guard_active(active);
+    }
+
+    let tray = app
+        .tray_by_id(TRAY_ID)
+        .ok_or_else(|| "Menu bar tray icon is not initialized".to_string())?;
+    let locale = app
+        .try_state::<LocaleState>()
+        .map(|s| s.current())
+        .unwrap_or(Locale::EnUs);
+    let menu = build_localized_menu(app, locale, active)?;
+
+    tray.set_menu(Some(menu))
+        .map_err(|e| format!("Failed to update tray menu: {}", e))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -240,17 +292,20 @@ pub fn get_tray_state(
     let snap = tray_state.snapshot();
     TrayLocaleReport {
         locale: locale.as_str().to_string(),
-        menu_labels: tray_menu_labels(locale),
+        menu_labels: tray_menu_labels(locale, snap.sleep_guard_active),
         title: snap.title,
         tooltip: snap.tooltip,
         working: snap.working,
         needs_you: snap.needs_you,
         redlines: snap.redlines,
+        sleep_guard_active: snap.sleep_guard_active,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn tray_source_contains_no_hardcoded_ui_labels() {
         let src = include_str!("tray.rs");
@@ -261,6 +316,8 @@ mod tests {
             "\"Toggle Night Shift\"",
             "\"Open Themes Folder\"",
             "\"Quit\"",
+            "Sleep Guard",
+            "防休眠",
             "working ·",
             "need you",
         ];
@@ -271,5 +328,51 @@ mod tests {
                 needle
             );
         }
+    }
+
+    #[test]
+    fn badge_title_is_silent_when_only_working() {
+        assert_eq!(format_badge_title(0, 0, 0), "");
+        assert_eq!(format_badge_title(4, 0, 0), "");
+        assert_eq!(format_badge_title(12, 0, 0), "");
+    }
+
+    #[test]
+    fn badge_title_shows_needs_you_and_redlines_only() {
+        assert_eq!(format_badge_title(0, 2, 0), " 2");
+        assert_eq!(format_badge_title(5, 2, 0), " 2");
+        assert_eq!(format_badge_title(3, 2, 1), " 2 · !1");
+        assert_eq!(format_badge_title(0, 0, 1), " !1");
+        assert_eq!(format_badge_title(4, 0, 2), " !2");
+    }
+
+    #[test]
+    fn tooltip_always_reports_all_three_stats_in_both_locales() {
+        let zh = format_tray_tooltip(Locale::ZhCn, 4, 2, 1);
+        let en = format_tray_tooltip(Locale::EnUs, 4, 2, 1);
+        assert!(zh.contains("4 运行中") && zh.contains("2 待拍板") && zh.contains("1 红线"));
+        assert!(en.contains("4 working") && en.contains("2 need you") && en.contains("1 redline"));
+
+        let zh_idle = format_tray_tooltip(Locale::ZhCn, 4, 0, 0);
+        let en_idle = format_tray_tooltip(Locale::EnUs, 4, 0, 0);
+        assert!(zh_idle.contains("4 运行中") && zh_idle.contains("0 待拍板") && zh_idle.contains("0 红线"));
+        assert!(en_idle.contains("4 working") && en_idle.contains("0 need you") && en_idle.contains("0 redline"));
+    }
+
+    #[test]
+    fn tray_locale_report_serializes_sleep_guard_active_as_camel_case() {
+        let report = TrayLocaleReport {
+            locale: "zh-CN".to_string(),
+            menu_labels: tray_menu_labels(Locale::ZhCn, true),
+            title: String::new(),
+            tooltip: format_tray_tooltip(Locale::ZhCn, 1, 0, 0),
+            working: 1,
+            needs_you: 0,
+            redlines: 0,
+            sleep_guard_active: true,
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["sleepGuardActive"], serde_json::json!(true));
+        assert_eq!(json["menuLabels"][2], serde_json::json!("✓ 防休眠：已开启"));
     }
 }

@@ -1,8 +1,12 @@
+use crate::i18n::{
+    power_daemon_not_running_error, power_lock_error, power_spawn_error, Locale, LocaleState,
+};
 use crate::sidecar::SidecarState;
+use crate::tray;
 use serde::Serialize;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 #[derive(Debug, Serialize)]
 pub struct PowerGuardStatus {
@@ -25,16 +29,24 @@ impl Default for PowerGuardState {
 
 impl PowerGuardState {
     pub fn apply(&self, enabled: bool, daemon_pid: Option<u32>) -> Result<bool, String> {
+        self.apply_localized(enabled, daemon_pid, Locale::EnUs)
+    }
+
+    pub fn apply_localized(
+        &self,
+        enabled: bool,
+        daemon_pid: Option<u32>,
+        locale: Locale,
+    ) -> Result<bool, String> {
         let mut child_guard = self
             .child
             .lock()
-            .map_err(|_| "PowerGuard child mutex poisoned".to_string())?;
+            .map_err(|_| power_lock_error(locale).to_string())?;
         let mut flag_guard = self
             .enabled
             .lock()
-            .map_err(|_| "PowerGuard flag mutex poisoned".to_string())?;
+            .map_err(|_| power_lock_error(locale).to_string())?;
 
-        // Always stop any existing caffeinate instance first.
         if let Some(mut existing) = child_guard.take() {
             let _ = existing.kill();
             let _ = existing.wait();
@@ -45,9 +57,8 @@ impl PowerGuardState {
             return Ok(false);
         }
 
-        let pid = daemon_pid.ok_or_else(|| {
-            "Cannot enable Night Shift power guard: Blood daemon is not running".to_string()
-        })?;
+        let pid =
+            daemon_pid.ok_or_else(|| power_daemon_not_running_error(locale).to_string())?;
 
         let spawned = Command::new("/usr/bin/caffeinate")
             .args(["-i", "-w", &pid.to_string()])
@@ -55,7 +66,7 @@ impl PowerGuardState {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Failed to spawn caffeinate -i -w {}: {}", pid, e))?;
+            .map_err(|e| power_spawn_error(locale, pid, &e.to_string()))?;
 
         *child_guard = Some(spawned);
         *flag_guard = true;
@@ -81,15 +92,21 @@ impl PowerGuardState {
 
 #[tauri::command]
 pub fn set_night_shift_power_guard(
+    app: AppHandle,
+    locale_state: State<'_, LocaleState>,
     power: State<'_, PowerGuardState>,
     sidecar: State<'_, SidecarState>,
     enabled: bool,
 ) -> Result<PowerGuardStatus, String> {
+    let locale = locale_state.current();
     let pid = if enabled {
-        Some(sidecar.current_connection()?.pid)
+        sidecar.current_connection().ok().map(|c| c.pid)
     } else {
         None
     };
-    let active = power.apply(enabled, pid)?;
+    let active = power.apply_localized(enabled, pid, locale)?;
+    if let Err(err) = tray::set_sleep_guard_menu_state(&app, active) {
+        eprintln!("[sol-power] tray menu sync warning: {}", err);
+    }
     Ok(PowerGuardStatus { active })
 }

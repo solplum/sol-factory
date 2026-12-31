@@ -48,36 +48,45 @@ impl Locale {
 pub struct TrayStrings {
     pub open_factory_map: &'static str,
     pub morning_briefing: &'static str,
-    pub toggle_night_shift: &'static str,
+    pub sleep_guard: &'static str,
     pub open_themes_dir: &'static str,
     pub quit: &'static str,
 }
 
-pub fn tray_strings(locale: Locale) -> TrayStrings {
+pub fn sleep_guard_menu_label(locale: Locale, active: bool) -> &'static str {
+    match (locale, active) {
+        (Locale::ZhCn, true) => "✓ 防休眠：已开启",
+        (Locale::ZhCn, false) => "防休眠：已关闭",
+        (Locale::EnUs, true) => "✓ Sleep Guard: On",
+        (Locale::EnUs, false) => "Sleep Guard: Off",
+    }
+}
+
+pub fn tray_strings(locale: Locale, sleep_guard_active: bool) -> TrayStrings {
     match locale {
         Locale::ZhCn => TrayStrings {
             open_factory_map: "打开工厂地图",
             morning_briefing: "早安简报",
-            toggle_night_shift: "切换夜班模式",
+            sleep_guard: sleep_guard_menu_label(locale, sleep_guard_active),
             open_themes_dir: "打开主题目录",
             quit: "退出",
         },
         Locale::EnUs => TrayStrings {
             open_factory_map: "Open Factory Map",
             morning_briefing: "Morning Briefing",
-            toggle_night_shift: "Toggle Night Shift",
+            sleep_guard: sleep_guard_menu_label(locale, sleep_guard_active),
             open_themes_dir: "Open Themes Folder",
             quit: "Quit",
         },
     }
 }
 
-pub fn tray_menu_labels(locale: Locale) -> Vec<String> {
-    let s = tray_strings(locale);
+pub fn tray_menu_labels(locale: Locale, sleep_guard_active: bool) -> Vec<String> {
+    let s = tray_strings(locale, sleep_guard_active);
     vec![
         s.open_factory_map.to_string(),
         s.morning_briefing.to_string(),
-        s.toggle_night_shift.to_string(),
+        s.sleep_guard.to_string(),
         s.open_themes_dir.to_string(),
         s.quit.to_string(),
     ]
@@ -107,6 +116,108 @@ pub fn notification_display_error(locale: Locale, err: &str) -> String {
     match locale {
         Locale::ZhCn => format!("显示 macOS 原生通知失败：{}", err),
         Locale::EnUs => format!("Failed to display macOS notification: {}", err),
+    }
+}
+
+pub fn picker_default_title(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "选择本地项目文件夹",
+        Locale::EnUs => "Choose Local Project Folder",
+    }
+}
+
+pub fn picker_unsupported_os_error(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "当前平台不支持原生文件夹选择器",
+        Locale::EnUs => "Native folder picker is only supported on macOS",
+    }
+}
+
+pub fn picker_main_thread_error(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "无法在主线程打开系统文件夹选择器",
+        Locale::EnUs => "Failed to open native folder picker on the main thread",
+    }
+}
+
+pub fn picker_dispatch_error(locale: Locale, err: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("调起系统文件夹选择器失败：{}", err),
+        Locale::EnUs => format!("Failed to dispatch native folder picker: {}", err),
+    }
+}
+
+pub fn power_daemon_not_running_error(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "无法开启防休眠：守护进程尚未运行",
+        Locale::EnUs => "Cannot enable Sleep Guard: daemon is not running",
+    }
+}
+
+pub fn power_spawn_error(locale: Locale, pid: u32, err: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("启动防休眠失败（PID {}）：{}", pid, err),
+        Locale::EnUs => format!("Failed to start Sleep Guard (PID {}): {}", pid, err),
+    }
+}
+
+pub fn power_lock_error(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "防休眠状态锁异常",
+        Locale::EnUs => "Sleep Guard state lock poisoned",
+    }
+}
+
+pub fn keychain_unsupported_key_error(
+    locale: Locale,
+    key: &str,
+    allowed_a: &str,
+    allowed_b: &str,
+) -> String {
+    match locale {
+        Locale::ZhCn => format!(
+            "不支持的密钥名称「{}」（允许：{}、{}）",
+            key, allowed_a, allowed_b
+        ),
+        Locale::EnUs => format!(
+            "Unsupported secret key '{}' (allowed: {}, {})",
+            key, allowed_a, allowed_b
+        ),
+    }
+}
+
+pub fn keychain_empty_value_error(locale: Locale, key: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("密钥「{}」的值不能为空", key),
+        Locale::EnUs => format!("Secret value for '{}' cannot be empty", key),
+    }
+}
+
+pub fn keychain_open_error(locale: Locale, key: &str, err: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("无法打开 macOS 钥匙串条目「{}」：{}", key, err),
+        Locale::EnUs => format!("Failed to open macOS Keychain entry for '{}': {}", key, err),
+    }
+}
+
+pub fn keychain_read_error(locale: Locale, key: &str, err: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("从 macOS 钥匙串读取「{}」失败：{}", key, err),
+        Locale::EnUs => format!("Failed to read '{}' from macOS Keychain: {}", key, err),
+    }
+}
+
+pub fn keychain_save_error(locale: Locale, key: &str, err: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("保存「{}」到 macOS 钥匙串失败：{}", key, err),
+        Locale::EnUs => format!("Failed to save '{}' to macOS Keychain: {}", key, err),
+    }
+}
+
+pub fn keychain_delete_error(locale: Locale, key: &str, err: &str) -> String {
+    match locale {
+        Locale::ZhCn => format!("从 macOS 钥匙串删除「{}」失败：{}", key, err),
+        Locale::EnUs => format!("Failed to delete '{}' from macOS Keychain: {}", key, err),
     }
 }
 
@@ -218,14 +329,16 @@ mod tests {
 
     #[test]
     fn tray_labels_and_tooltips_are_distinct_and_non_empty() {
-        let zh = tray_menu_labels(Locale::ZhCn);
-        let en = tray_menu_labels(Locale::EnUs);
-        assert_eq!(zh.len(), 5);
-        assert_eq!(en.len(), 5);
-        for (z, e) in zh.iter().zip(en.iter()) {
-            assert!(!z.trim().is_empty());
-            assert!(!e.trim().is_empty());
-            assert_ne!(z, e);
+        for active in [false, true] {
+            let zh = tray_menu_labels(Locale::ZhCn, active);
+            let en = tray_menu_labels(Locale::EnUs, active);
+            assert_eq!(zh.len(), 5);
+            assert_eq!(en.len(), 5);
+            for (z, e) in zh.iter().zip(en.iter()) {
+                assert!(!z.trim().is_empty());
+                assert!(!e.trim().is_empty());
+                assert_ne!(z, e);
+            }
         }
 
         let tip_zh = format_tray_tooltip(Locale::ZhCn, 2, 3, 1);
@@ -233,5 +346,31 @@ mod tests {
         assert!(tip_zh.contains("2 运行中") && tip_zh.contains("3 待拍板") && tip_zh.contains("1 红线"));
         assert!(tip_en.contains("2 working") && tip_en.contains("3 need you") && tip_en.contains("1 redline"));
         assert_ne!(tip_zh, tip_en);
+    }
+
+    #[test]
+    fn sleep_guard_menu_labels_reflect_locale_and_active_state() {
+        assert_eq!(sleep_guard_menu_label(Locale::ZhCn, false), "防休眠：已关闭");
+        assert_eq!(sleep_guard_menu_label(Locale::ZhCn, true), "✓ 防休眠：已开启");
+        assert_eq!(sleep_guard_menu_label(Locale::EnUs, false), "Sleep Guard: Off");
+        assert_eq!(sleep_guard_menu_label(Locale::EnUs, true), "✓ Sleep Guard: On");
+        assert_eq!(tray_menu_labels(Locale::ZhCn, false)[2], "防休眠：已关闭");
+        assert_eq!(tray_menu_labels(Locale::ZhCn, true)[2], "✓ 防休眠：已开启");
+        assert_eq!(tray_menu_labels(Locale::EnUs, false)[2], "Sleep Guard: Off");
+        assert_eq!(tray_menu_labels(Locale::EnUs, true)[2], "✓ Sleep Guard: On");
+    }
+
+    #[test]
+    fn localized_power_and_keychain_errors_match_locale() {
+        assert_eq!(
+            power_daemon_not_running_error(Locale::ZhCn),
+            "无法开启防休眠：守护进程尚未运行"
+        );
+        assert_eq!(
+            power_daemon_not_running_error(Locale::EnUs),
+            "Cannot enable Sleep Guard: daemon is not running"
+        );
+        assert!(keychain_empty_value_error(Locale::ZhCn, "OPENAI_API_KEY").contains("不能为空"));
+        assert!(keychain_empty_value_error(Locale::EnUs, "OPENAI_API_KEY").contains("cannot be empty"));
     }
 }

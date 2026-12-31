@@ -1,6 +1,7 @@
 pub mod i18n;
 pub mod keychain;
 pub mod notifications;
+pub mod picker;
 pub mod power;
 pub mod sidecar;
 pub mod theme;
@@ -45,6 +46,7 @@ pub fn run() {
             tray::get_tray_state,
             notifications::send_native_notification,
             power::set_night_shift_power_guard,
+            picker::pick_directory,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
