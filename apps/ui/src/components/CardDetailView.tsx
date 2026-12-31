@@ -258,11 +258,11 @@ export function CardDetailView() {
     [advanceAfterResolution, approveCard, busy, card, explicitConfirm, inReviewQueue, isRedline],
   );
 
-  const handleReject = async (feedback: string) => {
+  const handleReject = async (feedback: string, extractRule = false) => {
     if (!card || !feedback.trim() || busy) return;
     setBusy(true);
     try {
-      await rejectCard(card.id, feedback.trim());
+      await rejectCard(card.id, feedback.trim(), extractRule);
       if (inReviewQueue) {
         advanceAfterResolution(card.id);
       }
@@ -664,6 +664,7 @@ export function CardDetailView() {
                   <div data-testid="breaker-section" className="space-y-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
+                        title={t('v4.card.breakerTooltip')}
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
                           cardDetail.breakerReport.passed
                             ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
@@ -1027,6 +1028,7 @@ export function CardDetailView() {
               {card?.verifiabilityTier && (
                 <span
                   data-testid="card-header-verifiability-tier"
+                  title={t(`v4.judge.tierTooltip.${card.verifiabilityTier}` as const)}
                   className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
                     card.verifiabilityTier === 'hard_oracle'
                       ? 'border-[var(--color-link)]/40 bg-[var(--color-link)]/12 text-[var(--color-link)]'

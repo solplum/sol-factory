@@ -34,18 +34,18 @@ export function localizeRigorTier(locale: Locale, tier: string | null | undefine
   const key = (tier ?? 'auto').trim().toLowerCase();
   const zh: Record<string, string> = {
     auto: '自动',
-    light: '轻度',
+    light: '快速',
     fast: '快速',
     standard: '标准',
-    strict: '严格',
+    strict: '严谨',
     rigorous: '严谨',
   };
   const en: Record<string, string> = {
     auto: 'Auto',
-    light: 'Light',
+    light: 'Fast',
     fast: 'Fast',
     standard: 'Standard',
-    strict: 'Strict',
+    strict: 'Rigorous',
     rigorous: 'Rigorous',
   };
   return (locale === 'zh-CN' ? zh : en)[key] ?? (tier ? tier : locale === 'zh-CN' ? '自动' : 'Auto');
@@ -667,6 +667,8 @@ export function localizeRuleReason(locale: Locale, reason: string): string {
       '该规则与不可妥协的红线安全不变量冲突，已被自动拒绝。',
     'Feedback looks like a one-off tweak rather than a durable repository rule':
       '该反馈属于一次性微调，而非可沉淀的长期项目规范。',
+    'Feedback looks like a one-off tweak or is too short to be a durable rule':
+      '该反馈属于一次性微调或过于简短，未存入长期记忆。',
     'Rule touches high-impact security, schema, payment, or architecture policy and requires human approval':
       '该规则涉及安全、数据结构、支付或核心架构，需由你人工审核确认。',
     'Low-risk reusable coding convention targeting repository guidance file; auto-applied with undo patch':
@@ -963,6 +965,10 @@ export function localizeError(locale: Locale, err: unknown): string {
       dependency_cycle_detected: '检测到任务依赖环路，请调整上游依赖后再创建。',
       staging_burden_of_proof_failed: '拆分分期未通过举证校验：须明确未验证的高沉没成本假设或外部硬阻塞，否则应一次完整交付。',
       steward_llm_failed: '规则审计模型调用失败，本次评估未降级放行，请检查引擎状态后重试。',
+      bilingual_required: '记忆须同时包含纯英文原文与真实简体中文译文，禁止拿英文冒充中文。',
+      bilingual_translation_failed: '双语翻译模型调用失败，未写入假译文，请检查引擎登录后重试。',
+      one_off_noise_rejected: '属于一次性微调或无效噪音，已拦截，不会写入长期记忆。',
+      sharpen_llm_failed: '整理需求模型调用失败，未回退假模板，请检查引擎登录后重试。',
       l0_cap_reached: '全局底线（L0）已达 12 条上限，请先替换一条已有条目。',
       engine_unavailable: '所选引擎当前不可用或未完成登录校验，已按快速失败拦截。',
       route_resolution_failed: '无法解析满足当前档位要求的可用引擎路由，请检查引擎登录或通道配置。',
@@ -1008,6 +1014,10 @@ export function localizeError(locale: Locale, err: unknown): string {
       dependency_cycle_detected: 'Card dependency cycle detected; adjust upstream dependencies.',
       staging_burden_of_proof_failed: 'Staging burden of proof failed: justify with an unvalidated sunk-cost hypothesis or external hard blocker, or ship complete.',
       steward_llm_failed: 'Rule Steward LLM evaluation failed; fail-closed without silent fallback.',
+      bilingual_required: 'Memory requires both pure-English canonical text and real Simplified Chinese translation.',
+      bilingual_translation_failed: 'Bilingual translation CLI failed; no fake translation written.',
+      one_off_noise_rejected: 'One-off tweaks and noise are rejected from durable memory.',
+      sharpen_llm_failed: 'Organize Request CLI failed; no template fallback used.',
       l0_cap_reached: 'Global Floor (L0) has reached the 12-entry cap; select an entry to replace first.',
       engine_unavailable: 'Requested engine is unavailable or unauthenticated; fail-fast blocked.',
       route_resolution_failed: 'Could not resolve an available engine route for the requested tier; check engine login or channel settings.',
@@ -1459,6 +1469,62 @@ export function localizeWeaveReason(
     return '属于一次性调整意见，已静默忽略。';
   }
   return localizeRuleReason(locale, trimmed);
+}
+
+export function localizeProseFatCoveredBy(locale: Locale, coveredBy: string): string {
+  const key = coveredBy.trim().toLowerCase();
+  const zh: Record<string, string> = {
+    redline_config: '红线扫描器',
+    lint_command: 'Lint 检查',
+    typecheck: '类型检查',
+    test_command: '自动化测试',
+    verify_skill: '验货技能',
+  };
+  const en: Record<string, string> = {
+    redline_config: 'Redline Scanner',
+    lint_command: 'Lint Command',
+    typecheck: 'Typecheck',
+    test_command: 'Test Command',
+    verify_skill: 'Verifier Skill',
+  };
+  return (locale === 'zh-CN' ? zh : en)[key] ?? coveredBy;
+}
+
+export function localizeProseFatReason(locale: Locale, reason: string, coveredBy: string): string {
+  const trimmed = reason.trim();
+  if (locale !== 'zh-CN') return trimmed;
+  const patMatch = trimmed.match(/Redline Scanner pattern '([^']+)'/i);
+  if (patMatch) {
+    return `已由红线扫描模式「${patMatch[1]}」自动拦截。`;
+  }
+  if (/Formatting or lint constraint/i.test(trimmed) || coveredBy === 'lint_command') {
+    return '格式或代码规范已由仓库 Lint 命令自动检查。';
+  }
+  if (/Static typing constraint/i.test(trimmed) || coveredBy === 'typecheck') {
+    return '静态类型约束已由编译器或类型检查覆盖。';
+  }
+  if (/Test execution requirement/i.test(trimmed) || coveredBy === 'test_command') {
+    return '测试执行要求已由仓库测试命令自动执行。';
+  }
+  if (/verify-<app>/i.test(trimmed) || coveredBy === 'verify_skill') {
+    return '验货步骤已固化在项目验货技能中。';
+  }
+  return trimmed;
+}
+
+export function localizeRuleConflictSummary(locale: Locale, summary: string | null | undefined): string {
+  if (!summary) return '';
+  const trimmed = summary.trim();
+  if (locale !== 'zh-CN') return trimmed;
+  const oppMatch = trimmed.match(/^Opposite directive conflict on shared keywords \(([^)]+)\)$/i);
+  if (oppMatch) {
+    return `与现有规则指令方向相反（重叠关键词：${oppMatch[1]}）。`;
+  }
+  const mutualMatch = trimmed.match(/^Mutually exclusive preference conflict \(([^)]+)\)$/i);
+  if (mutualMatch) {
+    return `存在互斥偏好冲突（${mutualMatch[1]}）。`;
+  }
+  return trimmed;
 }
 
 export function localizeDecisionMeta(locale: Locale, raw: string): string {

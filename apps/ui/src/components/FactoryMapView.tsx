@@ -129,10 +129,7 @@ export function FactoryMapView() {
                   dashboard.factories.length === 1
                     ? t('map.factorySingular')
                     : t('map.factoryPlural'),
-                working: dashboard.workingCount,
               })}
-              {dashboard.needsYouCount > 0 &&
-                t('map.summaryWaiting', { count: dashboard.needsYouCount })}
             </p>
           </div>
 

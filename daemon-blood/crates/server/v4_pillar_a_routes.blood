@@ -408,7 +408,6 @@ pub fn dispatch_v4_pillar_a(
     }
     let s1 = segs[1]
 
-    // 1. Factory Merge Train routes:
     //    GET  /v1/factories/:id/merge-train
     //    POST /v1/factories/:id/merge-train/start
     if s1 == "factories" && segs.len() >= 4 && segs[3] == "merge-train" {
@@ -425,7 +424,6 @@ pub fn dispatch_v4_pillar_a(
         }
     }
 
-    // 2. Merge Train batch routes:
     //    GET  /v1/merge-train/:batchId
     //    POST /v1/merge-train/:batchId/land
     //    POST /v1/merge-train/:batchId/rollback
@@ -543,7 +541,6 @@ priv fn handle_merge_train_start(
         repo.default_branch.clone()
     }
 
-    // 2. Create isolated Merge Train sandbox under <data_dir>/merge-trains/<batchId>/
     let sandbox = match (try git_ops.create_merge_train_sandbox(
         repo.root_path,
         st.data_dir,

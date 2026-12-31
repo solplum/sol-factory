@@ -222,6 +222,7 @@ export function JudgeHealthPanel({
 
           <span
             data-testid="judge-tier-badge"
+            title={t(`v4.judge.tierTooltip.${report.verifiabilityTier}` as const)}
             className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${tierToneClasses(report.verifiabilityTier)}`}
           >
             {localizeVerifiabilityTier(locale, report.verifiabilityTier)}

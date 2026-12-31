@@ -420,10 +420,10 @@ export class SolFactoryApi {
     });
   }
 
-  rejectCard(cardId: string, feedback: string): Promise<Card> {
+  rejectCard(cardId: string, feedback: string, extractRule = false): Promise<Card> {
     return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/reject`, {
       method: 'POST',
-      body: JSON.stringify({ feedback }),
+      body: JSON.stringify({ feedback, extractRule }),
     });
   }
 
@@ -549,6 +549,24 @@ export class SolFactoryApi {
 
   undoRule(id: string): Promise<MemoryRule> {
     return this.request<MemoryRule>(`/v1/rules/${encodeURIComponent(id)}/undo`, {
+      method: 'POST',
+    });
+  }
+
+  deleteRule(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(`/v1/rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  purgeArchivedRules(): Promise<{ ok: boolean; removedCount: number }> {
+    return this.request<{ ok: boolean; removedCount: number }>('/v1/rules/purge-archived', {
+      method: 'POST',
+    });
+  }
+
+  translateRule(id: string): Promise<MemoryRule> {
+    return this.request<MemoryRule>(`/v1/rules/${encodeURIComponent(id)}/translate`, {
       method: 'POST',
     });
   }
@@ -953,6 +971,24 @@ export class SolFactoryApi {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  }
+
+  retireMemoryEntry(entryId: string): Promise<MemoryEntryV4> {
+    return this.request<MemoryEntryV4>(
+      `/v1/memory/entries/${encodeURIComponent(entryId)}/retire`,
+      {
+        method: 'POST',
+      },
+    );
+  }
+
+  translateMemoryEntry(entryId: string): Promise<MemoryEntryV4> {
+    return this.request<MemoryEntryV4>(
+      `/v1/memory/entries/${encodeURIComponent(entryId)}/translate`,
+      {
+        method: 'POST',
+      },
+    );
   }
 
   listWeaveRuns(): Promise<WeaveRunReport[]> {

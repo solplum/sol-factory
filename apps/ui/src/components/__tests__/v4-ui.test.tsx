@@ -389,7 +389,7 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
       landMergeTrainBatch: landTrainSpy,
     });
 
-    const { getByTestId, rerender } = render(<FactoryBoardView />);
+    const { getByTestId, queryByTestId, rerender } = render(<FactoryBoardView />);
 
     expect(getByTestId('card-merge-train-badge')).toHaveTextContent('Train Verified');
     expect(getByTestId('card-merge-train-evicted')).toHaveTextContent('Evicted');
@@ -409,7 +409,7 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
     });
     expect(startTrainSpy).toHaveBeenCalledWith('fac-1');
 
-    // When no verified items exist, Land Verified Train must be disabled
+    // Single card without a landable batch hides merge train controls to reduce clutter
     act(() => {
       useFactoryStore.setState({
         mergeTrainBatchesByFactory: {
@@ -419,6 +419,25 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
           factory: FACTORY,
           repo: REPO_PRIVATE,
           cards: [{ ...BASE_CARD, mergeTrainStatus: 'queued' }],
+          activeRuns: [],
+          memoryRules: [],
+          leadMessages: [],
+        },
+      });
+    });
+    rerender(<FactoryBoardView />);
+    expect(queryByTestId('needs-you-land-train-btn')).toBeNull();
+
+    // When 2+ cards wait in Needs You with no verified items, Land Verified Train is visible and disabled
+    act(() => {
+      useFactoryStore.setState({
+        factoryDetail: {
+          factory: FACTORY,
+          repo: REPO_PRIVATE,
+          cards: [
+            { ...BASE_CARD, mergeTrainStatus: 'queued' },
+            { ...BASE_CARD, id: 'card-2', title: 'Second queued card', mergeTrainStatus: 'queued' },
+          ],
           activeRuns: [],
           memoryRules: [],
           leadMessages: [],

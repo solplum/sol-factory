@@ -139,48 +139,25 @@ test "v3 http flow: multi-turn chat, direct_queue, sharpen on real repo files, a
         assert qt_txt.contains("Make the search faster")
         assert qt_txt.contains("\"leadRestatement\":")
 
-        let sh_precise = dispatch_http(
+        let sh_empty = dispatch_http(
             mut st,
             "POST",
             "/v1/factories/$fac_id/sharpen",
-            std.bytes.of_str("{\"factoryId\":${j_str(fac_id)},\"text\":\"Add a 250ms debounce to src/SearchBar.tsx and ignore blank input.\",\"rigorTier\":\"standard\",\"includeJargon\":false,\"locale\":\"en-US\"}").view_of(),
+            std.bytes.of_str("{\"factoryId\":${j_str(fac_id)},\"text\":\"   \",\"locale\":\"en-US\"}").view_of(),
             auth,
             .None,
         )
-        assert sh_precise.status == 200
-        let sh_p_txt = v3_resp_text(sh_precise)
-        assert sh_p_txt.contains("\"reframeTriggered\":false")
-        assert sh_p_txt.contains("\"reframeTerms\":[]")
-        assert sh_p_txt.contains("SearchBar.tsx") || sh_p_txt.contains("package.json") || sh_p_txt.contains("AGENTS.md")
-        assert !v3_has_cjk(sh_p_txt)
+        assert sh_empty.status == 400
 
-        let sh_colloq = dispatch_http(
+        let sh_missing = dispatch_http(
             mut st,
             "POST",
-            "/v1/factories/$fac_id/sharpen",
-            std.bytes.of_str("{\"factoryId\":${j_str(fac_id)},\"text\":\"Wait until the user stops typing before searching, and make sure clicking twice does not send duplicate charges.\",\"includeJargon\":false,\"locale\":\"en-US\"}").view_of(),
+            "/v1/factories/fac_missing/sharpen",
+            std.bytes.of_str("{\"factoryId\":\"fac_missing\",\"text\":\"Fix search bar\",\"locale\":\"en-US\"}").view_of(),
             auth,
             .None,
         )
-        assert sh_colloq.status == 200
-        let sh_c_txt = v3_resp_text(sh_colloq)
-        assert sh_c_txt.contains("\"reframeTriggered\":true")
-        assert sh_c_txt.contains("\"id\":\"debounce\"")
-        assert sh_c_txt.contains("\"id\":\"idempotency\"")
-        assert !v3_has_cjk(sh_c_txt)
-
-        let sh_jargon = dispatch_http(
-            mut st,
-            "POST",
-            "/v1/factories/$fac_id/sharpen",
-            std.bytes.of_str("{\"factoryId\":${j_str(fac_id)},\"text\":\"Rename button text in src/SearchBar.tsx\",\"includeJargon\":true,\"locale\":\"zh-CN\"}").view_of(),
-            auth,
-            .None,
-        )
-        assert sh_jargon.status == 200
-        let sh_j_txt = v3_resp_text(sh_jargon)
-        assert sh_j_txt.contains("\"reframeTriggered\":true")
-        assert v3_has_cjk(sh_j_txt)
+        assert sh_missing.status == 404
 
         let q_resp = dispatch_http(
             mut st,

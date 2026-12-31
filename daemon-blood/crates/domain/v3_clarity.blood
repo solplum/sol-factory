@@ -1059,9 +1059,9 @@ pub fn analyze_lead_chat_turn(
             "I hear you want to work on \"$short_goal\", and I need two quick choices so we build the right thing."
         }
         let reply = if zh {
-            "点选下面两个选项对齐范围，或者先点「帮我想深一点」补齐细节，我们就能马上入队。"
+            "点选下面两个选项对齐范围，或者先点「整理需求」生成精简任务卡，我们就能马上入队。"
         } else {
-            "Pick an option below to lock the scope, or sharpen the brief first, and we can queue it right away."
+            "Pick an option below to lock the scope, or click Organize Request first, and we can queue it right away."
         }
         return LeadChatAnalysis {
             reply_text: sanitize_bro_unslop(reply),
@@ -1103,600 +1103,80 @@ pub fn analyze_lead_chat_turn(
     }
 }
 
-priv fn make_reframe_term(
-    id: str,
-    matched_phrase: str,
-    zh: bool,
-    selected: bool,
-) -> ReframeTerm {
-    let mp = matched_phrase.clone()
-    match id {
-        "idempotency" => ReframeTerm {
-            id: "idempotency",
-            term: if zh { "幂等性" } else { "Idempotency" },
-            plain_meaning: if zh { "同一个操作不小心点两次或重试发送，最终结果也只生效一次。" } else { "Running the same action twice produces the same single result without duplicates." },
-            matched_phrase: mp,
-            adds_value: if zh { "避免重复扣费、重复建单或脏数据，边界清晰且好测。" } else { "Prevents duplicate charges or records with a clear testable rule." },
-            selected_by_default: selected,
-        }
-        "debounce" => ReframeTerm {
-            id: "debounce",
-            term: if zh { "防抖" } else { "Debounce" },
-            plain_meaning: if zh { "等用户停手一小会儿再发请求，而不是每敲一个字就发一次。" } else { "Wait for a short pause after the last input before firing the request." },
-            matched_phrase: mp,
-            adds_value: if zh { "减少多余请求和界面抖动，响应更稳。" } else { "Cuts wasted requests and stops UI flicker while typing." },
-            selected_by_default: selected,
-        }
-        "optimistic_ui" => ReframeTerm {
-            id: "optimistic_ui",
-            term: if zh { "乐观更新" } else { "Optimistic UI" },
-            plain_meaning: if zh { "界面先立刻展示更新结果，后台确认失败时再悄悄回退并提示。" } else { "Update the screen right away and roll back cleanly if the server rejects it." },
-            matched_phrase: mp,
-            adds_value: if zh { "交互感觉更跟手，同时把失败回滚路径写明确。" } else { "Feels instant while keeping rollback behavior explicit on failure." },
-            selected_by_default: selected,
-        }
-        "rate_limit" => ReframeTerm {
-            id: "rate_limit",
-            term: if zh { "限流" } else { "Rate Limiting" },
-            plain_meaning: if zh { "限制单个来源在单位时间内最多请求几次，超出就温和拦下。" } else { "Cap how many requests one caller can make in a time window." },
-            matched_phrase: mp,
-            adds_value: if zh { "保护服务不被连点或异常脚本打满。" } else { "Protects the service from accidental loops or traffic spikes." },
-            selected_by_default: selected,
-        }
-        "pagination" => ReframeTerm {
-            id: "pagination",
-            term: if zh { "游标分页" } else { "Cursor Pagination" },
-            plain_meaning: if zh { "按批拉取数据，只取当前一屏需要的条目，而不是一次全塞进页面。" } else { "Fetch data in small stable slices instead of loading every row at once." },
-            matched_phrase: mp,
-            adds_value: if zh { "数据变多后页面依然顺畅，也不会因为中途新增数据而跳行。" } else { "Keeps large lists fast and avoids skipped items when new rows arrive." },
-            selected_by_default: selected,
-        }
-        "backoff_retry" => ReframeTerm {
-            id: "backoff_retry",
-            term: if zh { "退避重试" } else { "Backoff & Retry" },
-            plain_meaning: if zh { "临时失败时拉长间隔自动重试有限次数，不再一直死磕。" } else { "Retry transient failures with growing pauses and a clear stop limit." },
-            matched_phrase: mp,
-            adds_value: if zh { "抗住短暂网络抖动，又不会把故障放大成雪崩。" } else { "Survives brief network blips without hammering a struggling service." },
-            selected_by_default: selected,
-        }
-        "atomic_write" => ReframeTerm {
-            id: "atomic_write",
-            term: if zh { "原子写入" } else { "Atomic File Write" },
-            plain_meaning: if zh { "先写到临时文件确认完整，再一次性替换目标文件，防止写一半损坏。" } else { "Write to a temp file first and swap it in once complete so crashes never leave half-written data." },
-            matched_phrase: mp,
-            adds_value: if zh { "断电或中途崩溃时原文件依然完好可恢复。" } else { "Protects existing files from corruption if anything fails mid-save." },
-            selected_by_default: selected,
-        }
-        "state_machine" => ReframeTerm {
-            id: "state_machine",
-            term: if zh { "显式状态机" } else { "Explicit State Machine" },
-            plain_meaning: if zh { "用明确的状态枚举代替一堆零散开关，规定哪些状态能互相切换。" } else { "Replace tangled boolean flags with named states and explicit transitions." },
-            matched_phrase: mp,
-            adds_value: if zh { "杜绝又在加载又报错的矛盾界面状态。" } else { "Eliminates impossible half-loaded UI or backend states." },
-            selected_by_default: selected,
-        }
-        "focus_trap" => ReframeTerm {
-            id: "focus_trap",
-            term: if zh { "焦点锁定" } else { "Keyboard Focus Trap" },
-            plain_meaning: if zh { "弹窗打开时把键盘切换焦点留在弹窗内，关闭后自动回到原按钮。" } else { "Keep Tab navigation inside an open dialog and restore focus when it closes." },
-            matched_phrase: mp,
-            adds_value: if zh { "键盘操作顺手不迷路，也符合无障碍规范。" } else { "Prevents keyboard focus from leaking behind modals." },
-            selected_by_default: selected,
-        }
-        _ => ReframeTerm {
-            id: "single_source_of_truth",
-            term: if zh { "单一数据源" } else { "Single Source of Truth" },
-            plain_meaning: if zh { "同一份数据只在一处维护，其他地方都从这里派生读取，避免各说各话。" } else { "Store each fact in one canonical place and derive every display from it." },
-            matched_phrase: mp,
-            adds_value: if zh { "彻底解决两处页面数字或状态对不上的问题。" } else { "Stops different screens or records from drifting out of sync." },
-            selected_by_default: selected,
-        }
+priv fn join_str_slice(xs: [str], sep: str) -> str {
+    let out = ""
+    for i in 0..xs.len() {
+        if i > 0 { out.push(sep) }
+        out.push(xs[i])
     }
+    out
 }
 
-priv fn is_term_selected(selected_term_ids: [str], id: str) -> bool {
-    if selected_term_ids.is_empty() {
-        return true
-    }
-    for s in selected_term_ids {
-        if s == id {
-            return true
-        }
-    }
-    false
-}
-
-priv fn find_first_phrase(text: str, lower: str, phrases: [str]) -> Option<str> {
-    for p in phrases {
-        let pl = std.text.ascii_lower_str(p)
-        if lower.contains(pl) || text.contains(p) {
-            return .Some(p.clone())
-        }
-    }
-    .None
-}
-
-priv fn push_reframe_unique(mut terms: Vec<ReframeTerm>, t: ReframeTerm) {
-    for ex in terms {
-        if ex.id == t.id {
-            return
-        }
-    }
-    if terms.len() < 3 {
-        terms.push(t.clone())
-    }
-}
-
-priv fn detect_colloquial_reframe(
-    text: str,
-    include_jargon: bool,
-    selected_term_ids: [str],
-    locale: str,
-) -> (bool, Option<str>, Vec<ReframeTerm>) {
-    let zh = is_zh(locale)
-    let lower = std.text.ascii_lower_str(text)
-    let terms: Vec<ReframeTerm> = []
-
-    if !(lower.contains("idempoten") || text.contains("幂等")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "click twice",
-                "clicking twice",
-                "double click",
-                "sent twice",
-                "submit twice",
-                "same request twice",
-                "duplicate charge",
-                "don't do it twice",
-                "点两次",
-                "重复提交",
-                "重复扣款",
-                "提交两遍",
-                "发重了",
-                "防止重复",
-                "多次点击",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("idempotency", p, zh, is_term_selected(selected_term_ids, "idempotency")))
-        }
-    }
-
-    if !(lower.contains("debounce") || text.contains("防抖")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "stops typing",
-                "stop typing",
-                "every keystroke",
-                "while typing",
-                "wait until they finish typing",
-                "打字停一下",
-                "每敲一个字",
-                "输入太快",
-                "停顿后再触发",
-                "边输边发请求",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("debounce", p, zh, is_term_selected(selected_term_ids, "debounce")))
-        }
-    }
-
-    if !(lower.contains("optimistic") || text.contains("乐观更新")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "show it right away",
-                "before server replies",
-                "before the server responds",
-                "feel instant",
-                "update screen before backend",
-                "先显示成功",
-                "马上反馈不用等",
-                "不等服务器先变",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("optimistic_ui", p, zh, is_term_selected(selected_term_ids, "optimistic_ui")))
-        }
-    }
-
-    if !(lower.contains("rate limit") || lower.contains("rate-limit") || text.contains("限流")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "spams the button",
-                "too many calls",
-                "flooding",
-                "spam requests",
-                "狂刷",
-                "请求太多",
-                "刷爆",
-                "限制频率",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("rate_limit", p, zh, is_term_selected(selected_term_ids, "rate_limit")))
-        }
-    }
-
-    if !(lower.contains("pagination") || lower.contains("cursor") || text.contains("分页")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "thousands of rows",
-                "list gets huge",
-                "load more when scrolling",
-                "freezes with lots of items",
-                "一次加载卡死",
-                "滚到底再加载",
-                "列表太长",
-                "数据太多卡住",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("pagination", p, zh, is_term_selected(selected_term_ids, "pagination")))
-        }
-    }
-
-    if !(lower.contains("backoff") || lower.contains("circuit breaker") || text.contains("退避") || text.contains("熔断")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "network hiccups",
-                "wait a bit and try again",
-                "keep trying when",
-                "fails once and gives up",
-                "keeps spinning",
-                "spinning forever",
-                "infinite spinner",
-                "网络抖一下",
-                "等一会儿再重试",
-                "断网重连",
-                "老是转圈",
-                "一直转圈",
-                "一直加载",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("backoff_retry", p, zh, is_term_selected(selected_term_ids, "backoff_retry")))
-        }
-    }
-
-    if !(lower.contains("atomic") || text.contains("原子写入")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "half-written",
-                "corrupted if crash",
-                "crash while saving",
-                "写一半",
-                "保存中途崩溃",
-                "文件写坏",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("atomic_write", p, zh, is_term_selected(selected_term_ids, "atomic_write")))
-        }
-    }
-
-    if !(lower.contains("state machine") || text.contains("状态机")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "too many boolean",
-                "states get out of sync",
-                "half loaded",
-                "keeps spinning",
-                "spinning forever",
-                "infinite spinner",
-                "goes blank",
-                "blank screen",
-                "white screen",
-                "一堆布尔开关",
-                "状态互相打架",
-                "卡在中间状态",
-                "老是转圈",
-                "一直转圈",
-                "一直加载",
-                "白屏",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("state_machine", p, zh, is_term_selected(selected_term_ids, "state_machine")))
-        }
-    }
-
-    if !(lower.contains("focus trap") || lower.contains("aria") || text.contains("焦点锁定")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "tab key escapes",
-                "keyboard gets lost behind",
-                "按tab跑到后面",
-                "焦点乱跑",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("focus_trap", p, zh, is_term_selected(selected_term_ids, "focus_trap")))
-        }
-    }
-
-    if !(lower.contains("single source of truth") || text.contains("单一数据源")) {
-        let m = find_first_phrase(
-            text,
-            lower,
-            [
-                "two places disagree",
-                "out of sync between",
-                "different numbers in two places",
-                "break other",
-                "breaking something else",
-                "两边数字对不上",
-                "两处状态不一致",
-                "改了这里那里没同步",
-                "把别处搞坏",
-                "改来改去",
-                "牵一发动全身",
-                "改坏别的地方",
-            ],
-        )
-        if m is .Some(p) {
-            push_reframe_unique(mut terms, make_reframe_term("single_source_of_truth", p, zh, is_term_selected(selected_term_ids, "single_source_of_truth")))
-        }
-    }
-
-    if !terms.is_empty() {
-        if terms.len() == 1 {
-            let primary_id = terms[0].id
-            let pair_id = match primary_id {
-                "idempotency" => "state_machine"
-                "debounce" => "rate_limit"
-                "optimistic_ui" => "single_source_of_truth"
-                "rate_limit" => "idempotency"
-                "pagination" => "single_source_of_truth"
-                "backoff_retry" => "idempotency"
-                "atomic_write" => "state_machine"
-                "state_machine" => "single_source_of_truth"
-                "focus_trap" => "state_machine"
-                _ => "state_machine"
-            }
-            let pair_phrase = if zh { "配套边界约束" } else { "companion safety boundary" }
-            push_reframe_unique(mut terms, make_reframe_term(pair_id, pair_phrase, zh, is_term_selected(selected_term_ids, pair_id)))
-        }
-        let reason = if zh {
-            "检测到你在用日常说法描述常见工程模式，已用白话补上对应术语，帮助执行更准确。"
-        } else {
-            "Detected everyday wording for established engineering patterns and attached plain explanations so the implementation stays exact."
-        }
-        return (true, .Some(reason), terms)
-    }
-
-    if include_jargon {
-        let fallback_phrase = if zh { "按你的要求补充" } else { "requested term anchor" }
-        push_reframe_unique(mut terms, make_reframe_term("single_source_of_truth", fallback_phrase, zh, is_term_selected(selected_term_ids, "single_source_of_truth")))
-        push_reframe_unique(mut terms, make_reframe_term("state_machine", fallback_phrase, zh, is_term_selected(selected_term_ids, "state_machine")))
-        let reason = if zh {
-            "已按你的要求补充了 2 个常用工程概念和白话解释。"
-        } else {
-            "Added 2 relevant engineering terms with plain explanations because you asked to include them."
-        }
-        return (true, .Some(reason), terms)
-    }
-
-    (false, .None, [])
-}
-
-priv fn select_relevant_repo_files(text: str, repo_files: [str]) -> Vec<str> {
-    let lower = std.text.ascii_lower_str(text)
-    let picked: Vec<str> = []
-    for rf in repo_files {
-        let fl = std.text.ascii_lower_str(rf)
-        let stem = fl
-        if (try stem.find(".")) is .Ok(dot) {
-            if dot > 0 {
-                stem = stem[0..dot].clone()
-            }
-        }
-        if stem.len() >= 3 && lower.contains(stem) {
-            if !picked.contains(rf) && picked.len() < 4 {
-                picked.push(rf.clone())
-            }
-        }
-    }
-    let anchors: [str; 8] = [
-        "AGENTS.md",
-        "package.json",
-        "Cargo.toml",
-        "workspace.blood",
-        "tsconfig.json",
-        "pyproject.toml",
-        "src",
-        "crates",
-    ]
-    for anc in anchors {
-        for rf in repo_files {
-            if rf == anc || rf.starts_with("$anc/") {
-                if !picked.contains(rf) && picked.len() < 4 {
-                    picked.push(rf.clone())
-                }
-            }
-        }
-    }
-    for rf in repo_files {
-        if !picked.contains(rf) && picked.len() < 4 {
-            picked.push(rf.clone())
-        }
-    }
-    picked
-}
-
-pub fn sharpen_and_reframe(
+pub fn build_organize_request_prompt(
     text: str,
     rigor_tier: ChatRigorTier,
-    include_jargon: bool,
-    selected_term_ids: [str],
     repo_files: [str],
-    protected_boundaries: [str],
+    touched_boundaries: [str],
     locale: str,
-) -> SharpenResult {
+) -> str {
     let zh = is_zh(locale)
-    let orig = text.trim().clone()
-    let clean = sanitize_bro_unslop(orig)
-    let short_goal = truncate_utf8(first_sentence(clean), 100)
-    let touched = detect_touched_boundaries(orig, protected_boundaries, locale)
-    let (reframe_triggered, reframe_reason, reframe_terms) = detect_colloquial_reframe(orig, include_jargon, selected_term_ids, locale)
-    let picked_files = select_relevant_repo_files(orig, repo_files)
+    let lang = if zh { "Simplified Chinese (keep code identifiers, paths, and flags verbatim)" } else { "English" }
+    let rigor_name = match rigor_tier {
+        .Light => "fast"
+        .Strict => "rigorous"
+        .Standard => "standard"
+        .Auto => "auto"
+    }
+    let out = ""
+    out.push("You are the engineering lead for Sol Software Factory.\n")
+    out.push("Turn the user's raw request into ONE lean, executable task brief grounded in the real repository files below.\n")
+    out.push("Do NOT add generic filler, boilerplate blind spots, or engineering jargon glossaries.\n")
+    out.push("Write all text values in $lang.\n")
+    out.push("Do NOT call any tools or read files on disk; rely only on the context below and reply immediately.\n")
+    out.push("Respond with ONLY ONE valid JSON object (no markdown fences, no commentary):\n")
+    out.push("{\"goal\":\"One concise sentence summarizing the user goal\",\"rewrittenPrompt\":\"Concise actionable instructions naming concrete files when relevant (2-4 sentences max)\",\"acceptanceCriteria\":[\"2 to 3 specific, verifiable checks\"]}\n\n")
+    out.push("rigorTier: $rigor_name\n")
+    if !repo_files.is_empty() {
+        out.push("realRepoFiles: ${join_str_slice(repo_files, ", ")}\n")
+    }
+    if !touched_boundaries.is_empty() {
+        out.push("touchedBoundaries: ${join_str_slice(touched_boundaries, "; ")}\n")
+    }
+    out.push("\nuserRequest:\n${text.trim()}\n")
+    out
+}
 
-    let sep = if zh { "、" } else { ", " }
-    let raw_source_start = if !picked_files.is_empty() {
-        let joined = std.text.join(picked_files, sep)
-        if zh {
-            "先直接查看仓库里的真实文件（$joined），核对当前实现和约束后再动手修改。"
-        } else {
-            "Start by reading the real repo files on disk ($joined) to verify current behavior before changing anything."
-        }
-    } else {
-        if zh {
-            "先定位目标功能对应的真实入口文件和现有测试，确认现状后再开始修改。"
-        } else {
-            "Start by locating the real entry file and existing tests for this behavior before writing code."
+pub fn build_organized_sharpen_result(
+    original_text: str,
+    goal: str,
+    rewritten_prompt: str,
+    acceptance_criteria: Vec<str>,
+    touched_boundaries: Vec<str>,
+    rigor_tier: ChatRigorTier,
+) -> SharpenResult {
+    let cleaned_ac: Vec<str> = []
+    for ac in acceptance_criteria {
+        let c = sanitize_bro_unslop(ac)
+        if !c.is_empty() {
+            cleaned_ac.push(c)
         }
     }
-
-    let blind_spots: Vec<str> = []
-    if zh {
-        blind_spots.push("空状态、重复触发与失败提示：确认异常输入或连续操作时不会出现界面错乱或静默失败。")
-        blind_spots.push("刷新与回滚安全：确认改动在重新加载后状态一致，且能随时干净撤销。")
-        if !picked_files.is_empty() {
-            blind_spots.push("既有约定对齐：动手前核对 ${picked_files[0]} 及相邻调用方，避免破坏已有接口契约。")
-        }
-    } else {
-        blind_spots.push("Empty, repeat, and error states: confirm bad input or rapid repeats fail cleanly instead of leaving broken state.")
-        blind_spots.push("Reload and rollback safety: confirm state survives refresh and every edit stays easy to revert.")
-        if !picked_files.is_empty() {
-            blind_spots.push("Existing callers and conventions: inspect ${picked_files[0]} and adjacent callers so existing contracts stay intact.")
-        }
+    let tb: Vec<str> = []
+    for b in touched_boundaries {
+        tb.push(b.clone())
     }
-    if !touched.is_empty() {
-        blind_spots.push(
-            if zh {
-                "安全边界确认：本次改动涉及「${touched[0]}」，合并前必须由人工逐项确认。"
-            } else {
-                "Safety boundary gate: this touches \"${touched[0]}\" and must stop for explicit human sign-off."
-            },
-        )
-    }
-
-    let criteria: Vec<str> = []
-    if zh {
-        criteria.push("按预期完成「$short_goal」，主路径可以实际运行并观察到正确结果。")
-        criteria.push("边界输入与异常路径有明确反馈，不影响周边现有功能。")
-        match rigor_tier {
-            .Light => criteria.push("改动范围保持精简，代码差异清晰可读。")
-            .Strict => criteria.push("所有相关自动测试全部通过，并附上可复核的前后证据与边界核查记录。")
-            _ => criteria.push("相关自动测试或真实页面检查通过，证据与实际改动一致。")
-        }
-    } else {
-        criteria.push("Complete \"$short_goal\" and confirm the main path works on real code.")
-        criteria.push("Handle edge and error paths clearly without breaking neighboring features.")
-        match rigor_tier {
-            .Light => criteria.push("Keep the diff tightly scoped and easy to scan.")
-            .Strict => criteria.push("Pass all relevant automated tests and attach before/after proof plus a boundary audit.")
-            _ => criteria.push("Pass relevant automated tests or live checks with honest proof matching the diff.")
-        }
-    }
-
-    let experiment_vs_taste = if zh {
-        "可验证的技术取舍（边界行为、报错处理、耗时表现）直接靠跑代码和测数据定案；界面风格、文案语气与产品优先级留给你决定。"
-    } else {
-        "Settle testable choices (edge cases, error handling, speed) by running code; leave product copy, visual taste, and priority calls to the human."
-    }
-
-    let lead_restatement = if zh {
-        "我们要在先读真实代码的前提下完成「$short_goal」，并按明确验收标准给出可核对结果。"
-    } else {
-        "We will deliver \"$short_goal\" grounded in the real source files on disk and verified against clear checks."
-    }
-
-    let rewritten = ""
-    if zh {
-        rewritten.push("目标：$clean\n")
-        rewritten.push("起步：$raw_source_start\n")
-        rewritten.push("验收标准：\n")
-        for ac in criteria {
-            rewritten.push("- $ac\n")
-        }
-        rewritten.push("容易遗漏的检查点：\n")
-        for bs in blind_spots {
-            rewritten.push("- $bs\n")
-        }
-        if reframe_triggered {
-            let term_lines: Vec<str> = []
-            for rt in reframe_terms {
-                if rt.selected_by_default {
-                    term_lines.push("${rt.term}：${rt.plain_meaning}")
-                }
-            }
-            if !term_lines.is_empty() {
-                rewritten.push("参考工程约定：\n")
-                for tl in term_lines {
-                    rewritten.push("- $tl\n")
-                }
-            }
-        }
-        rewritten.push("分工原则：$experiment_vs_taste")
-    } else {
-        rewritten.push("Goal: $clean\n")
-        rewritten.push("First step: $raw_source_start\n")
-        rewritten.push("Acceptance criteria:\n")
-        for ac in criteria {
-            rewritten.push("- $ac\n")
-        }
-        rewritten.push("Blind spots to check:\n")
-        for bs in blind_spots {
-            rewritten.push("- $bs\n")
-        }
-        if reframe_triggered {
-            let term_lines: Vec<str> = []
-            for rt in reframe_terms {
-                if rt.selected_by_default {
-                    term_lines.push("${rt.term}: ${rt.plain_meaning}")
-                }
-            }
-            if !term_lines.is_empty() {
-                rewritten.push("Engineering anchors:\n")
-                for tl in term_lines {
-                    rewritten.push("- $tl\n")
-                }
-            }
-        }
-        rewritten.push("Decision split: $experiment_vs_taste")
-    }
-
     SharpenResult {
-        original_text: orig,
-        rewritten_prompt: sanitize_bro_unslop(rewritten),
-        lead_restatement: sanitize_bro_unslop(lead_restatement),
-        blind_spots,
-        raw_source_start: sanitize_bro_unslop(raw_source_start),
-        acceptance_criteria: criteria,
-        experiment_vs_taste: sanitize_bro_unslop(experiment_vs_taste),
-        reframe_triggered,
-        reframe_reason,
-        reframe_terms,
-        touched_boundaries: touched,
+        original_text: original_text.trim().clone(),
+        rewritten_prompt: sanitize_bro_unslop(rewritten_prompt),
+        lead_restatement: sanitize_bro_unslop(goal),
+        blind_spots: [],
+        raw_source_start: "",
+        acceptance_criteria: cleaned_ac,
+        experiment_vs_taste: "",
+        reframe_triggered: false,
+        reframe_reason: .None,
+        reframe_terms: [],
+        touched_boundaries: tb,
         rigor_tier,
     }
 }

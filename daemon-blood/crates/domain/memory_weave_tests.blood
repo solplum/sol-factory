@@ -611,3 +611,82 @@ test "memory_weave: dual-source ghost filter, safety floor, and complete 3-bucke
     assert saw_export
     assert saw_single
 }
+
+test "memory_weave: pure-Chinese rules survive one-off filter, pending rules never auto-promote, and missing display_zh stays empty" {
+    assert !is_one_off_complaint("", "提交代码前必须先跑完类型检查和单元测试")
+    assert !is_one_off_complaint("Baseline engineering discipline principle number 1", "基础工程纪律第 1 条")
+    assert !is_one_off_complaint("Thirteenth global discipline rule should be blocked", "第十三条全局规则必须拦截")
+    assert is_one_off_complaint("Fix typo on line 42", "修第42行")
+    assert is_one_off_complaint("", "临时改个2px边距")
+    assert is_one_off_complaint("Rename button typo", "")
+
+    let profiles: Vec<RepoWeaveProfile> = [
+        RepoWeaveProfile {
+            repo_id: "r1",
+            repo_root: "/tmp/r1",
+            stack_tags: ["rust"],
+            storage_scope: .FactoryPrivate,
+            has_lint: false,
+            has_test: false,
+            has_typecheck: false,
+            has_verifier_skill: false,
+        },
+        RepoWeaveProfile {
+            repo_id: "r2",
+            repo_root: "/tmp/r2",
+            stack_tags: ["rust"],
+            storage_scope: .FactoryPrivate,
+            has_lint: false,
+            has_test: false,
+            has_typecheck: false,
+            has_verifier_skill: false,
+        },
+    ]
+    let pending_pair: Vec<WeaveCandidateInput> = [
+        WeaveCandidateInput {
+            rule_id: "p1",
+            repo_id: .Some("r1"),
+            factory_id: .None,
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .Manual,
+            rule_status: .Pending,
+            canonical_en: "Prefer checked arithmetic inside binary frame decoders",
+            display_zh: "",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+        WeaveCandidateInput {
+            rule_id: "p2",
+            repo_id: .Some("r2"),
+            factory_id: .None,
+            source_card_id: .None,
+            source_card_title: .None,
+            source_card_merge_sha: .None,
+            source_card_reverted: false,
+            source_card_had_rollback_audit: false,
+            source_card_reject_count: 0,
+            source_kind: .Manual,
+            rule_status: .Pending,
+            canonical_en: "Prefer checked arithmetic inside binary frame decoder",
+            display_zh: "Prefer checked arithmetic inside binary frame decoder",
+            codification_level: .None,
+            target_file: .None,
+            wants_hardening_card: false,
+            wants_repo_export: false,
+            wants_l0_promotion: false,
+        },
+    ]
+    let plan = plan_memory_weave("run_pending_guard", "/tmp/sol", pending_pair.view_of(), [], profiles.view_of(), [], [], 9000)
+    assert plan.auto_apply_count == 0
+    assert plan.promoted_l1_count == 0
+    assert plan.no_op_count == 1
+    assert plan.items[0].display_zh.is_empty()
+}

@@ -9,7 +9,13 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
-import { localizeCodificationLevel, localizeRuleSourceKind } from '@/i18n';
+import {
+  localizeCodificationLevel,
+  localizeProseFatCoveredBy,
+  localizeProseFatReason,
+  localizeRuleConflictSummary,
+  localizeRuleSourceKind,
+} from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import type { Factory, MemoryRule, ProseFatAuditResponse, Repo } from '@/types';
 
@@ -24,6 +30,7 @@ export interface RuleStewardV2PanelProps {
     resolution: 'keep_new' | 'keep_existing' | 'merge',
     merged?: { mergedCanonicalEn?: string; mergedDisplayZh?: string },
   ) => Promise<void> | void;
+  onTranslateRule?: (ruleId: string) => Promise<void> | void;
 }
 
 export function RuleStewardV2Panel({
@@ -33,6 +40,7 @@ export function RuleStewardV2Panel({
   defaultFactoryId,
   onCreateHardeningCard,
   onResolveConflict,
+  onTranslateRule,
 }: RuleStewardV2PanelProps) {
   const { locale, t } = useI18n();
   const [selectedFactoryId, setSelectedFactoryId] = useState(
@@ -112,6 +120,8 @@ export function RuleStewardV2Panel({
         canonicalEn={canonicalText}
         displayZh={rule.displayZh}
         canonicalMode="agents_md"
+        allowRetranslate={Boolean(onTranslateRule)}
+        onTranslate={onTranslateRule ? () => onTranslateRule(rule.id) : undefined}
         textClassName="text-sm font-medium text-[var(--text-primary)]"
       />
 
@@ -173,7 +183,9 @@ export function RuleStewardV2Panel({
           </div>
 
           {rule.conflictSummary && (
-            <p className="text-[11px] text-[var(--text-secondary)]">{rule.conflictSummary}</p>
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              {localizeRuleConflictSummary(locale, rule.conflictSummary)}
+            </p>
           )}
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -271,7 +283,7 @@ export function ProseFatAuditBar({
   onAudit,
   onTrim,
 }: ProseFatAuditBarProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [selectedRepoId, setSelectedRepoId] = useState(repos[0]?.id ?? '');
   const [selectedLines, setSelectedLines] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -333,6 +345,7 @@ export function ProseFatAuditBar({
           <button
             type="button"
             data-testid="prose-fat-audit-trigger"
+            title={t('rules.fatAuditTooltip')}
             disabled={busy || !effectiveRepoId}
             onClick={() => void handleAudit()}
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/20 disabled:opacity-45"
@@ -391,7 +404,10 @@ export function ProseFatAuditBar({
                         {item.ruleLine}
                       </div>
                       <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                        {t('v2.ruleSteward.fatCoveredBy', { coveredBy: item.coveredBy })} · {item.reason}
+                        {t('v2.ruleSteward.fatCoveredBy', {
+                          coveredBy: localizeProseFatCoveredBy(locale, item.coveredBy),
+                        })}{' '}
+                        · {localizeProseFatReason(locale, item.reason, item.coveredBy)}
                       </div>
                     </div>
                   </label>

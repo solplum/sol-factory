@@ -48,6 +48,41 @@ pub fn is_primarily_cjk(text: str) -> bool {
     cjk_count >= 2 && (cjk_count * 3 >= latin_count)
 }
 
+pub fn count_cjk_chars(text: str) -> u64 {
+    let cjk_count: u64 = 0
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let d = std.text.decode_char(text, i)
+        if is_cjk_scalar(d.c) {
+            cjk_count += 1
+        }
+        i += if d.len > 0 { d.len } else { 1 }
+    }
+    cjk_count
+}
+
+pub fn validate_bilingual_memory_texts(canonical_en: str, display_zh: str) -> Option<str> {
+    let en = canonical_en.trim()
+    let zh = display_zh.trim()
+    if en.is_empty() {
+        return .Some("canonicalEn must not be empty")
+    }
+    if contains_cjk(en) {
+        return .Some("canonicalEn must be pure English with zero CJK characters")
+    }
+    if zh.is_empty() {
+        return .Some("displayZh must not be empty")
+    }
+    if !contains_cjk(zh) {
+        return .Some("displayZh must contain Simplified Chinese characters")
+    }
+    if zh == en {
+        return .Some("displayZh must be a real Chinese translation, not a copy of canonicalEn")
+    }
+    .None
+}
+
 priv fn is_ascii_word_byte(b: u8) -> bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
@@ -833,9 +868,21 @@ pub fn build_card_translate_prompt(title: str, description: str) -> str {
     let out = ""
     out.push("Translate the following software engineering Kanban card title and description into natural, concise Simplified Chinese.\n")
     out.push("Keep code identifiers, file paths, API routes, and CLI flags verbatim.\n")
+    out.push("Do NOT call any tools; reply immediately.\n")
     out.push("Respond with ONLY ONE valid JSON object (no prose, no markdown fences) using exact keys:\n")
     out.push("{\"titleZh\":\"...\",\"descriptionZh\":\"...\"}\n\n")
     out.push("title: ${title.trim()}\n")
     out.push("description: ${description.trim()}\n")
+    out
+}
+
+pub fn build_rule_bilingual_prompt(text: str) -> str {
+    let out = ""
+    out.push("Convert the following engineering rule into a concise bilingual pair.\n")
+    out.push("Keep code identifiers, file paths, API routes, and CLI flags verbatim.\n")
+    out.push("Do NOT call any tools; reply immediately.\n")
+    out.push("Respond with ONLY ONE valid JSON object (no prose, no markdown fences) using exact keys:\n")
+    out.push("{\"canonicalEn\":\"pure English rule with zero Chinese characters\",\"displayZh\":\"concise Simplified Chinese translation\"}\n\n")
+    out.push("rule: ${text.trim()}\n")
     out
 }

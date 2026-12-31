@@ -94,16 +94,21 @@ sol-factory-daemon --host 127.0.0.1 --port 0 --data-dir ~/.sol-factory --token-s
 - `POST /v1/rules/:id/approve` → `MemoryRule`
 - `POST /v1/rules/:id/ignore` → `MemoryRule`
 - `POST /v1/rules/:id/undo` → `MemoryRule`
+- `POST /v1/rules/:id/translate` → `MemoryRule` (real official CLI bilingual repair; fails fast `502 bilingual_translation_failed`)
+- `DELETE /v1/rules/:id` → `{ ok: true; id: string }`
+- `POST /v1/rules/purge-archived` → `{ ok: true; removedCount: number }`
+- `POST /v1/memory/entries/:id/retire` → `MemoryEntryV4`
+- `POST /v1/memory/entries/:id/translate` → `MemoryEntryV4` (real official CLI bilingual repair)
+- Note: card `POST /v1/cards/:id/reject` accepts optional `extractRule?: boolean` (defaults to `false`; only extracts rules when opted in or on consecutive rework).
 
-### v3 Human Clarity: Lead Chat, Sharpen/Reframe, Card Thread & On-Demand Explain
+### v3 Human Clarity: Lead Chat, Organize Request, Card Thread & On-Demand Explain
 All endpoints accept an optional `locale` (`zh-CN` | `en-US`, via query param on GET or JSON body field on POST) so daemon-generated plain-human prose matches the active UI language without mixed-language residue. Wire enums (`rigorTier`, `evidenceTier`, `kind`, `currentStage`) remain strictly language-agnostic.
 - `GET /v1/factories/:id/chat?locale=<zh-CN|en-US>` → `LeadChatHistoryResponse` (`turns`, `protectedBoundaries`)
 - `POST /v1/factories/:id/chat` (`LeadChatSendRequest`) → `LeadChatSendResponse`
   - Returns Lead's 1-sentence `in-your-own-words` restatement, 1–2 clickable clarifying questions when ambiguous, checkable `suggestedCards` when pasting ≥2 notes/bullets, silent-until-touched `touchedBoundaries`, and `readyToQueue`.
   - When `mode === "direct_queue"` (e.g. `⌘↵` shortcut on clear small tasks), directly creates the card with attached `leadRestatement` and returns it in `createdCards`.
 - `POST /v1/factories/:id/sharpen` (`SharpenRequest`) → `SharpenResult`
-  - Unified `sharpen + conditional auto-reframe`: inspects real files in the factory repo, surfaces blind spots, raw firsthand starting point, verifiable acceptance criteria, and experiment-vs-taste split.
-  - Sets `reframeTriggered: true` with 2–3 plain-explained `reframeTerms` only when colloquial circling around established engineering concepts is detected or `includeJargon === true`.
+  - Real official CLI "Organize Request": inspects real repo files and protected boundaries, returning a lean goal (`leadRestatement`), concise executable brief (`rewrittenPrompt`), and 2–3 verifiable `acceptanceCriteria`. Fails fast with `502 sharpen_llm_failed` on CLI failure (no hardcoded jargon dictionary or boilerplate fallback).
 - `POST /v1/factories/:id/chat/queue` (`LeadChatQueueRequest`) → `LeadChatQueueResponse`
   - Creates one or more cards from a converged turn, sharpened rewrite, or selected multi-note drafts, persisting the silent `TaskContract` (`leadRestatement`, `acceptanceCriteria`, `protectedBoundaries`, `rigorTier`).
 - `GET /v1/cards/:id/messages?locale=<zh-CN|en-US>` → `CardMessage[]`

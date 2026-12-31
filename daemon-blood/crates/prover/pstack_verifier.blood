@@ -925,7 +925,6 @@ pub fn run_pstack_verification(input: PstackVerifyInput) -> PstackVerifyOutcome 
     let failing_output: Option<str> = .None
     let test_output_combined = ""
 
-    // 1. Merge rerun: lint command
     if input.lint_command is .Some(l_cmd) {
         let trimmed = l_cmd.trim()
         if !trimmed.is_empty() {
@@ -947,7 +946,6 @@ pub fn run_pstack_verification(input: PstackVerifyInput) -> PstackVerifyOutcome 
         }
     }
 
-    // 2. Merge rerun: unit test command
     let effective_test_cmd: Option<str> = .None
     if input.test_command is .Some(t_cmd) {
         let trimmed = t_cmd.trim()

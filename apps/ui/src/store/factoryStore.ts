@@ -542,7 +542,7 @@ interface FactoryStoreState {
   quickDrop: (repoId: string, text: string, factoryId?: string) => Promise<Card[]>;
   syncGithub: (repoId: string, factoryId?: string) => Promise<void>;
   approveCard: (cardId: string, explicitRedlineConfirm?: boolean) => Promise<void>;
-  rejectCard: (cardId: string, feedback: string) => Promise<void>;
+  rejectCard: (cardId: string, feedback: string, extractRule?: boolean) => Promise<void>;
   rollbackCard: (cardId: string) => Promise<void>;
   approveAllGlobal: () => Promise<void>;
   approveAllFactory: (factoryId: string) => Promise<void>;
@@ -551,6 +551,9 @@ interface FactoryStoreState {
   approveRule: (id: string) => Promise<void>;
   ignoreRule: (id: string) => Promise<void>;
   undoRule: (id: string) => Promise<void>;
+  deleteRule: (id: string) => Promise<void>;
+  purgeArchivedRules: () => Promise<number>;
+  translateRule: (id: string) => Promise<MemoryRule | null>;
   saveRedlines: (cfg: RedlineConfig) => Promise<void>;
   saveRouting: (cfg: RoleRoutingConfig) => Promise<void>;
   toggleNightShift: () => Promise<void>;
@@ -622,6 +625,8 @@ interface FactoryStoreState {
     stackTag?: string;
     repoId?: string;
   }) => Promise<MemoryEntryV4[]>;
+  retireMemoryEntry: (entryId: string) => Promise<MemoryEntryV4 | null>;
+  translateMemoryEntry: (entryId: string) => Promise<MemoryEntryV4 | null>;
   refreshWeaveRuns: () => Promise<WeaveRunReport[]>;
   runMemoryWeave: (body?: {
     trigger?: 'manual' | 'weekly_auto';
@@ -1641,15 +1646,15 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     }
   },
 
-  rejectCard: async (cardId, feedback) => {
+  rejectCard: async (cardId, feedback, extractRule = false) => {
     const api = get().api;
     if (!api) return;
     try {
-      const card = await api.rejectCard(cardId, feedback);
+      const card = await api.rejectCard(cardId, feedback, extractRule);
       get().pushToast({
         tone: 'info',
         title: tCurrent('toast.cardRejected', { title: card.title }),
-        detail: tCurrent('toast.cardRejectedDetail'),
+        detail: extractRule ? tCurrent('toast.cardRejectedDetail') : undefined,
       });
       await Promise.all([
         get().refreshDashboard(),
@@ -1829,6 +1834,67 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().refreshRules(),
       get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
     ]);
+  },
+
+  deleteRule: async (id) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      await api.deleteRule(id);
+      get().pushToast({ tone: 'info', title: tCurrent('toast.ruleDeleted') });
+      await Promise.all([
+        get().refreshRules(),
+        get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+      ]);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.ruleActionFailed'),
+        detail: localizeError(get().locale, err),
+      });
+    }
+  },
+
+  purgeArchivedRules: async () => {
+    const api = get().api;
+    if (!api) return 0;
+    try {
+      const res = await api.purgeArchivedRules();
+      get().pushToast({
+        tone: 'info',
+        title: tCurrent('toast.rulesPurged', { count: res.removedCount }),
+      });
+      await get().refreshRules();
+      return res.removedCount;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.ruleActionFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return 0;
+    }
+  },
+
+  translateRule: async (id) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const updated = await api.translateRule(id);
+      get().pushToast({ tone: 'success', title: tCurrent('toast.cardTranslated') });
+      await Promise.all([
+        get().refreshRules(),
+        get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+      ]);
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.cardTranslateFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
   },
 
   saveRedlines: async (cfg) => {
@@ -2612,6 +2678,42 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       return entries;
     } catch {
       return [];
+    }
+  },
+
+  retireMemoryEntry: async (entryId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const updated = await api.retireMemoryEntry(entryId);
+      get().pushToast({ tone: 'warning', title: tCurrent('toast.memoryEntryRetired') });
+      await get().refreshMemoryEntries();
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.ruleActionFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  translateMemoryEntry: async (entryId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const updated = await api.translateMemoryEntry(entryId);
+      get().pushToast({ tone: 'success', title: tCurrent('toast.cardTranslated') });
+      await get().refreshMemoryEntries();
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.cardTranslateFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
     }
   },
 

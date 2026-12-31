@@ -21,6 +21,21 @@ pub struct CardTranslationOutput {
     pub engine_used: str
 }
 
+@derive(Eq, Show)
+pub struct RuleBilingualOutput {
+    pub canonical_en: str
+    pub display_zh: str
+    pub engine_used: str
+}
+
+@derive(Eq, Show)
+pub struct OrganizeRequestLlmOutput {
+    pub goal: str
+    pub rewritten_prompt: str
+    pub acceptance_criteria: Vec<str>
+    pub engine_used: str
+}
+
 priv fn is_valid_json_object_exact(s: str) -> bool {
     let trimmed = s.trim()
     if trimmed.len() < 2 || !trimmed.starts_with("{") || !trimmed.ends_with("}") {
@@ -186,12 +201,57 @@ priv fn collect_envelope_texts(obj_json: str, mut snippets: Vec<str>, mut delta_
     let cur = std.json.Cursor.new(bytes.view_of())
     let is_envelope = false
 
-    // Claude / Agy stream-json final result envelope
-    if (cur.opt_str("result") ?? .None) is .Some(res_text) {
+    // Claude (`result` string) and Agy 1.6+ (`result` object with `response`) final result envelope
+    if (cur.opt_field("result") ?? .None) is .Some(res_c) {
         is_envelope = true
-        if !res_text.trim().is_empty() {
-            snippets.push(res_text)
+        match (try res_c.kind()) {
+            .Ok(.Str) => {
+                if (try res_c.as_str()) is .Ok(res_text) {
+                    if !res_text.trim().is_empty() {
+                        snippets.push(res_text)
+                    }
+                }
+            }
+            .Ok(.Object) => {
+                if (res_c.opt_str("response") ?? .None) is .Some(resp_text) {
+                    if !resp_text.trim().is_empty() {
+                        snippets.push(resp_text)
+                    }
+                }
+                if (res_c.opt_str("text") ?? .None) is .Some(t) {
+                    if !t.trim().is_empty() {
+                        snippets.push(t)
+                    }
+                }
+                if (res_c.opt_str("output") ?? .None) is .Some(o) {
+                    if !o.trim().is_empty() {
+                        snippets.push(o)
+                    }
+                }
+                if (res_c.opt_field("content") ?? .None) is .Some(content_c) {
+                    push_content_field_texts(content_c, mut snippets)
+                }
+            }
+            _ => {}
         }
+    }
+
+    // Agy 1.6+ stream-json step_update envelope: {"event":"step_update","step_update":{"text_delta":"..."}}
+    if (cur.opt_field("step_update") ?? .None) is .Some(su_c) {
+        is_envelope = true
+        if (su_c.opt_str("text_delta") ?? .None) is .Some(td) {
+            delta_buf.push(td)
+        }
+        if (su_c.opt_str("response") ?? .None) is .Some(resp_text) {
+            if !resp_text.trim().is_empty() {
+                snippets.push(resp_text)
+            }
+        }
+    }
+
+    // Agy 1.6+ stream-json event marker (`init`, `step_update`, `result`)
+    if (cur.opt_str("event") ?? .None) is .Some(_) {
+        is_envelope = true
     }
 
     // Codex exec --json: {"type":"item.completed","item":{"type":"agent_message","text":"..."}}
@@ -403,9 +463,10 @@ pub fn parse_steward_llm_output(
         _ => fail make_error("Steward CLI ($engine_used) JSON field 'canonicalEn' has invalid type")
     } ?? "").trim().clone()
 
-    let display_zh = (cur.opt_str("displayZh") catch {
+    let display_zh_raw = (cur.opt_str("displayZh") catch {
         _ => fail make_error("Steward CLI ($engine_used) JSON field 'displayZh' has invalid type")
     } ?? "").trim().clone()
+    let display_zh = if domain.contains_cjk(display_zh_raw) { display_zh_raw } else { "" }
 
     let reason = (cur.opt_str("reason") catch {
         _ => fail make_error("Steward CLI ($engine_used) JSON field 'reason' has invalid type")
@@ -511,6 +572,83 @@ pub fn parse_card_translation_output(
     CardTranslationOutput {
         title_zh,
         description_zh,
+        engine_used: engine_used.clone(),
+    }
+}
+
+pub fn parse_rule_bilingual_output(
+    raw_stdout: str,
+    engine_used: str,
+) -> RuleBilingualOutput fails { RunnerError } {
+    let .Some(json_str) = extract_json_object(raw_stdout) else {
+        fail make_error("Bilingual rule CLI ($engine_used) returned no valid JSON object")
+    }
+    let bytes = std.bytes.of_str(json_str)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    let canonical_en = (cur.opt_str("canonicalEn") catch {
+        _ => fail make_error("Bilingual rule CLI ($engine_used) field 'canonicalEn' has invalid type")
+    } ?? "").trim().clone()
+    let display_zh = (cur.opt_str("displayZh") catch {
+        _ => fail make_error("Bilingual rule CLI ($engine_used) field 'displayZh' has invalid type")
+    } ?? "").trim().clone()
+
+    if domain.validate_bilingual_memory_texts(canonical_en, display_zh) is .Some(reason) {
+        fail make_error("Bilingual rule CLI ($engine_used) violated bilingual contract: $reason")
+    }
+
+    RuleBilingualOutput {
+        canonical_en,
+        display_zh,
+        engine_used: engine_used.clone(),
+    }
+}
+
+pub fn parse_organize_request_output(
+    raw_stdout: str,
+    engine_used: str,
+) -> OrganizeRequestLlmOutput fails { RunnerError } {
+    let .Some(json_str) = extract_json_object(raw_stdout) else {
+        fail make_error("Organize Request CLI ($engine_used) returned no valid JSON object")
+    }
+    let bytes = std.bytes.of_str(json_str)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    let goal_opt = cur.opt_str("goal") catch {
+        _ => fail make_error("Organize Request CLI ($engine_used) field 'goal' has invalid type")
+    }
+    let .Some(goal) = clean_opt_non_empty(goal_opt) else {
+        fail make_error("Organize Request CLI ($engine_used) missing non-empty 'goal'")
+    }
+    let rewritten_opt = cur.opt_str("rewrittenPrompt") catch {
+        _ => fail make_error("Organize Request CLI ($engine_used) field 'rewrittenPrompt' has invalid type")
+    }
+    let .Some(rewritten_prompt) = clean_opt_non_empty(rewritten_opt) else {
+        fail make_error("Organize Request CLI ($engine_used) missing non-empty 'rewrittenPrompt'")
+    }
+
+    let criteria: Vec<str> = []
+    if (cur.opt_field("acceptanceCriteria") ?? .None) is .Some(arr_c) {
+        let ac_cur = arr_c
+        while true {
+            let next_opt = ac_cur.next_elem() ?? .None
+            let .Some(el) = next_opt else { break }
+            if (try el.as_str()) is .Ok(s) {
+                let t = s.trim()
+                if !t.is_empty() && criteria.len() < 5 {
+                    criteria.push(t.clone())
+                }
+            }
+        }
+    }
+    if criteria.is_empty() {
+        fail make_error("Organize Request CLI ($engine_used) missing non-empty 'acceptanceCriteria'")
+    }
+
+    OrganizeRequestLlmOutput {
+        goal,
+        rewritten_prompt,
+        acceptance_criteria: criteria,
         engine_used: engine_used.clone(),
     }
 }

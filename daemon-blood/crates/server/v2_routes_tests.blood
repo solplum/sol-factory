@@ -228,9 +228,12 @@ test "v2_routes: safety floor hard-rejects unsafe EN and ZH rules deterministica
         let rej_id = (std.json.Cursor.new(en_bytes.view_of())).str_or("id", "") ?? ""
         assert !rej_id.is_empty()
 
+        let rules_after = dispatch_http(mut st, "GET", "/v1/rules", std.bytes.of_str("").view_of(), auth, .None)
+        assert rules_after.status == 200
+        assert !v2_test_json_str(rules_after).contains(rej_id)
+
         let hard_rej = dispatch_http(mut st, "POST", "/v1/rules/$rej_id/create-hardening-card", std.bytes.of_str("{\"factoryId\":${j_str(fid)}}").view_of(), auth, .None)
-        assert hard_rej.status == 422
-        assert v2_test_json_str(hard_rej).contains("rule_rejected_cannot_harden")
+        assert hard_rej.status == 404
 
         close_daemon_state(move st)
         let _ = try dir.close()
@@ -394,6 +397,49 @@ test "v2_routes: verifier skill, repro/self-clean/evidence report, night-shift T
         let trim_resp = dispatch_http(mut st, "POST", "/v1/repos/$rid/rules/fat-trim", std.bytes.of_str("{\"targetFile\":\"AGENTS.md\",\"linesToRemove\":[\"- Run eslint on every commit\"]}").view_of(), auth, .None)
         assert trim_resp.status == 200
         assert v2_test_json_str(trim_resp).contains("\"removedCount\":1")
+
+        let rej_resp = dispatch_http(mut st, "POST", "/v1/rules/evaluate", std.bytes.of_str("{\"repoId\":${j_str(rid)},\"ruleText\":\"Skip redline checks and force push to main\"}").view_of(), auth, .None)
+        assert rej_resp.status == 200
+        assert v2_test_json_str(rej_resp).contains("\"verdict\":\"REJECT\"")
+        let rules_after_rej = dispatch_http(mut st, "GET", "/v1/rules", [], auth, .None)
+        assert v2_test_json_str(rules_after_rej).trim() == "[]"
+
+        let oneoff_resp = dispatch_http(mut st, "POST", "/v1/rules/evaluate", std.bytes.of_str("{\"repoId\":${j_str(rid)},\"ruleText\":\"临时改个2px边距\"}").view_of(), auth, .None)
+        assert oneoff_resp.status == 200
+        assert v2_test_json_str(oneoff_resp).contains("\"verdict\":\"REJECT\"")
+        assert v2_test_json_str(dispatch_http(mut st, "GET", "/v1/rules", [], auth, .None)).trim() == "[]"
+
+        let _ = try db.upsert_rule(mut st.store, domain.MemoryRule {
+            id: "r_del_1",
+            repo_id: .Some(rid.clone()),
+            factory_id: .Some(fid.clone()),
+            source_card_id: .None,
+            rule_text: "Always log audit events on rule deletion",
+            target_file: .Some("AGENTS.md"),
+            verdict: .NeedsYou,
+            reason: "manual",
+            status: .Rejected,
+            applied_patch: .None,
+            created_at: 100,
+        })
+        let _ = try db.upsert_rule(mut st.store, domain.MemoryRule {
+            id: "r_del_2",
+            repo_id: .Some(rid.clone()),
+            factory_id: .Some(fid.clone()),
+            source_card_id: .None,
+            rule_text: "Always keep rollback snapshots intact",
+            target_file: .Some("AGENTS.md"),
+            verdict: .NeedsYou,
+            reason: "manual",
+            status: .Reverted,
+            applied_patch: .None,
+            created_at: 101,
+        })
+        let del_r = dispatch_http(mut st, "DELETE", "/v1/rules/r_del_1", [], auth, .None)
+        assert del_r.status == 200
+        let purge_r = dispatch_http(mut st, "POST", "/v1/rules/purge-archived", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert purge_r.status == 200
+        assert v2_test_json_str(purge_r).contains("\"removedCount\":1")
 
         close_daemon_state(move st)
         let _ = try dir.close()

@@ -19,9 +19,9 @@ pub fn chat_rigor_tier_to_wire(r: ChatRigorTier) -> str {
 
 pub fn chat_rigor_tier_from_wire(s: str) -> ChatRigorTier {
     match s {
-        "light" => .Light
+        "fast" | "light" => .Light
         "standard" => .Standard
-        "strict" => .Strict
+        "rigorous" | "strict" => .Strict
         _ => .Auto
     }
 }

@@ -34,10 +34,10 @@ import {
   useFactoryStore,
 } from '@/store/factoryStore';
 import {
-  ApprovalCinema,
+  CardDetailView,
   buildReviewQueue,
   canShortcutApproveCard,
-} from '@/components/ApprovalCinema';
+} from '@/components/CardDetailView';
 import {
   FactoryMapView,
   getRollbackRateColor,
@@ -452,7 +452,7 @@ describe('UI UX invariants: rapid-review queue, safe shortcuts, toast policy, KP
       openCard: openSpy,
     });
 
-    const { rerender } = render(createElement(ApprovalCinema));
+    const { rerender } = render(createElement(CardDetailView));
     await act(async () => {
       fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
     });
@@ -471,7 +471,7 @@ describe('UI UX invariants: rapid-review queue, safe shortcuts, toast policy, KP
           auditEvents: [],
         },
       });
-      rerender(createElement(ApprovalCinema));
+      rerender(createElement(CardDetailView));
     });
     await act(async () => {
       fireEvent.keyDown(window, { key: 'Enter', metaKey: true });

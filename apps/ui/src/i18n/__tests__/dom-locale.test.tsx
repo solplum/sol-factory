@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddRepoModal } from '@/components/AddRepoModal';
-import { ApprovalCinema } from '@/components/ApprovalCinema';
 import { CardDetailView } from '@/components/CardDetailView';
 import { CommandPalette } from '@/components/CommandPalette';
 import { ComplianceSettings } from '@/components/ComplianceSettings';
@@ -1253,7 +1252,7 @@ describe('runtime DOM locale closure guard', () => {
         <LeadChatView />
         <FactoryBoardView />
         <CardDetailView />
-        <ApprovalCinema />
+        <CardDetailView />
         <MorningBriefing />
         <RuleStewardView />
         <ComplianceSettings />
@@ -1313,7 +1312,7 @@ describe('runtime DOM locale closure guard', () => {
         <LeadChatView />
         <FactoryBoardView />
         <CardDetailView />
-        <ApprovalCinema />
+        <CardDetailView />
         <MorningBriefing />
         <RuleStewardView />
         <ComplianceSettings />

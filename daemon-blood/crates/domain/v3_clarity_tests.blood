@@ -229,106 +229,46 @@ test "build_human_summary computes honest evidence_tier and humanized risk reaso
     assert !v3_contains_cjk(exp_m_en.why_rest_is_safe)
 }
 
-test "sharpen_and_reframe conditional auto-reframe respects precise vs colloquial vs include_jargon" {
-    let repo_files: Vec<str> = ["package.json", "AGENTS.md", "src/SearchBar.tsx", "src/api/orders.ts"]
-    let bounds: Vec<str> = ["auth", "payment", ".env", "DROP TABLE"]
+test "build_organize_request_prompt and build_organized_sharpen_result emit lean output with zero fake reframe terms" {
+    let repo_files: Vec<str> = ["package.json", "AGENTS.md", "src/SearchBar.tsx"]
+    let bounds: Vec<str> = ["Touches sign-in, authentication, or permissions"]
 
-    let precise = sharpen_and_reframe(
-        "Add a 250ms debounce on src/SearchBar.tsx input change and return early when query is empty.",
-        .Standard,
-        false,
-        [],
-        repo_files.view_of(),
-        bounds.view_of(),
-        "en-US",
-    )
-    assert !precise.reframe_triggered
-    assert precise.reframe_terms.is_empty()
-    assert precise.reframe_reason.is_none()
-    assert precise.raw_source_start.contains("src/SearchBar.tsx") || precise.raw_source_start.contains("package.json")
-    assert !precise.blind_spots.is_empty()
-    assert !precise.acceptance_criteria.is_empty()
-    assert !precise.experiment_vs_taste.is_empty()
-    assert !v3_contains_cjk(precise.rewritten_prompt)
-
-    let colloq_en = sharpen_and_reframe(
-        "Make sure clicking twice on the submit button doesn't create a duplicate charge, and wait until the user stops typing before searching.",
-        .Standard,
-        false,
-        [],
-        repo_files.view_of(),
-        bounds.view_of(),
-        "en-US",
-    )
-    assert colloq_en.reframe_triggered
-    assert colloq_en.reframe_terms.len() >= 2
-    assert colloq_en.reframe_terms.len() <= 3
-    assert colloq_en.reframe_reason.is_some()
-    assert !v3_contains_cjk(colloq_en.rewritten_prompt)
-
-    let colloq_zh = sharpen_and_reframe(
-        "用户手快点两次提交按钮时不要重复提交，而且搜索框别每敲一个字就发请求。",
-        .Strict,
-        false,
-        [],
-        repo_files.view_of(),
-        bounds.view_of(),
-        "zh-CN",
-    )
-    assert colloq_zh.reframe_triggered
-    assert colloq_zh.reframe_terms.len() >= 2
-    assert colloq_zh.reframe_terms.len() <= 3
-    for rt in colloq_zh.reframe_terms {
-        assert !contains_latin(rt.term)
-        assert !contains_latin(rt.plain_meaning)
-        assert !contains_latin(rt.adds_value)
-    }
-    assert v3_contains_cjk(colloq_zh.reframe_terms[0].plain_meaning)
-    assert v3_contains_cjk(colloq_zh.experiment_vs_taste)
-
-    let spinner_zh = sharpen_and_reframe(
-        "登录页老是转圈然后白屏，不想改来改去又把别处搞坏",
-        .Standard,
-        false,
-        [],
-        [],
-        bounds.view_of(),
-        "zh-CN",
-    )
-    assert spinner_zh.reframe_triggered
-    assert spinner_zh.reframe_terms.len() >= 2
-    assert spinner_zh.reframe_terms.len() <= 3
-    assert !contains_latin(spinner_zh.rewritten_prompt)
-    for rt in spinner_zh.reframe_terms {
-        assert !contains_latin(rt.term)
-    }
-
-    let spinner_en = sharpen_and_reframe(
-        "The login page keeps spinning forever and goes blank while two places disagree on cart count and breaking something else.",
-        .Standard,
-        false,
-        [],
-        [],
-        bounds.view_of(),
-        "en-US",
-    )
-    assert spinner_en.reframe_triggered
-    assert spinner_en.reframe_terms.len() >= 2
-    assert spinner_en.reframe_terms.len() <= 3
-    assert !spinner_en.acceptance_criteria[0].contains("cart c\"")
-    assert spinner_en.acceptance_criteria[0].contains("…")
-
-    let forced = sharpen_and_reframe(
-        "Rename empty state CTA in src/SearchBar.tsx to Add Project.",
+    let prompt_en = build_organize_request_prompt(
+        "Make search wait before calling API",
         .Light,
-        true,
-        [],
         repo_files.view_of(),
         bounds.view_of(),
         "en-US",
     )
-    assert forced.reframe_triggered
-    assert forced.reframe_terms.len() >= 2
+    assert prompt_en.contains("src/SearchBar.tsx")
+    assert prompt_en.contains("rigorTier: fast")
+    assert prompt_en.contains("Do NOT add generic filler")
+    assert !v3_contains_cjk(prompt_en)
+
+    let prompt_zh = build_organize_request_prompt(
+        "让搜索框停顿后再发请求",
+        .Strict,
+        repo_files.view_of(),
+        [],
+        "zh-CN",
+    )
+    assert prompt_zh.contains("Simplified Chinese")
+    assert prompt_zh.contains("rigorTier: rigorous")
+
+    let res = build_organized_sharpen_result(
+        "Stop duplicate submit",
+        "Prevent duplicate form submission.",
+        "Disable submit while pending in src/SearchBar.tsx.",
+        ["Double-click sends exactly one POST request"],
+        bounds.clone(),
+        .Standard,
+    )
+    assert !res.reframe_triggered
+    assert res.reframe_terms.is_empty()
+    assert res.reframe_reason.is_none()
+    assert res.blind_spots.is_empty()
+    assert res.acceptance_criteria.len() == 1
+    assert res.touched_boundaries.len() == 1
 }
 
 test "analyze_lead_chat_turn handles ambiguity clarify multi-note split and silent-until-touched boundaries" {

@@ -48,6 +48,7 @@ export function MorningBriefing() {
   const rollbackCard = useFactoryStore((s) => s.rollbackCard);
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
+  const translateRule = useFactoryStore((s) => s.translateRule);
   const resolveDecisionFork = useFactoryStore((s) => s.resolveDecisionFork);
   const undoWeaveRun = useFactoryStore((s) => s.undoWeaveRun);
   const rollbackMergeTrainBatch = useFactoryStore((s) => s.rollbackMergeTrainBatch);
@@ -292,7 +293,10 @@ export function MorningBriefing() {
                           {card.title}
                         </span>
                         {card.verifiabilityTier && (
-                          <span className="rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                          <span
+                            title={t(`v4.judge.tierTooltip.${card.verifiabilityTier}` as const)}
+                            className="rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]"
+                          >
                             {localizeVerifiabilityTier(locale, card.verifiabilityTier)}
                           </span>
                         )}
@@ -355,6 +359,8 @@ export function MorningBriefing() {
                         canonicalEn={rule.canonicalEn ?? rule.ruleText}
                         displayZh={rule.displayZh}
                         canonicalMode="agents_md"
+                        allowRetranslate
+                        onTranslate={() => translateRule(rule.id).then(() => undefined)}
                         textClassName="text-xs leading-relaxed text-[var(--text-primary)]"
                       />
                     </div>

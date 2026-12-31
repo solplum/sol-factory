@@ -621,22 +621,47 @@ pub fn try_dispatch_v3(
             }
             let locale = resolve_locale(query, body)
             let rigor = domain.chat_rigor_tier_from_wire(json_str_or(body, "rigorTier", "auto"))
-            let include_jargon = json_bool_or(body, "includeJargon", false)
-            let selected_terms = json_str_vec(body, "selectedTermIds") ?? []
+            let cwd = "."
             let repo_files: Vec<str> = if (db.get_repo(mut st.store, fac.repo_id) ?? .None) is .Some(repo) {
+                cwd = repo.root_path.clone()
                 inspect_real_repo_files(repo.root_path)
             } else {
                 []
             }
             let raw_bounds = raw_boundaries_for_factory(mut st, fac)
-            let res = domain.sharpen_and_reframe(
+            let touched = domain.detect_touched_boundaries(text, raw_bounds.view_of(), locale)
+            let prompt = domain.build_organize_request_prompt(
                 text,
                 rigor,
-                include_jargon,
-                selected_terms.view_of(),
                 repo_files.view_of(),
-                raw_bounds.view_of(),
+                touched.view_of(),
                 locale,
+            )
+            let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
+            let cli_res = try runners.invoke_steward_cli(
+                st.routing_config,
+                engines.view_of(),
+                cwd,
+                prompt,
+                st.anthropic_api_key.clone(),
+                st.openai_api_key.clone(),
+                60_000u64,
+            )
+            let (raw_stdout, engine_used) = match cli_res {
+                .Ok(pair) => pair
+                .Err(re) => return .Some(json_err(502, "sharpen_llm_failed", re.message))
+            }
+            let parsed = match (try runners.parse_organize_request_output(raw_stdout, engine_used)) {
+                .Ok(out) => out
+                .Err(re) => return .Some(json_err(502, "sharpen_llm_failed", re.message))
+            }
+            let res = domain.build_organized_sharpen_result(
+                text,
+                parsed.goal,
+                parsed.rewritten_prompt,
+                parsed.acceptance_criteria,
+                touched,
+                rigor,
             )
             return .Some(json_ok(encode_sharpen_result(res)))
         }

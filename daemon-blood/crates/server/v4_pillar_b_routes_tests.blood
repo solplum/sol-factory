@@ -447,6 +447,36 @@ test "v4_pillar_b_routes: real git revert ghost-lesson filter, 3-bucket weave, b
                 llm_engine: .None,
             },
         )
+        let _ = try db.save_rule_v2_meta(
+            mut st.store,
+            domain.RuleV2Meta {
+                rule_id: "rule_rust_2",
+                canonical_en: .Some("Prefer bounded slices over unchecked pointer offset in Rust frame parser"),
+                display_zh: .Some("Rust 帧解析器优先使用带边界切片而非裸指针偏移"),
+                source_kind: .HumanReject,
+                codification_level: .Some(.ProseAgentsMd),
+                conflict_with_rule_id: .None,
+                conflict_summary: .None,
+                duplicate_of_rule_id: .None,
+                hardening_proposal: .None,
+                llm_engine: .None,
+            },
+        )
+        let _ = try db.save_rule_v2_meta(
+            mut st.store,
+            domain.RuleV2Meta {
+                rule_id: "rule_ghost",
+                canonical_en: .Some("Always warm speculative redis session cache before serving traffic"),
+                display_zh: .Some("服务流量前先预热投机式 Redis 会话缓存"),
+                source_kind: .HumanReject,
+                codification_level: .Some(.ProseAgentsMd),
+                conflict_with_rule_id: .None,
+                conflict_summary: .None,
+                duplicate_of_rule_id: .None,
+                hardening_proposal: .None,
+                llm_engine: .None,
+            },
+        )
 
         // Run POST /v1/memory/weave
         let weave_resp = pb_call(mut st, "POST", "/v1/memory/weave", "{\"trigger\":\"manual\"}")
@@ -608,6 +638,80 @@ test "v4_pillar_b_routes: require_approval decide flow (L0 12/12 replace, harden
             },
         )
 
+        let _ = try db.save_rule_v2_meta(
+            mut st.store,
+            domain.RuleV2Meta {
+                rule_id: "ru_l0_a",
+                canonical_en: .Some("Document explicit rollback criteria before executing irreversible schema migrations"),
+                display_zh: .Some("执行不可逆表结构迁移前必须写明回滚标准"),
+                source_kind: .Manual,
+                codification_level: .Some(.ProseAgentsMd),
+                conflict_with_rule_id: .None,
+                conflict_summary: .None,
+                duplicate_of_rule_id: .None,
+                hardening_proposal: .None,
+                llm_engine: .None,
+            },
+        )
+        let _ = try db.save_rule_v2_meta(
+            mut st.store,
+            domain.RuleV2Meta {
+                rule_id: "ru_l0_b",
+                canonical_en: .Some("Document explicit rollback criteria before executing irreversible schema migration"),
+                display_zh: .Some("执行不可逆表结构迁移前必须写明回滚标准"),
+                source_kind: .Manual,
+                codification_level: .Some(.ProseAgentsMd),
+                conflict_with_rule_id: .None,
+                conflict_summary: .None,
+                duplicate_of_rule_id: .None,
+                hardening_proposal: .None,
+                llm_engine: .None,
+            },
+        )
+
+        let bad_bi = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l1_stack\",\"stackTag\":\"rust\",\"canonicalEn\":\"Always check bounds\",\"displayZh\":\"Always check bounds\"}",
+        )
+        assert bad_bi.status == 422
+        assert pb_resp_text(bad_bi).contains("bilingual_required")
+
+        let bad_noise = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l1_stack\",\"stackTag\":\"rust\",\"canonicalEn\":\"Fix 2px padding typo\",\"displayZh\":\"临时改个2px边距\"}",
+        )
+        assert bad_noise.status == 422
+        assert pb_resp_text(bad_noise).contains("one_off_noise_rejected")
+
+        let ret_resp = pb_call(mut st, "POST", "/v1/memory/entries/$first_slot_id/retire", "{}")
+        assert ret_resp.status == 200
+        assert pb_resp_text(ret_resp).contains("\"status\":\"retired\"")
+
+        let refill_resp = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l0_global\",\"canonicalEn\":\"Prefer explicit domain errors over silent fallback shortcuts in all user workflows\",\"displayZh\":\"所有用户流程优先返回清晰的领域错误而非静默降级\"}",
+        )
+        assert refill_resp.status == 200
+        let all_l0 = pb_call(mut st, "GET", "/v1/memory/entries?scope=l0_global", "")
+        let active_slot_id = ""
+        let l0_cur = std.json.Cursor.new(std.bytes.of_str(pb_resp_text(all_l0)).view_of())
+        while true {
+            let nx = l0_cur.next_elem() ?? .None
+            let .Some(el) = nx else { break }
+            if (el.str_or("status", "") ?? "") == "active" {
+                active_slot_id = el.str_or("id", "") ?? ""
+                break
+            }
+        }
+        assert !active_slot_id.is_empty()
+        first_slot_id = active_slot_id
+
         // Seed hardening proposal rule -> SpawnHardeningCard (require_approval)
         let _ = try db.upsert_rule(
             mut st.store,
@@ -661,6 +765,21 @@ test "v4_pillar_b_routes: require_approval decide flow (L0 12/12 replace, harden
                 status: .Pending,
                 applied_patch: .None,
                 created_at: 215,
+            },
+        )
+        let _ = try db.save_rule_v2_meta(
+            mut st.store,
+            domain.RuleV2Meta {
+                rule_id: "ru_export",
+                canonical_en: .Some("Document third-party webhook secret rotation steps in runbooks"),
+                display_zh: .Some("在运维手册中记录第三方 Webhook 密钥轮换步骤"),
+                source_kind: .Manual,
+                codification_level: .Some(.ProseAgentsMd),
+                conflict_with_rule_id: .None,
+                conflict_summary: .None,
+                duplicate_of_rule_id: .None,
+                hardening_proposal: .None,
+                llm_engine: .None,
             },
         )
 

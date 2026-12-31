@@ -562,64 +562,6 @@ fn merge_single_card(
     (.Some(updated_card), .None)
 }
 
-fn evaluate_and_persist_rule(
-    mut st: DaemonState,
-    repo_id: Option<str>,
-    factory_id: Option<str>,
-    source_card_id: Option<str>,
-    rule_text: str,
-    target_file: Option<str>,
-    source_context: str,
-) -> domain.MemoryRule needs { std.sys.Clock, std.sys.Fs } fails { db.DbError } {
-    let ev = domain.evaluate_rule_verdict(rule_text, target_file, source_context)
-    let rule_id = next_id(mut st, "rule")
-    let now = now_ms()
-    let status = domain.RuleStatus.Pending
-    let applied_patch: Option<str> = .None
-    if ev.verdict == .AutoApply {
-        if ev.resolved_target_file is .Some(tf) {
-            if repo_id is .Some(rid) {
-                if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
-                    if (try git_ops.apply_rule_to_file(repo.root_path, tf, rule_id, rule_text)) is .Ok(patch) {
-                        applied_patch = .Some(patch)
-                        status = .Active
-                    }
-                }
-            }
-        }
-    } else if ev.verdict == .Reject {
-        status = .Rejected
-    }
-    let rule = domain.MemoryRule {
-        id: rule_id.clone(),
-        repo_id: repo_id.clone(),
-        factory_id: factory_id.clone(),
-        source_card_id: source_card_id.clone(),
-        rule_text: rule_text.clone(),
-        target_file: ev.resolved_target_file.clone(),
-        verdict: ev.verdict,
-        reason: ev.reason.clone(),
-        status,
-        applied_patch,
-        created_at: now,
-    }
-    db.upsert_rule(mut st.store, rule)?
-    record_audit(
-        mut st,
-        "rule",
-        rule_id,
-        "evaluated_${domain.rule_verdict_to_wire(ev.verdict)}",
-        "rule_steward",
-        ev.reason,
-    )
-    emit_ws(
-        mut st,
-        "memory.rule_verdict",
-        "{\"ruleId\":${j_str(rule_id)},\"verdict\":${j_str(domain.rule_verdict_to_wire(ev.verdict))},\"targetFile\":${j_opt_str(ev.resolved_target_file)},\"ruleText\":${j_str(rule_text)},\"reason\":${j_str(ev.reason)}}",
-    )
-    rule
-}
-
 fn encode_factory_detail(mut st: DaemonState, f: domain.Factory, locale: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let repo_json = if (db.get_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo) {
         encode_repo_v2(mut st, repo)
@@ -1401,7 +1343,8 @@ pub fn dispatch_http(
                     let _ = try db.upsert_card(mut st.store, updated)
                     record_audit(mut st, "card", cid, "rejected", "human", feedback)
                     emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(domain.column_state_to_wire(card.column_state))},\"to\":\"building\"}")
-                    if !feedback.is_empty() {
+                    let extract_rule = json_bool_or(body, "extractRule", false)
+                    if !feedback.is_empty() && (extract_rule || card.retry_count + 1 >= 2) && !domain.is_one_off_complaint(feedback, feedback) {
                         let sk = if card.retry_count + 1 >= 2 { domain.RuleSourceKind.ConsecutiveRework } else { domain.RuleSourceKind.HumanReject }
                         let _ = evaluate_rule_v2(
                             mut st,
@@ -1458,7 +1401,7 @@ pub fn dispatch_http(
                     let _ = try db.upsert_card(mut st.store, card)
                     record_audit(mut st, "card", cid, "rollback", "human", details)
                     let rb_reason = json_str_or(body, "reason", "").trim().clone()
-                    if !rb_reason.is_empty() {
+                    if !rb_reason.is_empty() && !domain.is_one_off_complaint(rb_reason, rb_reason) {
                         let _ = evaluate_rule_v2(mut st, .Some(card.repo_id.clone()), .Some(card.factory_id.clone()), .Some(card.id.clone()), rb_reason, .Some("AGENTS.md"), "post_merge_rollback", .PostMergeRollback)
                     }
                     let card_json = encode_card_v3(mut st, card, resolve_locale(query, body))
@@ -1879,6 +1822,24 @@ pub fn dispatch_http(
                 .Ok((rule, meta)) => return json_ok(encode_rule_with_v2(rule, meta))
                 .Err((status, code, msg)) => return json_err(status, code, msg)
             }
+        }
+        if method == "POST" && segs.len() == 3 && segs[2] == "purge-archived" {
+            let removed = db.purge_archived_rules(mut st.store) catch {
+                e => return json_err(500, "db_error", e.message)
+            }
+            record_audit(mut st, "rule", "archived", "purged", "human", "Purged $removed archived rule(s)")
+            return json_ok("{\"ok\":true,\"removedCount\":$removed}")
+        }
+        if method == "DELETE" && segs.len() == 3 {
+            let rule_id = segs[2]
+            let deleted = db.delete_rule(mut st.store, rule_id) catch {
+                e => return json_err(500, "db_error", e.message)
+            }
+            if !deleted {
+                return json_err(404, "not_found", "Rule not found: $rule_id")
+            }
+            record_audit(mut st, "rule", rule_id, "deleted", "human", "Rule deleted from memory_rules")
+            return json_ok("{\"ok\":true,\"id\":${j_str(rule_id)}}")
         }
         if method == "POST" && segs.len() == 4 {
             let rule_id = segs[2]

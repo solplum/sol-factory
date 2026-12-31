@@ -350,3 +350,83 @@ test "is_primarily_cjk, prompt builders, and invoke_steward_cli fail-fast with z
         assert res.is_err()
     }
 }
+
+test "parse_rule_bilingual_output and parse_organize_request_output enforce strict contracts" {
+    let ok_bi = try parse_rule_bilingual_output(
+        "{\"canonicalEn\":\"Always reproduce bugs before editing code\",\"displayZh\":\"修改代码前必须先复现故障\"}",
+        "codex",
+    )
+    match ok_bi {
+        .Ok(bi) => {
+            assert bi.canonical_en == "Always reproduce bugs before editing code"
+            assert bi.display_zh == "修改代码前必须先复现故障"
+        }
+        .Err(_) => assert false
+    }
+
+    let bad_en_as_zh = try parse_rule_bilingual_output(
+        "{\"canonicalEn\":\"Always reproduce bugs before editing code\",\"displayZh\":\"Always reproduce bugs before editing code\"}",
+        "codex",
+    )
+    assert bad_en_as_zh.is_err()
+
+    let bad_cjk_en = try parse_rule_bilingual_output(
+        "{\"canonicalEn\":\"修改代码前先复现\",\"displayZh\":\"修改代码前先复现\"}",
+        "codex",
+    )
+    assert bad_cjk_en.is_err()
+
+    let ok_org = try parse_organize_request_output(
+        "```json\n{\"goal\":\"Debounce search input\",\"rewrittenPrompt\":\"Wait 250ms in src/SearchBar.tsx before fetching.\",\"acceptanceCriteria\":[\"Typing rapidly fires one request\"]}\n```",
+        "agy_headless",
+    )
+    match ok_org {
+        .Ok(o) => {
+            assert o.goal == "Debounce search input"
+            assert o.acceptance_criteria.len() == 1
+        }
+        .Err(_) => assert false
+    }
+
+    let bad_org = try parse_organize_request_output(
+        "{\"goal\":\"Only goal\",\"rewrittenPrompt\":\"\",\"acceptanceCriteria\":[]}",
+        "agy_headless",
+    )
+    assert bad_org.is_err()
+}
+
+test "agy 1.6+ stream-json envelopes unwrap cleanly for organize and bilingual parsers" {
+    let agy_org_jsonl = ""
+    agy_org_jsonl.push("{\"event\":\"init\",\"conversation_id\":\"c1\",\"init\":{\"cwd\":\"/tmp\"}}\n")
+    agy_org_jsonl.push("{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"ACTIVE\",\"text_delta\":\"{\\\"goal\\\":\\\"加手机号验证码登录\\\"\"}}\n")
+    agy_org_jsonl.push("{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"ACTIVE\",\"text_delta\":\",\\\"rewrittenPrompt\\\":\\\"增加登录验证码与限流\\\",\\\"acceptanceCriteria\\\":[\\\"支持验证码登录\\\",\\\"超频返回429\\\"]}\"}}\n")
+    agy_org_jsonl.push("{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"SUCCESS\",\"response\":\"{\\\"goal\\\":\\\"加手机号验证码登录并防刷\\\",\\\"rewrittenPrompt\\\":\\\"在登录页增加手机号验证码登录并加限流\\\",\\\"acceptanceCriteria\\\":[\\\"支持手机号验证码登录\\\",\\\"触发频控时返回429\\\"]}\\n\"}}\n")
+
+    let .Some(extracted) = extract_json_object(agy_org_jsonl) else {
+        assert false
+        return
+    }
+    assert extracted.contains("加手机号验证码登录并防刷")
+
+    let org_res = try parse_organize_request_output(agy_org_jsonl, "agy_headless")
+    match org_res {
+        .Ok(o) => {
+            assert o.goal == "加手机号验证码登录并防刷"
+            assert o.acceptance_criteria.len() == 2
+        }
+        .Err(_) => assert false
+    }
+
+    let agy_bi_delta_only = ""
+    agy_bi_delta_only.push("{\"event\":\"init\",\"conversation_id\":\"c2\"}\n")
+    agy_bi_delta_only.push("{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\"{\\\"canonicalEn\\\":\\\"Always rate-limit OTP endpoints\\\"\"}}\n")
+    agy_bi_delta_only.push("{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\",\\\"displayZh\\\":\\\"验证码接口必须强制限流\\\"}\"}}\n")
+    let bi_res = try parse_rule_bilingual_output(agy_bi_delta_only, "agy_headless")
+    match bi_res {
+        .Ok(bi) => {
+            assert bi.canonical_en == "Always rate-limit OTP endpoints"
+            assert bi.display_zh == "验证码接口必须强制限流"
+        }
+        .Err(_) => assert false
+    }
+}

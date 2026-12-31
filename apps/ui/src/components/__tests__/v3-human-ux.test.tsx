@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CardDetailView } from '@/components/CardDetailView';
 import { FactoryBoardView } from '@/components/FactoryBoardView';
@@ -203,7 +203,7 @@ describe('v3 Human Clarity & Card Workspace UI', () => {
     expect(useFactoryStore.getState().activeView).toBe('chat');
   });
 
-  it('renders LeadChatView with unified sharpen button, corner jargon toggle, auto rigor pill, reframe chips, and multi-note split', async () => {
+  it('renders LeadChatView with lean Organize Request button, zero jargon toggle, unified rigor pill, and multi-note split', async () => {
     const sharpenSpy = vi.fn().mockResolvedValue(null);
     const sendChatSpy = vi.fn().mockResolvedValue(null);
     const queueSpy = vi.fn().mockResolvedValue(null);
@@ -212,30 +212,13 @@ describe('v3 Human Clarity & Card Workspace UI', () => {
       originalText: 'stop button from firing twice',
       rewrittenPrompt: 'Disable submit while pending and deduplicate requests.',
       leadRestatement: 'Prevent duplicate submissions on double-click.',
-      blindSpots: ['Re-enable on network error'],
-      rawSourceStart: 'Check submit handler in Checkout.tsx first.',
+      blindSpots: [],
+      rawSourceStart: '',
       acceptanceCriteria: ['Double click fires only one POST request'],
-      experimentVsTaste: 'Request count is verifiable; loading copy is taste.',
-      reframeTriggered: true,
-      reframeReason: 'Matches idempotent submission pattern.',
-      reframeTerms: [
-        {
-          id: 'term-1',
-          term: 'Idempotency',
-          plainMeaning: 'Sending the same click twice causes only one action.',
-          matchedPhrase: 'firing twice',
-          addsValue: 'Avoids double charges',
-          selectedByDefault: true,
-        },
-        {
-          id: 'term-2',
-          term: 'Optimistic lock',
-          plainMeaning: 'Blocks overlapping writes until the first finishes.',
-          matchedPhrase: 'firing twice',
-          addsValue: 'Prevents race conditions',
-          selectedByDefault: false,
-        },
-      ],
+      experimentVsTaste: '',
+      reframeTriggered: false,
+      reframeReason: null,
+      reframeTerms: [],
       touchedBoundaries: [],
       rigorTier: 'auto',
     };
@@ -282,37 +265,19 @@ describe('v3 Human Clarity & Card Workspace UI', () => {
 
     const { getAllByTestId, getByTestId, queryByTestId } = render(<LeadChatView />);
 
-    // Exactly ONE unified sharpen button + corner toggle + rigor pill defaulting to Auto
     expect(getAllByTestId('sharpen-btn')).toHaveLength(1);
-    const jargonToggle = getByTestId('include-jargon-toggle') as HTMLInputElement;
-    expect(jargonToggle.checked).toBe(false);
+    expect(queryByTestId('include-jargon-toggle')).toBeNull();
+    expect(queryByTestId('reframe-terms-section')).toBeNull();
     const rigorPill = getByTestId('rigor-tier-pill');
     expect(rigorPill.textContent).toContain('Auto');
 
     fireEvent.click(rigorPill);
-    expect(rigorPill.textContent).toContain('Light');
-    fireEvent.click(jargonToggle);
-    expect(jargonToggle.checked).toBe(true);
+    expect(rigorPill.textContent).toContain('Fast');
 
-    // Lead restatement + silent-until-touched boundary hidden when empty
     expect(getByTestId('lead-restatement')).toBeInTheDocument();
     expect(queryByTestId('boundary-warning')).toBeNull();
+    expect(getByTestId('sharpen-rewritten-prompt')).toBeInTheDocument();
 
-    // Conditional reframe chips rendered ABOVE rewritten prompt and toggleable
-    const reframeSection = getByTestId('reframe-terms-section');
-    const rewrittenPrompt = getByTestId('sharpen-rewritten-prompt');
-    expect(
-      reframeSection.compareDocumentPosition(rewrittenPrompt) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
-    const term1Checkbox = within(getByTestId('reframe-term-term-1')).getByRole(
-      'checkbox',
-    ) as HTMLInputElement;
-    expect(term1Checkbox.checked).toBe(true);
-    fireEvent.click(term1Checkbox);
-    expect(term1Checkbox.checked).toBe(false);
-
-    // Multi-note drafts checkbox + queue selected drafts
     expect(getByTestId('suggested-cards-section')).toBeInTheDocument();
     await act(async () => {
       fireEvent.click(getByTestId('queue-selected-drafts-btn'));
@@ -328,7 +293,6 @@ describe('v3 Human Clarity & Card Workspace UI', () => {
       }),
     );
 
-    // Polish Prompt sends includeJargon + rigorTier; Cmd+Enter triggers direct_queue
     const input = getByTestId('lead-chat-input');
     fireEvent.change(input, { target: { value: 'Fix footer alignment' } });
     await act(async () => {
@@ -337,7 +301,6 @@ describe('v3 Human Clarity & Card Workspace UI', () => {
     expect(sharpenSpy).toHaveBeenCalledWith('fac-1', {
       text: 'Fix footer alignment',
       rigorTier: 'light',
-      includeJargon: true,
     });
 
     await act(async () => {

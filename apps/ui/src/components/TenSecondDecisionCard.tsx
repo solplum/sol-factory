@@ -25,7 +25,7 @@ interface TenSecondDecisionCardProps {
   busy: boolean;
   explainLoading: boolean;
   onApprove: () => void;
-  onReject: (feedback: string) => Promise<void>;
+  onReject: (feedback: string, extractRule?: boolean) => Promise<void>;
   onRollback: () => void;
   onExplain: () => void;
   showShortcutHint?: boolean;
@@ -60,6 +60,7 @@ export function TenSecondDecisionCard({
   const { locale, t } = useI18n();
   const [rejectOpen, setRejectOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [extractRule, setExtractRule] = useState(false);
 
   const isRedline = card.riskLevel === 'high_redline';
   const isMerged = card.columnState === 'merged';
@@ -80,9 +81,10 @@ export function TenSecondDecisionCard({
   const handleRejectSubmit = async () => {
     const trimmed = feedback.trim();
     if (!trimmed || busy) return;
-    await onReject(trimmed);
+    await onReject(trimmed, extractRule);
     setRejectOpen(false);
     setFeedback('');
+    setExtractRule(false);
   };
 
   if (isMerged) {
@@ -282,6 +284,16 @@ export function TenSecondDecisionCard({
             placeholder={t('approval.rejectPlaceholder')}
             className="w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
           />
+          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+            <input
+              type="checkbox"
+              data-testid="reject-extract-rule-checkbox"
+              checked={extractRule}
+              onChange={(e) => setExtractRule(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[var(--accent-primary)]"
+            />
+            <span>{t('approval.extractRuleCheckbox')}</span>
+          </label>
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"

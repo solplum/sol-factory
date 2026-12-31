@@ -1,6 +1,5 @@
 namespace server
 
-// Minimal-conflict glue layer connecting V2 kernel, steward, storage, and codecs to HTTP routes.
 
 priv fn splice_json_fields(base_json: str, extra_fields: str) -> str {
     let extra = extra_fields.trim()
@@ -417,7 +416,7 @@ priv fn detect_repo_tooling(repo: domain.Repo) -> (bool, bool, bool) {
     (has_lint, has_test, has_typecheck)
 }
 
-priv fn persist_hard_rejected_rule(
+priv fn build_non_persisted_rejected_rule(
     mut st: DaemonState,
     repo_id: Option<str>,
     factory_id: Option<str>,
@@ -426,7 +425,8 @@ priv fn persist_hard_rejected_rule(
     target_file: Option<str>,
     source_kind: domain.RuleSourceKind,
     reason: str,
-) -> (domain.MemoryRule, domain.RuleV2Meta) needs { std.sys.Clock, std.sys.Fs } fails { db.DbError } {
+    engine_label: str,
+) -> (domain.MemoryRule, domain.RuleV2Meta) needs { std.sys.Clock, std.sys.Fs } {
     let rule_id = next_id(mut st, "rule")
     let now = now_ms()
     let rule = domain.MemoryRule {
@@ -452,11 +452,9 @@ priv fn persist_hard_rejected_rule(
         conflict_summary: .None,
         duplicate_of_rule_id: .None,
         hardening_proposal: .None,
-        llm_engine: .Some("blood_safety_floor"),
+        llm_engine: .Some(engine_label.clone()),
     }
-    db.upsert_rule(mut st.store, rule)?
-    db.save_rule_v2_meta(mut st.store, meta)?
-    record_audit(mut st, "rule", rule_id, "evaluated_REJECT", "blood_safety_floor", reason)
+    record_audit(mut st, "rule", rule_id, "evaluated_REJECT", engine_label, reason)
     emit_ws(
         mut st,
         "memory.rule_verdict",
@@ -465,12 +463,6 @@ priv fn persist_hard_rejected_rule(
     (rule, meta)
 }
 
-/// Rule Steward V2 evaluation:
-/// 1. Deterministic Blood safety floor runs FIRST (hard rejects EN+ZH bypass/force-push/disable-auth).
-/// 2. Reads existing AGENTS.md rules for dedupe and conflict detection.
-/// 3. Invokes real unmodified official CLI (fail-fast with 502 steward_llm_failed on CLI error; zero mocks).
-/// 4. Post-LLM safety floor overrides even AUTO_APPLY to REJECT if unsafe.
-/// 5. Writes ONLY canonicalEn to AGENTS.md on AUTO_APPLY (never displayZh).
 pub fn evaluate_rule_v2(
     mut st: DaemonState,
     repo_id: Option<str>,
@@ -486,8 +478,8 @@ pub fn evaluate_rule_v2(
         .Some(tf) => if tf.trim().is_empty() { "AGENTS.md" } else { tf.trim().clone() }
         .None => "AGENTS.md"
     }
-    if trimmed.is_empty() || trimmed.len() < 4 {
-        let rej = try persist_hard_rejected_rule(
+    if trimmed.is_empty() || domain.is_one_off_complaint(trimmed, trimmed) {
+        return .Ok(build_non_persisted_rejected_rule(
             mut st,
             repo_id,
             factory_id,
@@ -495,17 +487,13 @@ pub fn evaluate_rule_v2(
             trimmed,
             .Some(resolved_tf),
             source_kind,
-            "Rule feedback is empty or too short to be actionable",
-        )
-        return match rej {
-            .Ok(pair) => .Ok(pair)
-            .Err(e) => .Err((500, "db_error", e.message))
-        }
+            "Feedback looks like a one-off tweak or is too short to be a durable rule",
+            "one_off_filter",
+        ))
     }
 
-    // 1. Pre-LLM deterministic Blood safety floor (EN + ZH).
     if domain.check_rule_safety_floor(trimmed, "") is .Some(safety_reason) {
-        let rej = try persist_hard_rejected_rule(
+        return .Ok(build_non_persisted_rejected_rule(
             mut st,
             repo_id,
             factory_id,
@@ -514,14 +502,10 @@ pub fn evaluate_rule_v2(
             .Some(resolved_tf),
             source_kind,
             safety_reason,
-        )
-        return match rej {
-            .Ok(pair) => .Ok(pair)
-            .Err(e) => .Err((500, "db_error", e.message))
-        }
+            "blood_safety_floor",
+        ))
     }
 
-    // 2. Load existing AGENTS.md rules + repo cwd.
     let cwd = "."
     let repo_root_opt: Option<str> = .None
     if repo_id is .Some(rid) {
@@ -537,7 +521,6 @@ pub fn evaluate_rule_v2(
     let existing_lines = domain.extract_existing_rules(agents_md)
     let prompt = domain.build_steward_llm_prompt(trimmed, source_kind, existing_lines.view_of(), source_context)
 
-    // 3. Real unmodified official CLI invocation (zero mocks, fail-fast).
     let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
     let cli_res = try runners.invoke_steward_cli(
         st.routing_config,
@@ -553,7 +536,6 @@ pub fn evaluate_rule_v2(
         .Err(re) => return .Err((502, "steward_llm_failed", re.message))
     }
 
-    // 4. Parse strictly + post-LLM Blood safety floor override.
     let parsed_res = try runners.parse_steward_llm_output(raw_stdout, engine_used, trimmed)
     let out = match parsed_res {
         .Ok(o) => o
@@ -586,32 +568,66 @@ pub fn evaluate_rule_v2(
         final_verdict = .NeedsYou
     }
 
-    // 5. Apply ONLY canonicalEn (never displayZh) to AGENTS.md on AUTO_APPLY.
+    if final_verdict == .Reject {
+        return .Ok(build_non_persisted_rejected_rule(
+            mut st,
+            repo_id,
+            factory_id,
+            source_card_id,
+            if !out.canonical_en.is_empty() { out.canonical_en.clone() } else { trimmed.clone() },
+            .Some(resolved_tf),
+            source_kind,
+            final_reason,
+            out.engine_used,
+        ))
+    }
+
+    let resolved_en = out.canonical_en.clone()
+    let resolved_zh = out.display_zh.clone()
+    if domain.validate_bilingual_memory_texts(resolved_en, resolved_zh).is_some() {
+        let bi_prompt = domain.build_rule_bilingual_prompt(if !resolved_en.is_empty() { resolved_en } else { trimmed })
+        let bi_cli = try runners.invoke_steward_cli(
+            st.routing_config,
+            engines.view_of(),
+            cwd,
+            bi_prompt,
+            st.anthropic_api_key.clone(),
+            st.openai_api_key.clone(),
+            45_000u64,
+        )
+        let (bi_stdout, bi_engine) = match bi_cli {
+            .Ok(pair) => pair
+            .Err(re) => return .Err((502, "bilingual_translation_failed", re.message))
+        }
+        let bi_parsed = try runners.parse_rule_bilingual_output(bi_stdout, bi_engine)
+        match bi_parsed {
+            .Ok(bi) => {
+                resolved_en = bi.canonical_en
+                resolved_zh = bi.display_zh
+            }
+            .Err(re) => return .Err((502, "bilingual_translation_failed", re.message))
+        }
+    }
+
     let rule_id = next_id(mut st, "rule")
     let now = now_ms()
     let status = domain.RuleStatus.Pending
     let applied_patch: Option<str> = .None
-    if final_verdict == .AutoApply && !out.canonical_en.is_empty() && out.codification_level == .ProseAgentsMd {
+    if final_verdict == .AutoApply && !resolved_en.is_empty() && out.codification_level == .ProseAgentsMd {
         if repo_root_opt is .Some(root) {
-            if (try runners.apply_canonical_rule_en(root, resolved_tf, rule_id, out.canonical_en)) is .Ok(patch) {
+            if (try runners.apply_canonical_rule_en(root, resolved_tf, rule_id, resolved_en)) is .Ok(patch) {
                 applied_patch = .Some(patch)
                 status = .Active
             }
         }
-    } else if final_verdict == .Reject {
-        status = .Rejected
     }
-
-    let canonical_opt: Option<str> = if out.canonical_en.is_empty() { .None } else { .Some(out.canonical_en.clone()) }
-    let display_zh_opt: Option<str> = if out.display_zh.is_empty() { .None } else { .Some(out.display_zh.clone()) }
-    let rule_text_primary = if !out.canonical_en.is_empty() { out.canonical_en.clone() } else { trimmed.clone() }
 
     let rule = domain.MemoryRule {
         id: rule_id.clone(),
         repo_id: repo_id.clone(),
         factory_id: factory_id.clone(),
         source_card_id: source_card_id.clone(),
-        rule_text: rule_text_primary,
+        rule_text: resolved_en.clone(),
         target_file: .Some(resolved_tf.clone()),
         verdict: final_verdict,
         reason: final_reason.clone(),
@@ -621,8 +637,8 @@ pub fn evaluate_rule_v2(
     }
     let meta = domain.RuleV2Meta {
         rule_id: rule_id.clone(),
-        canonical_en: canonical_opt,
-        display_zh: display_zh_opt,
+        canonical_en: .Some(resolved_en),
+        display_zh: .Some(resolved_zh),
         source_kind,
         codification_level: .Some(out.codification_level),
         conflict_with_rule_id: conflict_line,
@@ -1155,6 +1171,51 @@ pub fn dispatch_v2_http(
     if s1 == "rules" && segs.len() == 4 && method == "POST" {
         let rule_id = segs[2]
         let action = segs[3]
+        if action == "translate" {
+            let .Some(ru) = (db.get_rule(mut st.store, rule_id) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Rule not found: $rule_id"))
+            }
+            let r_meta = db.load_rule_v2_meta(mut st.store, rule_id) ?? domain.default_rule_v2_meta(rule_id)
+            let source_text = match r_meta.canonical_en {
+                .Some(ce) => if !ce.trim().is_empty() { ce.trim().clone() } else { ru.rule_text.trim().clone() }
+                .None => ru.rule_text.trim().clone()
+            }
+            let cwd = match ru.repo_id {
+                .Some(rid) => match (db.get_repo(mut st.store, rid) ?? .None) {
+                    .Some(r) => r.root_path.clone()
+                    .None => "."
+                }
+                .None => "."
+            }
+            let prompt = domain.build_rule_bilingual_prompt(source_text)
+            let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
+            let cli_res = try runners.invoke_steward_cli(
+                st.routing_config,
+                engines.view_of(),
+                cwd,
+                prompt,
+                st.anthropic_api_key.clone(),
+                st.openai_api_key.clone(),
+                45_000u64,
+            )
+            let (raw_stdout, engine_used) = match cli_res {
+                .Ok(pair) => pair
+                .Err(re) => return .Some(json_err(502, "bilingual_translation_failed", re.message))
+            }
+            let bi = match (try runners.parse_rule_bilingual_output(raw_stdout, engine_used)) {
+                .Ok(v) => v
+                .Err(re) => return .Some(json_err(502, "bilingual_translation_failed", re.message))
+            }
+            let bi_engine = bi.engine_used.clone()
+            ru.rule_text = bi.canonical_en.clone()
+            r_meta.canonical_en = .Some(bi.canonical_en)
+            r_meta.display_zh = .Some(bi.display_zh)
+            r_meta.llm_engine = .Some(bi_engine.clone())
+            let _ = try db.upsert_rule(mut st.store, ru)
+            let _ = try db.save_rule_v2_meta(mut st.store, r_meta)
+            record_audit(mut st, "rule", rule_id, "translated", bi_engine, "Updated bilingual rule texts")
+            return .Some(json_ok(encode_rule_with_v2(ru, r_meta)))
+        }
         if action == "create-hardening-card" {
             let .Some(ru) = (db.get_rule(mut st.store, rule_id) ?? .None) else {
                 return .Some(json_err(404, "not_found", "Rule not found: $rule_id"))

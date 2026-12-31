@@ -985,7 +985,6 @@ pub fn resolve_v4_route(
         })
     }
 
-    // 4. Compute final effort linked to 3-tier rigor (fast -> low/medium, standard -> high, rigorous -> xhigh/high)
     let final_effort = match req.rigor_tier {
         .Some(rt) => effort_for_rigor(rt, chosen.engine, chosen.model)
         .None => match explicit_pref_effort {

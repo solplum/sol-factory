@@ -819,7 +819,6 @@ pub fn detect_reverted_ghost_lesson(
             continue
         }
 
-        // 1. Exact motivating commit SHA match
         if cand.source_card_merge_sha is .Some(msha) {
             if rev.reverted_sha is .Some(rsha) {
                 if sha_matches_prefix(msha, rsha) {
@@ -831,7 +830,6 @@ pub fn detect_reverted_ghost_lesson(
             }
         }
 
-        // 2. Source card title matches reverted commit subject
         let rev_terms = extract_substantive_terms(rev.subject)
         if !card_title_terms.is_empty() && !rev_terms.is_empty() {
             let shared_title: u64 = 0
@@ -845,7 +843,6 @@ pub fn detect_reverted_ghost_lesson(
             }
         }
 
-        // 3. Rule substantive terms strongly match a reverted commit subject in the same repo
         if !cand_terms.is_empty() && !rev_terms.is_empty() {
             let shared_rule: u64 = 0
             for j in 0..cand_terms.len() {
@@ -859,7 +856,6 @@ pub fn detect_reverted_ghost_lesson(
         }
     }
 
-    // 4. Factory card rollback history (when motivating card itself was rolled back)
     if (cand.source_card_reverted || cand.source_card_had_rollback_audit) && cand.source_kind != .PostMergeRollback {
         let cid = cand.source_card_id ?? "unknown"
         return .Some("source card $cid was rolled back in factory history")
@@ -1121,13 +1117,72 @@ pub fn detect_codified_prose_reason(
     .None
 }
 
-priv fn is_one_off_complaint(canonical_en: str, display_zh: str) -> bool {
-    let trimmed = canonical_en.trim()
-    if trimmed.is_empty() {
+priv fn count_ascii_words(text: str) -> u64 {
+    let count: u64 = 0
+    let in_word = false
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        let is_alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if is_alnum {
+            if !in_word {
+                count += 1
+                in_word = true
+            }
+        } else {
+            in_word = false
+        }
+        i += 1
+    }
+    count
+}
+
+priv fn mw_is_ascii_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn has_ascii_token(lower: str, needle: str, allow_digit_before: bool) -> bool {
+    let from: u64 = 0
+    let n = lower.len()
+    let m = needle.len()
+    while from + m <= n {
+        let .Ok(idx) = (try lower.find_from(needle, from)) else { return false }
+        let before_ok = if idx == 0 {
+            true
+        } else {
+            let pb = lower.byte(idx - 1)
+            if allow_digit_before { !mw_is_ascii_alpha(pb) && pb != 95 } else { !mw_is_ascii_alpha(pb) && !(pb >= 48 && pb <= 57) && pb != 95 }
+        }
+        let end_idx = idx + m
+        let after_ok = if end_idx >= n {
+            true
+        } else {
+            let nb = lower.byte(end_idx)
+            !mw_is_ascii_alpha(nb) && !(nb >= 48 && nb <= 57) && nb != 95
+        }
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+pub fn is_one_off_complaint(canonical_en: str, display_zh: str) -> bool {
+    let trimmed_en = canonical_en.trim()
+    let trimmed_zh = display_zh.trim()
+    let primary = if !trimmed_en.is_empty() { trimmed_en } else { trimmed_zh }
+    if primary.is_empty() {
         return true
     }
-    let lower = std.text.ascii_lower_str(trimmed)
-    let noise_phrases: [str; 12] = [
+    let combined = "$trimmed_en\n$trimmed_zh"
+    let lower = std.text.ascii_lower_str(combined)
+    let cjk_count = count_cjk_chars(combined)
+    let ascii_words = count_ascii_words(primary)
+    let terms = extract_substantive_terms(trimmed_en)
+
+    let noise_phrases: [str; 17] = [
         "too slow",
         "looks ugly",
         "ugly",
@@ -1140,33 +1195,47 @@ priv fn is_one_off_complaint(canonical_en: str, display_zh: str) -> bool {
         "weird",
         "bad vibes",
         "just this once",
+        "this time only",
+        "for now",
+        "temporarily",
+        "rename button",
+        "one-off",
     ]
-    let terms = extract_substantive_terms(trimmed)
     for np in noise_phrases {
-        if lower.contains(np) && terms.len() < 4 {
+        if lower.contains(np) && terms.len() < 6 && cjk_count < 12 {
             return true
         }
     }
-    let zh_noise: [str; 5] = [
+    let zh_noise: [str; 10] = [
         "太丑了",
         "看着难受",
         "随手改一下",
+        "顺手改",
         "临时改",
+        "临时",
+        "先这样",
+        "这次先",
         "就这一次",
+        "错别字",
     ]
     for zn in zh_noise {
-        if display_zh.contains(zn) && terms.len() < 4 {
+        if combined.contains(zn) && terms.len() < 6 && cjk_count < 14 {
             return true
         }
     }
-    // Very short non-directive fragment (< 3 words)
-    let word_count: u64 = 0
-    for tok in trimmed.split(" ") {
-        if !tok.trim().is_empty() {
-            word_count += 1
+    if lower.contains("card_") || lower.contains("pr #") || lower.contains("pr#") {
+        return true
+    }
+    let has_px = has_ascii_token(lower, "px", true)
+    let has_layout_tweak = has_ascii_token(lower, "padding", false) || has_ascii_token(lower, "margin", false)
+    let has_line_ref = has_ascii_token(lower, "line", false)
+    let has_typo_ref = has_ascii_token(lower, "typo", false)
+    if (has_px || has_layout_tweak || has_line_ref) && ascii_words < 8 && cjk_count < 14 {
+        if has_px || has_line_ref || has_typo_ref || combined.contains("行号") || combined.contains("第") {
+            return true
         }
     }
-    word_count < 3
+    cjk_count < 4 && ascii_words < 3
 }
 
 // --- JSON encoding helper for replaceCandidates inside domain ---
@@ -1566,10 +1635,10 @@ pub fn plan_memory_weave(
 
     for i in 0..candidates.len() {
         let cand = candidates[i]
-        let zh_display = if cand.display_zh.trim().is_empty() {
-            cand.canonical_en.clone()
+        let zh_display = if contains_cjk(cand.display_zh) {
+            cand.display_zh.trim().clone()
         } else {
-            cand.display_zh.clone()
+            ""
         }
 
         // 3a. Blood hard-coded safety floor (ALWAYS overrides everything)
@@ -1625,8 +1694,8 @@ pub fn plan_memory_weave(
             continue
         }
 
-        // 3c. One-off complaint / non-actionable noise
-        if is_one_off_complaint(cand.canonical_en, zh_display) {
+        // 3c. Reject already-rejected rules and one-off noise before clustering
+        if cand.rule_status == .Rejected || is_one_off_complaint(cand.canonical_en, zh_display) {
             item_seq += 1
             no_op_count += 1
             items.push(WeaveDecisionItem {
@@ -1638,7 +1707,7 @@ pub fn plan_memory_weave(
                 repo_id: cand.repo_id.clone(),
                 canonical_en: cand.canonical_en.clone(),
                 display_zh: zh_display,
-                reason: "Filtered one-off complaint or non-actionable fragment",
+                reason: "Filtered one-off complaint or rejected rule",
                 source_rule_ids: [cand.rule_id.clone()],
                 verified_repo_ids: [],
                 conflict_with_id: .None,
@@ -1651,7 +1720,7 @@ pub fn plan_memory_weave(
             continue
         }
 
-        // Cluster equivalent candidates across repos (never merging opposite-polarity rules).
+        // Only Active (human- or steward-approved) rules count toward verified_repo_ids.
         let merged_into_idx: Option<u64> = .None
         for c_idx in 0..clusters.len() {
             if are_rules_synonymous(cand.canonical_en, clusters[c_idx].canonical_en) {
@@ -1668,7 +1737,7 @@ pub fn plan_memory_weave(
                 if !rid.is_empty() && !cl.repo_ids_all.contains(rid) {
                     cl.repo_ids_all.push(rid.clone())
                 }
-                if !rid.is_empty() && cand.rule_status != .Rejected && !cl.verified_repo_ids.contains(rid) {
+                if !rid.is_empty() && cand.rule_status == .Active && !cl.verified_repo_ids.contains(rid) {
                     cl.verified_repo_ids.push(rid.clone())
                 }
             }
@@ -1685,7 +1754,7 @@ pub fn plan_memory_weave(
             if cand.repo_id is .Some(rid) {
                 if !rid.is_empty() {
                     a_repos.push(rid.clone())
-                    if cand.rule_status != .Rejected {
+                    if cand.rule_status == .Active {
                         v_repos.push(rid.clone())
                     }
                 }
@@ -1724,7 +1793,6 @@ pub fn plan_memory_weave(
         )
         let rule_stack_hint = is_stack_specific_rule(cl.canonical_en, cl.display_zh)
 
-        // 4a. Check conflict against existing active memory entries -> ALWAYS require_approval
         let probe_scope = if cl.wants_l0_promotion {
             MemoryScope.L0Global
         } else if shared_stack.is_some() && cl.verified_repo_ids.len() >= 2 {
@@ -1763,7 +1831,6 @@ pub fn plan_memory_weave(
             continue
         }
 
-        // 4b. Check if candidate itself is already codified by repo tooling -> no_op / RejectCovered
         let p_flags = match cl.primary_repo_id {
             .Some(rid) => match find_repo_profile(repo_profiles, rid) {
                 .Some(p) => RepoCodificationFlags {
@@ -1811,7 +1878,6 @@ pub fn plan_memory_weave(
             continue
         }
 
-        // 4c. Check if already covered by or synonymous with an existing active entry
         if find_synonymous_existing_entry(cl.canonical_en, live_existing.view_of()) is .Some(ex) {
             let has_new_rule = for sr in cl.source_rule_ids {
                 if !ex.source_rule_ids.contains(sr) {
@@ -1890,7 +1956,6 @@ pub fn plan_memory_weave(
             continue
         }
 
-        // 4d. First-time export of private project asset into a clean business repo -> require_approval
         if cl.wants_repo_export {
             let is_private_repo = match cl.primary_repo_id {
                 .Some(rid) => match find_repo_profile(repo_profiles, rid) {
@@ -2038,8 +2103,8 @@ pub fn plan_memory_weave(
             }
         }
 
-        // 4h. Multiple synonym candidate rules collapsed inside the same repo -> DedupeMerge (auto_apply)
-        if cl.source_rule_ids.len() >= 2 {
+        // Same-repo synonym dedupe only promotes when at least one source rule is already Active.
+        if cl.source_rule_ids.len() >= 2 && !cl.verified_repo_ids.is_empty() {
             item_seq += 1
             auto_apply_count += 1
             deduped_count += 1

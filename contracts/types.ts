@@ -815,8 +815,6 @@ export interface SharpenRequest {
   factoryId: string;
   text: string;
   rigorTier?: ChatRigorTier;
-  includeJargon?: boolean;
-  selectedTermIds?: string[];
   locale?: SupportedLocale;
 }
 

@@ -404,9 +404,14 @@ priv fn render_entry_md_block(e: domain.MemoryEntryV4) -> str {
     } else {
         std.text.join(e.verified_repo_ids, ", ")
     }
+    let zh_line = if domain.contains_cjk(e.display_zh) {
+        e.display_zh.trim()
+    } else {
+        "（待翻译）"
+    }
     let out = ""
     out.push("- **[${e.id}]** ${e.canonical_en}\n")
-    out.push("  - 中文：${e.display_zh}\n")
+    out.push("  - 中文：$zh_line\n")
     out.push("  - Status: `${e.status}` | Verified repos: `$repos_label`\n")
     out
 }
@@ -495,14 +500,12 @@ priv fn render_l2_private_markdown(repo_id: str, entries: [domain.MemoryEntryV4]
 pub fn sync_memory_markdown_files(mut ms: MemoryStore) needs { std.sys.Fs } fails { DbError } {
     let all = list_all_memory_entries_v4(mut ms)?
 
-    // 1. Write <data_dir>/memory/l0-global.md
     let l0_path = l0_global_md_path(ms.data_dir)?
     let l0_md = render_l0_markdown(all.view_of())
     std.sys.Fs.write_atomic(l0_path, std.bytes.of_str(l0_md).view_of()) catch {
         e => fail mem_io_err("failed to write l0-global.md", e)
     }
 
-    // 2. Group L1 entries by normalized stack tag and write <data_dir>/memory/stacks/<tag>.md
     let stacks_dir = l1_stacks_dir(ms.data_dir)?
     std.sys.Fs.make_dir_all(stacks_dir) catch {
         e => fail mem_io_err("failed to create stacks dir", e)
@@ -536,7 +539,6 @@ pub fn sync_memory_markdown_files(mut ms: MemoryStore) needs { std.sys.Fs } fail
         }
     }
 
-    // 3. Write factory-private L2 rules files (<data_dir>/projects/<repo-id>/rules.md)
     let private_repos: Vec<str> = []
     for e in all {
         if e.scope == .L2Project {
@@ -622,7 +624,6 @@ pub fn save_weave_snapshot(
     std.sys.Fs.make_dir_all(snap_stacks) catch { e => fail mem_io_err("failed to create snapshot stacks dir", e) }
     std.sys.Fs.make_dir_all(snap_projects) catch { e => fail mem_io_err("failed to create snapshot projects dir", e) }
 
-    // 1. Dump full memory_entries_v4 table to entries.json
     let all = list_all_memory_entries_v4(mut ms)?
     let entries_json = "{\"runId\":${std.json.encode(run_id)},\"capturedAt\":$now_ms,\"entries\":${domain.encode_memory_entries_v4_json(all.view_of())}}"
     let entries_path = std.path.join(snap_dir, "entries.json")
@@ -630,7 +631,6 @@ pub fn save_weave_snapshot(
         e => fail mem_io_err("failed to write snapshot entries.json", e)
     }
 
-    // 2. Snapshot l0-global.md if present
     let l0_path = l0_global_md_path(ms.data_dir)?
     let has_l0_md = std.sys.Fs.exists(l0_path) ?? false
     if has_l0_md {
@@ -640,7 +640,6 @@ pub fn save_weave_snapshot(
         }
     }
 
-    // 3. Snapshot every stacks/*.md file currently present
     let stacks_dir = l1_stacks_dir(ms.data_dir)?
     let stack_files: Vec<str> = []
     if (try std.sys.Fs.list(stacks_dir)) is .Ok(dir_entries) {
@@ -657,7 +656,6 @@ pub fn save_weave_snapshot(
     }
     stack_files.sort()
 
-    // 4. Snapshot any private L2 projects/<repo-id>/rules.md files currently present
     let projects_root = std.path.join(ms.data_dir, "projects")
     let project_ids: Vec<str> = []
     if (try std.sys.Fs.list(projects_root)) is .Ok(p_entries) {
@@ -679,7 +677,6 @@ pub fn save_weave_snapshot(
     }
     project_ids.sort()
 
-    // 5. Write manifest.json
     let has_l0_wire = if has_l0_md { "true" } else { "false" }
     let manifest = "{\"runId\":${std.json.encode(run_id)},\"capturedAt\":$now_ms,\"hasL0Md\":$has_l0_wire,\"stackFiles\":${mem_j_str_array(stack_files.view_of())},\"projectRuleRepos\":${mem_j_str_array(project_ids.view_of())}}"
     std.sys.Fs.write_atomic(std.path.join(snap_dir, "manifest.json"), std.bytes.of_str(manifest).view_of()) catch {
@@ -716,13 +713,11 @@ pub fn restore_weave_snapshot(
     let stack_files = mem_parse_str_array_field(m_cur, "stackFiles")
     let project_repos = mem_parse_str_array_field(m_cur, "projectRuleRepos")
 
-    // 1. Replace SQLite memory_entries_v4 rows atomically with snapshot rows
     let _ = ms.db.exec("DELETE FROM memory_entries_v4") catch { e => fail mem_map_err(e) }
     for e in snap_entries {
         upsert_memory_entry_v4_raw(mut ms, e)?
     }
 
-    // 2. Restore exact l0-global.md
     let l0_path = l0_global_md_path(ms.data_dir)?
     if has_l0_md {
         let src = std.path.join(snapshot_dir, "l0-global.md")
@@ -738,7 +733,6 @@ pub fn restore_weave_snapshot(
         }
     }
 
-    // 3. Restore exact stacks/*.md (remove any stack files created after snapshot, restore snapped ones)
     let stacks_dir = l1_stacks_dir(ms.data_dir)?
     std.sys.Fs.make_dir_all(stacks_dir) catch {
         e => fail mem_io_err("failed to ensure stacks dir on restore", e)
@@ -767,7 +761,6 @@ pub fn restore_weave_snapshot(
         }
     }
 
-    // 4. Restore private L2 project rules.md files (and remove newly created ones)
     let projects_root = std.path.join(ms.data_dir, "projects")
     if (try std.sys.Fs.list(projects_root)) is .Ok(cur_projects) {
         for pe in cur_projects {

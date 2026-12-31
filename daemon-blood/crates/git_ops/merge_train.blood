@@ -1072,7 +1072,6 @@ pub fn land_merge_train_batch(
             e => return .Failed { detail: "Failed reading target repo HEAD before landing: ${e.message}" }
         }
 
-        // 1. Write rollback snapshot metadata BEFORE mutating target repository.
         if (try write_batch_snapshot_meta(
             snapshot_dir,
             sandbox,
@@ -1086,7 +1085,6 @@ pub fn land_merge_train_batch(
             return .Failed { detail: ge.message }
         }
 
-        // 2. Apply external changes (if any) with snapshot manifest before landing.
         let has_ext_manifest = false
         if !external_changes.is_empty() {
             match apply_external_only(snapshot_dir, external_changes) {
@@ -1122,7 +1120,6 @@ pub fn land_merge_train_batch(
             e => return .Failed { detail: "Failed reading landed HEAD SHA: ${e.message}" }
         }
 
-        // 4. Update rollback snapshot with exact landedHeadSha.
         if (try write_batch_snapshot_meta(
             snapshot_dir,
             sandbox,

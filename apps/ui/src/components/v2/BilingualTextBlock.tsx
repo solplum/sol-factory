@@ -3,6 +3,10 @@ import { ChevronDown, ChevronRight, Languages, Loader2 } from 'lucide-react';
 import { useI18n } from '@/i18n/useI18n';
 import type { TranslationStatus } from '@/types';
 
+export function hasCjkChars(text: string): boolean {
+  return /[\u4e00-\u9fff]/.test(text);
+}
+
 export function looksMostlyChinese(text: string): boolean {
   const cjk = text.match(/[\u4e00-\u9fff]/g)?.length ?? 0;
   const latin = text.match(/[A-Za-z]/g)?.length ?? 0;
@@ -19,6 +23,7 @@ export interface BilingualTextBlockProps {
   className?: string;
   textClassName?: string;
   canonicalMode?: 'default' | 'agents_md';
+  allowRetranslate?: boolean;
 }
 
 export function BilingualTextBlock({
@@ -31,6 +36,7 @@ export function BilingualTextBlock({
   className = '',
   textClassName = '',
   canonicalMode = 'default',
+  allowRetranslate = false,
 }: BilingualTextBlockProps) {
   const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -46,7 +52,8 @@ export function BilingualTextBlock({
     );
   }
 
-  const hasZh = trimmedZh.length > 0;
+  // Reject English-poisoned displayZh (copied from canonicalEn with zero CJK characters).
+  const hasZh = trimmedZh.length > 0 && hasCjkChars(trimmedZh);
   const alreadyChinese = !hasZh && looksMostlyChinese(trimmedEn);
   const isBusy = translating || translationStatus === 'pending';
 
@@ -74,33 +81,54 @@ export function BilingualTextBlock({
     <div data-testid="bilingual-text-block" className={`space-y-1 ${className}`}>
       <div className={textClassName}>{hasZh ? trimmedZh : trimmedEn}</div>
 
-      {hasZh && trimmedEn && trimmedEn !== trimmedZh && (
-        <div>
-          <button
-            type="button"
-            data-testid="bilingual-toggle-canonical"
-            onClick={handleToggle}
-            className={`inline-flex items-center gap-1 rounded font-medium text-[var(--color-link)] hover:underline ${
-              compact ? 'text-[10px]' : 'text-[11px]'
-            }`}
-          >
-            {expanded ? (
-              <ChevronDown className="h-3 w-3 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3 w-3 shrink-0" />
-            )}
-            <span>{toggleLabel}</span>
-          </button>
-          {expanded && (
-            <div
-              data-testid="bilingual-canonical-en"
-              className={`mt-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] font-mono text-[var(--text-secondary)] ${
-                compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-2 text-[11px]'
+      {hasZh && ((trimmedEn && trimmedEn !== trimmedZh) || (allowRetranslate && onTranslate)) && (
+        <div className="flex flex-wrap items-center gap-3">
+          {trimmedEn && trimmedEn !== trimmedZh && (
+            <button
+              type="button"
+              data-testid="bilingual-toggle-canonical"
+              onClick={handleToggle}
+              className={`inline-flex items-center gap-1 rounded font-medium text-[var(--color-link)] hover:underline ${
+                compact ? 'text-[10px]' : 'text-[11px]'
               }`}
             >
-              {trimmedEn}
-            </div>
+              {expanded ? (
+                <ChevronDown className="h-3 w-3 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0" />
+              )}
+              <span>{toggleLabel}</span>
+            </button>
           )}
+          {allowRetranslate && onTranslate && (
+            <button
+              type="button"
+              data-testid="bilingual-retranslate"
+              disabled={isBusy}
+              onClick={handleTranslate}
+              className={`inline-flex items-center gap-1 rounded font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--accent-primary)] disabled:opacity-50 ${
+                compact ? 'text-[10px]' : 'text-[11px]'
+              }`}
+            >
+              {isBusy ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Languages className="h-3 w-3" />
+              )}
+              <span>{isBusy ? t('v2.bilingual.translating') : t('v2.bilingual.retranslateZh')}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {hasZh && expanded && trimmedEn && trimmedEn !== trimmedZh && (
+        <div
+          data-testid="bilingual-canonical-en"
+          className={`mt-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] font-mono text-[var(--text-secondary)] ${
+            compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-2 text-[11px]'
+          }`}
+        >
+          {trimmedEn}
         </div>
       )}
 

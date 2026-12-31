@@ -515,7 +515,7 @@ priv fn verify_not_home_agent_dir(path: str) -> Result<(), domain.MemoryWeaveErr
 priv fn handle_post_memory_entry(
     mut st: DaemonState,
     body: [u8],
-) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if verify_not_home_agent_dir(st.data_dir) is .Err(we) {
         return json_err(422, we.code, we.message)
     }
@@ -525,11 +525,42 @@ priv fn handle_post_memory_entry(
     }
     let canonical_en = json_str_or(body, "canonicalEn", "").trim().clone()
     let display_zh = json_str_or(body, "displayZh", "").trim().clone()
-    if canonical_en.is_empty() {
+    if canonical_en.is_empty() && display_zh.is_empty() {
         return json_err(400, "invalid_request", "canonicalEn is required")
     }
-    if display_zh.is_empty() {
-        return json_err(400, "invalid_request", "displayZh is required for dual-track memory storage")
+
+    if domain.is_one_off_complaint(canonical_en, display_zh) {
+        return json_err(422, "one_off_noise_rejected", "One-off tweaks and non-actionable notes are rejected from durable memory")
+    }
+
+    if !canonical_en.is_empty() && !display_zh.is_empty() {
+        if domain.validate_bilingual_memory_texts(canonical_en, display_zh) is .Some(bi_err) {
+            return json_err(422, "bilingual_required", bi_err)
+        }
+    } else {
+        let seed_text = if !canonical_en.is_empty() { canonical_en.clone() } else { display_zh.clone() }
+        let bi_prompt = domain.build_rule_bilingual_prompt(seed_text)
+        let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
+        let cli_res = try runners.invoke_steward_cli(
+            st.routing_config,
+            engines.view_of(),
+            ".",
+            bi_prompt,
+            st.anthropic_api_key.clone(),
+            st.openai_api_key.clone(),
+            45_000u64,
+        )
+        let (raw_stdout, engine_used) = match cli_res {
+            .Ok(pair) => pair
+            .Err(re) => return json_err(502, "bilingual_translation_failed", re.message)
+        }
+        match (try runners.parse_rule_bilingual_output(raw_stdout, engine_used)) {
+            .Ok(bi) => {
+                canonical_en = bi.canonical_en
+                display_zh = bi.display_zh
+            }
+            .Err(re) => return json_err(502, "bilingual_translation_failed", re.message)
+        }
     }
 
     // Hard-coded Blood safety floor ALWAYS runs first
@@ -694,7 +725,6 @@ priv fn handle_post_memory_weave(
     let started_at = now_ms()
     let run_id = next_id(mut st, "weave")
 
-    // 1. Inspect real target repos: stack fingerprints, zero-pollution scope, codification tooling, and real git reverts
     let all_repos = db.list_repos(mut st.store) ?? []
     let repo_profiles: Vec<domain.RepoWeaveProfile> = []
     let git_reverts: Vec<domain.GitRevertRecord> = []
@@ -741,10 +771,12 @@ priv fn handle_post_memory_weave(
         }
     }
 
-    // 2. Collect real rules + V2 metadata + real card history (rejects / rollbacks / audit)
     let all_rules = db.list_rules(mut st.store, .None, .None) ?? []
     let candidates: Vec<domain.WeaveCandidateInput> = []
     for ru in all_rules {
+        if ru.status == .Rejected || ru.verdict == .Reject {
+            continue
+        }
         if has_repo_filter {
             match ru.repo_id {
                 .Some(rid) => {
@@ -761,8 +793,8 @@ priv fn handle_post_memory_weave(
             .None => ru.rule_text.trim().clone()
         }
         let display_zh = match meta.display_zh {
-            .Some(zh) => if zh.trim().is_empty() { canonical_en.clone() } else { zh.trim().clone() }
-            .None => canonical_en.clone()
+            .Some(zh) => if domain.contains_cjk(zh) { zh.trim().clone() } else { "" }
+            .None => ""
         }
 
         let card_title: Option<str> = .None
@@ -834,7 +866,6 @@ priv fn handle_post_memory_weave(
         })
     }
 
-    // 3. Open isolated memory store, run deterministic 3-bucket planner, save snapshot BEFORE mutating
     let ms = db.open_memory_store(st.data_dir) catch {
         e => return json_err(500, "memory_store_error", e.message)
     }
@@ -858,6 +889,53 @@ priv fn handle_post_memory_weave(
         st.redline_config.content_patterns.view_of(),
         now,
     )
+
+    // Translate only surviving auto-applied or approval-bound entries missing Chinese text.
+    let needs_bi_fill = false
+    for it in plan.items {
+        if it.bucket != .NoOp && !domain.contains_cjk(it.display_zh) && !it.canonical_en.trim().is_empty() {
+            needs_bi_fill = true
+            break
+        }
+    }
+    if needs_bi_fill {
+        let bi_engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
+        for i in 0..plan.items.len() {
+            if plan.items[i].bucket != .NoOp && !domain.contains_cjk(plan.items[i].display_zh) && !plan.items[i].canonical_en.trim().is_empty() {
+                let bi_prompt = domain.build_rule_bilingual_prompt(plan.items[i].canonical_en)
+                if (try runners.invoke_steward_cli(
+                    st.routing_config,
+                    bi_engines.view_of(),
+                    ".",
+                    bi_prompt,
+                    st.anthropic_api_key.clone(),
+                    st.openai_api_key.clone(),
+                    30_000u64,
+                )) is .Ok((bi_out, bi_eng)) {
+                    if (try runners.parse_rule_bilingual_output(bi_out, bi_eng)) is .Ok(bi) {
+                        plan.items[i].canonical_en = bi.canonical_en.clone()
+                        plan.items[i].display_zh = bi.display_zh.clone()
+                        for srid in plan.items[i].source_rule_ids {
+                            let r_meta = db.load_rule_v2_meta(mut st.store, srid) ?? domain.default_rule_v2_meta(srid)
+                            r_meta.canonical_en = .Some(bi.canonical_en.clone())
+                            r_meta.display_zh = .Some(bi.display_zh.clone())
+                            let _ = try db.save_rule_v2_meta(mut st.store, r_meta)
+                        }
+                        for m_idx in 0..plan.auto_mutations.len() {
+                            if plan.auto_mutations[m_idx].upsert_entry is .Some(ent) {
+                                if ent.canonical_en == bi.canonical_en || (!ent.source_rule_ids.is_empty() && !plan.items[i].source_rule_ids.is_empty() && ent.source_rule_ids[0] == plan.items[i].source_rule_ids[0]) {
+                                    let next_ent = domain.clone_memory_entry_v4(ent)
+                                    next_ent.canonical_en = bi.canonical_en.clone()
+                                    next_ent.display_zh = bi.display_zh.clone()
+                                    plan.auto_mutations[m_idx].upsert_entry = .Some(next_ent)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let snapshot_path: Option<str> = .None
     if !plan.auto_mutations.is_empty() {
@@ -1216,6 +1294,15 @@ priv fn handle_decide_weave_item(
                     db.close_memory_store(move ms)
                     return json_err(500, "db_error", e.message)
                 }
+                if domain.contains_cjk(target.display_zh) {
+                    let _ = try db.save_card_translation_cache(
+                        mut st.store,
+                        card.id,
+                        .Some("加固规则：${target.display_zh}"),
+                        .Some("将已批准规则固化为代码、Lint 或测试校验：${target.display_zh}"),
+                        .Ready,
+                    )
+                }
                 emit_ws(mut st, "card.created", encode_card_v2(mut st, card))
             }
             .ExportPrivateAsset => {
@@ -1331,6 +1418,95 @@ priv fn handle_decide_weave_item(
     json_ok(encoded)
 }
 
+priv fn handle_retire_memory_entry(
+    mut st: DaemonState,
+    entry_id: str,
+) -> http.Response needs { std.sys.Clock, std.sys.Fs } {
+    let now = now_ms()
+    let ms = db.open_memory_store(st.data_dir) catch {
+        e => return json_err(500, "memory_store_error", e.message)
+    }
+    let ret_res = try db.retire_memory_entry_v4(mut ms, entry_id, now)
+    let entry_opt = match ret_res {
+        .Ok(opt) => opt
+        .Err(e) => {
+            db.close_memory_store(move ms)
+            return json_err(500, "memory_store_error", e.message)
+        }
+    }
+    let .Some(updated) = entry_opt else {
+        db.close_memory_store(move ms)
+        return json_err(404, "not_found", "Memory entry not found: $entry_id")
+    }
+    let sync_res = try db.sync_memory_markdown_files(mut ms)
+    db.close_memory_store(move ms)
+    if sync_res is .Err(e) {
+        return json_err(500, "memory_store_error", e.message)
+    }
+    record_audit(mut st, "memory_entry", entry_id, "retired", "human", "Retired memory entry")
+    json_ok(encode_memory_entry_v4(updated))
+}
+
+priv fn handle_translate_memory_entry(
+    mut st: DaemonState,
+    entry_id: str,
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let ms = db.open_memory_store(st.data_dir) catch {
+        e => return json_err(500, "memory_store_error", e.message)
+    }
+    let cur_res = try db.get_memory_entry_v4(mut ms, entry_id)
+    let entry_opt = match cur_res {
+        .Ok(opt) => opt
+        .Err(e) => {
+            db.close_memory_store(move ms)
+            return json_err(500, "memory_store_error", e.message)
+        }
+    }
+    let .Some(existing) = entry_opt else {
+        db.close_memory_store(move ms)
+        return json_err(404, "not_found", "Memory entry not found: $entry_id")
+    }
+    let prompt = domain.build_rule_bilingual_prompt(existing.canonical_en)
+    let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
+    let cli_res = try runners.invoke_steward_cli(
+        st.routing_config,
+        engines.view_of(),
+        ".",
+        prompt,
+        st.anthropic_api_key.clone(),
+        st.openai_api_key.clone(),
+        45_000u64,
+    )
+    let (raw_stdout, engine_used) = match cli_res {
+        .Ok(pair) => pair
+        .Err(re) => {
+            db.close_memory_store(move ms)
+            return json_err(502, "bilingual_translation_failed", re.message)
+        }
+    }
+    let bi = match (try runners.parse_rule_bilingual_output(raw_stdout, engine_used)) {
+        .Ok(v) => v
+        .Err(re) => {
+            db.close_memory_store(move ms)
+            return json_err(502, "bilingual_translation_failed", re.message)
+        }
+    }
+    let updated = domain.clone_memory_entry_v4(existing)
+    updated.canonical_en = bi.canonical_en
+    updated.display_zh = bi.display_zh
+    updated.updated_at = now_ms()
+    let save_res = try {
+        db.upsert_memory_entry_v4(mut ms, domain.clone_memory_entry_v4(updated))?
+        db.sync_memory_markdown_files(mut ms)?
+    }
+    db.close_memory_store(move ms)
+    if save_res is .Err(e) {
+        return json_err(500, "memory_store_error", e.message)
+    }
+    record_audit(mut st, "memory_entry", entry_id, "translated", bi.engine_used, "Updated bilingual memory entry")
+    json_ok(encode_memory_entry_v4(updated))
+}
+
 priv fn handle_get_repo_stack_fingerprint(
     mut st: DaemonState,
     repo_id: str,
@@ -1390,6 +1566,14 @@ pub fn dispatch_v4_pillar_b(
         if method == "POST" {
             return .Some(handle_post_memory_entry(mut st, body))
         }
+    }
+
+    if segs.len() == 5 && s2 == "entries" && segs[4] == "retire" && method == "POST" {
+        return .Some(handle_retire_memory_entry(mut st, segs[3]))
+    }
+
+    if segs.len() == 5 && s2 == "entries" && segs[4] == "translate" && method == "POST" {
+        return .Some(handle_translate_memory_entry(mut st, segs[3]))
     }
 
     if segs.len() == 3 && s2 == "weave-runs" && method == "GET" {

@@ -1075,6 +1075,30 @@ pub fn get_rule(mut store: FactoryStore, id: str) -> Option<domain.MemoryRule> n
     if rows.is_empty() { .None } else { .Some(read_rule_row(rows, 0)) }
 }
 
+pub fn delete_rule(mut store: FactoryStore, id: str) -> bool needs { std.sys.Fs } fails { DbError } {
+    if get_rule(mut store, id)?.is_none() {
+        return false
+    }
+    let _ = store.db.exec_params(
+        "DELETE FROM memory_rules WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    true
+}
+
+pub fn purge_archived_rules(mut store: FactoryStore) -> u64 needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT COUNT(*) FROM memory_rules WHERE status IN ('rejected', 'reverted')",
+    ) catch { e => fail map_bsqlite_err(e) }
+    let count = if rows.is_empty() { 0 } else { cell_u64(rows, 0, 0) }
+    if count > 0 {
+        let _ = store.db.exec(
+            "DELETE FROM memory_rules WHERE status IN ('rejected', 'reverted')",
+        ) catch { e => fail map_bsqlite_err(e) }
+    }
+    count
+}
+
 // --- Lead Messages ---
 
 pub fn insert_lead_message(mut store: FactoryStore, msg: domain.LeadMessage) needs { std.sys.Fs } fails { DbError } {

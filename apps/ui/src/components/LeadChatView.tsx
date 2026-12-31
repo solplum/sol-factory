@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   KanbanSquare,
@@ -53,37 +52,12 @@ function SharpenResultCard({
   }) => void;
 }) {
   const { t } = useI18n();
-  const [selectedTerms, setSelectedTerms] = useState<Record<string, boolean>>(() => {
-    const init: Record<string, boolean> = {};
-    for (const term of result.reframeTerms) {
-      init[term.id] = term.selectedByDefault;
-    }
-    return init;
-  });
-
-  useEffect(() => {
-    const init: Record<string, boolean> = {};
-    for (const term of result.reframeTerms) {
-      init[term.id] = term.selectedByDefault;
-    }
-    setSelectedTerms(init);
-  }, [result]);
-
-  const toggleTerm = (id: string) => {
-    setSelectedTerms((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  const briefText = result.rewrittenPrompt.trim();
+  const showDistinctBrief = briefText.length > 0 && briefText !== result.leadRestatement.trim();
 
   const handleQueue = () => {
-    const chosenTermNames = result.reframeTerms
-      .filter((term) => selectedTerms[term.id])
-      .map((term) => term.term);
-    const basePrompt = result.rewrittenPrompt.trim();
-    const finalPrompt =
-      chosenTermNames.length > 0 && !chosenTermNames.every((name) => basePrompt.includes(name))
-        ? `${basePrompt}\n(${chosenTermNames.join(', ')})`
-        : basePrompt;
     onQueue({
-      prompt: finalPrompt,
+      prompt: briefText || result.originalText,
       leadRestatement: result.leadRestatement,
       acceptanceCriteria: result.acceptanceCriteria,
       rigorTier: result.rigorTier ?? rigorTier,
@@ -94,7 +68,7 @@ function SharpenResultCard({
   return (
     <div
       data-testid="sharpen-result-card"
-      className="forge-surface space-y-3.5 rounded-2xl p-4"
+      className="forge-surface space-y-3 rounded-2xl p-4"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-[var(--accent-primary)]">
@@ -116,127 +90,39 @@ function SharpenResultCard({
       {result.leadRestatement && (
         <div
           data-testid="sharpen-restatement"
-          className="rounded-xl border border-[var(--accent-primary)]/30 bg-[var(--accent-primary)]/8 px-3 py-2 text-xs leading-relaxed text-[var(--text-primary)]"
+          className="rounded-xl border border-[var(--accent-primary)]/30 bg-[var(--accent-primary)]/8 px-3 py-2 text-xs font-medium leading-relaxed text-[var(--text-primary)]"
         >
-          <span className="mr-1.5 text-[10px] font-semibold text-[var(--accent-primary)]">
-            {t('chat.restatementLabel')}:
-          </span>
           {result.leadRestatement}
         </div>
       )}
 
-      {result.reframeTriggered && result.reframeTerms.length > 0 && (
-        <div
-          data-testid="reframe-terms-section"
-          className="space-y-2 rounded-xl border border-[var(--color-link)]/35 bg-[var(--color-link)]/8 p-3"
-        >
-          <div className="text-[11px] font-semibold text-[var(--color-link)]">
-            {t('chat.reframeHeading')}
+      {showDistinctBrief && (
+        <div>
+          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            {t('chat.sharpenRewrittenLabel')}
           </div>
-          {result.reframeReason && (
-            <div className="text-[11px] text-[var(--text-secondary)]">{result.reframeReason}</div>
-          )}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {result.reframeTerms.map((term) => {
-              const checked = Boolean(selectedTerms[term.id]);
-              return (
-                <label
-                  key={term.id}
-                  data-testid={`reframe-term-${term.id}`}
-                  className={`flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-xs transition-colors ${
-                    checked
-                      ? 'border-[var(--color-link)]/60 bg-[var(--bg-card)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] opacity-75'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleTerm(term.id)}
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--color-link)]"
-                  />
-                  <div className="min-w-0">
-                    <div className="font-semibold text-[var(--text-primary)]">{term.term}</div>
-                    <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">
-                      {term.plainMeaning}
-                    </div>
-                    {term.addsValue && (
-                      <div className="mt-1 text-[10px] text-[var(--text-muted)]">
-                        {t('chat.reframeAddsValue', { value: term.addsValue })}
-                      </div>
-                    )}
-                  </div>
-                </label>
-              );
-            })}
+          <div
+            data-testid="sharpen-rewritten-prompt"
+            className="whitespace-pre-wrap rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 text-xs leading-relaxed text-[var(--text-primary)]"
+          >
+            {briefText}
           </div>
         </div>
       )}
 
-      <div>
-        <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-          {t('chat.sharpenRewrittenLabel')}
-        </div>
-        <div
-          data-testid="sharpen-rewritten-prompt"
-          className="whitespace-pre-wrap rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 text-xs leading-relaxed text-[var(--text-primary)]"
-        >
-          {result.rewrittenPrompt}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        {result.blindSpots.length > 0 && (
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
-            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-warning)]">
-              {t('chat.sharpenBlindSpots')}
-            </div>
-            <ul className="space-y-1 text-[11px] leading-snug text-[var(--text-secondary)]">
-              {result.blindSpots.map((spot, idx) => (
-                <li key={idx} className="flex items-start gap-1.5">
-                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--color-warning)]" />
-                  <span>{spot}</span>
-                </li>
-              ))}
-            </ul>
+      {result.acceptanceCriteria.length > 0 && (
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-success)]">
+            {t('chat.sharpenAcceptance')}
           </div>
-        )}
-
-        {result.acceptanceCriteria.length > 0 && (
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
-            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-success)]">
-              {t('chat.sharpenAcceptance')}
-            </div>
-            <ul className="space-y-1 text-[11px] leading-snug text-[var(--text-secondary)]">
-              {result.acceptanceCriteria.map((item, idx) => (
-                <li key={idx} className="flex items-start gap-1.5">
-                  <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-[var(--color-success)]" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
-
-      {(result.rawSourceStart || result.experimentVsTaste) && (
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-          {result.rawSourceStart && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-              <div className="mb-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
-                {t('chat.sharpenRawStart')}
-              </div>
-              <div>{result.rawSourceStart}</div>
-            </div>
-          )}
-          {result.experimentVsTaste && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-              <div className="mb-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
-                {t('chat.sharpenExperimentTaste')}
-              </div>
-              <div>{result.experimentVsTaste}</div>
-            </div>
-          )}
+          <ul className="space-y-1 text-[11px] leading-snug text-[var(--text-secondary)]">
+            {result.acceptanceCriteria.map((item, idx) => (
+              <li key={idx} className="flex items-start gap-1.5">
+                <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-[var(--color-success)]" />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -249,9 +135,6 @@ function SharpenResultCard({
             <ShieldAlert className="h-3.5 w-3.5" />
             <span>{t('chat.boundaryWarningHeading')}</span>
           </div>
-          <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-            {t('chat.boundaryWarningDesc')}
-          </p>
           <ul className="mt-1.5 space-y-1 text-[11px] text-[var(--color-redline)]">
             {result.touchedBoundaries.map((b, idx) => (
               <li key={idx}>· {b}</li>
@@ -368,7 +251,6 @@ export function LeadChatView() {
   const queueLeadChat = useFactoryStore((s) => s.queueLeadChat);
 
   const [inputText, setInputText] = useState('');
-  const [includeJargon, setIncludeJargon] = useState(false);
   const [rigorTier, setRigorTier] = useState<ChatRigorTier>('auto');
   const [sending, setSending] = useState(false);
   const [queuing, setQueuing] = useState(false);
@@ -461,7 +343,6 @@ export function LeadChatView() {
     await sharpenPrompt(activeFactory.id, {
       text,
       rigorTier,
-      includeJargon,
     });
   };
 
@@ -851,6 +732,7 @@ export function LeadChatView() {
               <button
                 type="button"
                 data-testid="sharpen-btn"
+                title={t('chat.polishTooltip')}
                 disabled={!inputText.trim() || sharpening}
                 onClick={() => void handleSharpen()}
                 className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-primary)]/20 disabled:cursor-not-allowed disabled:opacity-40"
@@ -858,20 +740,6 @@ export function LeadChatView() {
                 <Wand2 className="h-3.5 w-3.5" />
                 {sharpening ? t('chat.polishing') : t('chat.polishPrompt')}
               </button>
-
-              <label
-                title={t('chat.suggestTermsTitle')}
-                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2 py-1.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <input
-                  type="checkbox"
-                  data-testid="include-jargon-toggle"
-                  checked={includeJargon}
-                  onChange={(e) => setIncludeJargon(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[var(--accent-primary)]"
-                />
-                <span>{t('chat.suggestTerms')}</span>
-              </label>
 
               <button
                 type="button"

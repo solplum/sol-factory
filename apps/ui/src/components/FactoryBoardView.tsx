@@ -152,6 +152,7 @@ function KanbanCard({
           {card.verifiabilityTier && (
             <span
               data-testid="card-verifiability-badge"
+              title={t(`v4.judge.tierTooltip.${card.verifiabilityTier}` as const)}
               className={`inline-flex items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] font-semibold ${
                 card.verifiabilityTier === 'hard_oracle'
                   ? 'border-[var(--color-link)]/40 bg-[var(--color-link)]/12 text-[var(--color-link)]'
@@ -675,7 +676,7 @@ export function FactoryBoardView() {
               onTranslateCard={handleTranslateCard}
               lockingCardId={lockingCardId}
               topControls={
-                col.id === 'needs_you' ? (
+                col.id === 'needs_you' && (grouped.needs_you.length >= 2 || Boolean(landableBatch)) ? (
                   <div
                     data-testid="needs-you-train-controls"
                     className="flex flex-wrap items-center gap-1.5"
@@ -683,6 +684,7 @@ export function FactoryBoardView() {
                     <button
                       type="button"
                       data-testid="needs-you-land-train-btn"
+                      title={t('v4.board.landVerifiedTrainTooltip')}
                       disabled={verifiedTrainCount === 0 || !landableBatch || trainBusy !== null}
                       onClick={() => void handleLandVerifiedTrain()}
                       className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-[var(--color-success)]/15 px-2 py-1 text-[10px] font-semibold text-[var(--color-success)] transition-colors hover:bg-[var(--color-success)]/25 disabled:cursor-not-allowed disabled:opacity-40"
@@ -701,6 +703,7 @@ export function FactoryBoardView() {
                     <button
                       type="button"
                       data-testid="needs-you-run-train-btn"
+                      title={t('v4.board.runMergeTrainTooltip')}
                       disabled={grouped.needs_you.length === 0 || trainBusy !== null}
                       onClick={() => void handleRunMergeTrain()}
                       className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"

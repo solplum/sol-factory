@@ -848,6 +848,11 @@ export function ComplianceSettings() {
                           <div className="flex flex-wrap items-center gap-2">
                             <span
                               data-testid={`verifier-scope-badge-${repo.id}`}
+                              title={
+                                repo.verifierStorageScope === 'repo_interop'
+                                  ? t('v4.settings.verifierScopeRepoTooltip')
+                                  : t('v4.settings.verifierScopeFactoryTooltip')
+                              }
                               className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                                 repo.verifierStorageScope === 'repo_interop'
                                   ? 'bg-[var(--color-link)]/15 text-[var(--color-link)]'

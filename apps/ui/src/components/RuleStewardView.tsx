@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  Archive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -7,8 +8,8 @@ import {
   Loader2,
   Plus,
   ScrollText,
-  ShieldAlert,
   Sparkles,
+  Trash2,
   Undo2,
   X,
 } from 'lucide-react';
@@ -40,6 +41,11 @@ export function RuleStewardView() {
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
   const undoRule = useFactoryStore((s) => s.undoRule);
+  const deleteRule = useFactoryStore((s) => s.deleteRule);
+  const purgeArchivedRules = useFactoryStore((s) => s.purgeArchivedRules);
+  const translateRule = useFactoryStore((s) => s.translateRule);
+  const retireMemoryEntry = useFactoryStore((s) => s.retireMemoryEntry);
+  const translateMemoryEntry = useFactoryStore((s) => s.translateMemoryEntry);
   const createHardeningCard = useFactoryStore((s) => s.createHardeningCard);
   const resolveRuleConflict = useFactoryStore((s) => s.resolveRuleConflict);
   const auditProseFat = useFactoryStore((s) => s.auditProseFat);
@@ -51,6 +57,7 @@ export function RuleStewardView() {
   const [scopeFilter, setScopeFilter] = useState<MemoryScope>('l2_project');
   const [filter, setFilter] = useState<'ALL' | RuleVerdict>('ALL');
   const [evalOpen, setEvalOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [ruleText, setRuleText] = useState('');
   const [targetFile, setTargetFile] = useState('AGENTS.md');
   const [repoId, setRepoId] = useState('');
@@ -58,6 +65,8 @@ export function RuleStewardView() {
   const [replaceSelections, setReplaceSelections] = useState<Record<string, string>>({});
   const [weaveActionBusyId, setWeaveActionBusyId] = useState<string | null>(null);
   const [undoingRunId, setUndoingRunId] = useState<string | null>(null);
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+  const [purgingArchive, setPurgingArchive] = useState(false);
 
   const latestWeave = weaveRuns[0] ?? null;
 
@@ -81,22 +90,31 @@ export function RuleStewardView() {
     [latestWeave],
   );
 
+  const liveRules = useMemo(
+    () => rules.filter((r) => r.status === 'active' || r.status === 'pending'),
+    [rules],
+  );
+  const archivedRules = useMemo(
+    () => rules.filter((r) => r.status === 'rejected' || r.status === 'reverted'),
+    [rules],
+  );
+
   const counts = useMemo(() => {
     const map: Record<'ALL' | RuleVerdict, number> = {
-      ALL: rules.length,
+      ALL: liveRules.length,
       AUTO_APPLY: 0,
       NEEDS_YOU: 0,
       REJECT: 0,
     };
-    for (const r of rules) {
+    for (const r of liveRules) {
       map[r.verdict] = (map[r.verdict] ?? 0) + 1;
     }
     return map;
-  }, [rules]);
+  }, [liveRules]);
 
   const filtered = useMemo(
-    () => (filter === 'ALL' ? rules : rules.filter((r) => r.verdict === filter)),
-    [rules, filter],
+    () => (filter === 'ALL' ? liveRules : liveRules.filter((r) => r.verdict === filter)),
+    [liveRules, filter],
   );
 
   const handleEvaluate = async (e: FormEvent) => {
@@ -136,6 +154,7 @@ export function RuleStewardView() {
           <div className="flex flex-wrap items-center gap-2">
             <span
               data-testid="l0-quota-indicator"
+              title={t('rules.l0QuotaTooltip')}
               className={`tabular-nums inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
                 l0Count >= l0MaxCap
                   ? 'border-[var(--color-warning)]/50 bg-[var(--color-warning)]/14 text-[var(--color-warning)]'
@@ -149,6 +168,7 @@ export function RuleStewardView() {
             <button
               type="button"
               data-testid="weave-memory-btn"
+              title={t('rules.weaveTooltip')}
               disabled={weavingMemory}
               onClick={() => void runMemoryWeave({ trigger: 'manual' })}
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
@@ -185,6 +205,7 @@ export function RuleStewardView() {
                 key={scope}
                 type="button"
                 data-testid={`memory-scope-pill-${scope}`}
+                title={t(`rules.scopeTooltip.${scope}` as const)}
                 onClick={() => setScopeFilter(scope)}
                 className={`whitespace-nowrap rounded-full px-3 py-1 font-medium transition-colors ${
                   scopeFilter === scope
@@ -199,7 +220,7 @@ export function RuleStewardView() {
 
           {scopeFilter === 'l2_project' && (
             <div className="flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1 text-xs">
-              {(['ALL', 'AUTO_APPLY', 'NEEDS_YOU', 'REJECT'] as const).map((tab) => (
+              {(['ALL', 'AUTO_APPLY', 'NEEDS_YOU'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -462,27 +483,55 @@ export function RuleStewardView() {
                   data-testid={`memory-entry-${entry.id}`}
                   className="forge-surface space-y-2 rounded-2xl p-4"
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-full bg-[var(--accent-primary)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-primary)]">
-                      {localizeMemoryScope(locale, entry.scope)}
-                    </span>
-                    {entry.stackTag && (
-                      <span className="rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                        {t('v4.rules.stackTagBadge', { tag: entry.stackTag })}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-[var(--accent-primary)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-primary)]">
+                        {localizeMemoryScope(locale, entry.scope)}
                       </span>
-                    )}
-                    {entry.verifiedRepoIds.length > 0 && (
-                      <span className="text-[10px] text-[var(--text-muted)]">
-                        {t('v4.rules.verifiedRepos', { count: entry.verifiedRepoIds.length })}
+                      {entry.status === 'retired' && (
+                        <span className="rounded-full bg-[var(--bg-pill)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+                          {t('rules.retiredBadge')}
+                        </span>
+                      )}
+                      {entry.stackTag && (
+                        <span className="rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                          {t('v4.rules.stackTagBadge', { tag: entry.stackTag })}
+                        </span>
+                      )}
+                      {entry.verifiedRepoIds.length > 0 && (
+                        <span className="text-[10px] text-[var(--text-muted)]">
+                          {t('v4.rules.verifiedRepos', { count: entry.verifiedRepoIds.length })}
+                        </span>
+                      )}
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        {entry.storagePath}
                       </span>
+                    </div>
+                    {entry.status === 'active' && (
+                      <button
+                        type="button"
+                        data-testid={`retire-memory-${entry.id}`}
+                        onClick={() => void retireMemoryEntry(entry.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[var(--color-warning)]/50 hover:text-[var(--color-warning)]"
+                      >
+                        <Archive className="h-3 w-3" />
+                        <span>{t('rules.retireBtn')}</span>
+                      </button>
                     )}
-                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                      {entry.storagePath}
-                    </span>
                   </div>
                   <BilingualTextBlock
                     canonicalEn={entry.canonicalEn}
                     displayZh={entry.displayZh}
+                    translating={translatingId === entry.id}
+                    allowRetranslate
+                    onTranslate={async () => {
+                      setTranslatingId(entry.id);
+                      try {
+                        await translateMemoryEntry(entry.id);
+                      } finally {
+                        setTranslatingId(null);
+                      }
+                    }}
                     textClassName="text-sm font-medium text-[var(--text-primary)]"
                   />
                 </div>
@@ -505,7 +554,56 @@ export function RuleStewardView() {
             )}
 
             <div className="space-y-3">
-              {filtered.length === 0 ? (
+              {scopedEntries
+                .filter((e) => e.status === 'active')
+                .map((entry) => (
+                  <div
+                    key={entry.id}
+                    data-testid={`memory-entry-${entry.id}`}
+                    className="forge-surface space-y-2 rounded-2xl p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-[var(--color-success)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--color-success)]">
+                          {localizeMemoryScope(locale, entry.scope)}
+                        </span>
+                        {entry.verifiedRepoIds.length > 0 && (
+                          <span className="text-[10px] text-[var(--text-muted)]">
+                            {t('v4.rules.verifiedRepos', { count: entry.verifiedRepoIds.length })}
+                          </span>
+                        )}
+                        <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                          {entry.storagePath}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`retire-memory-${entry.id}`}
+                        onClick={() => void retireMemoryEntry(entry.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[var(--color-warning)]/50 hover:text-[var(--color-warning)]"
+                      >
+                        <Archive className="h-3 w-3" />
+                        <span>{t('rules.retireBtn')}</span>
+                      </button>
+                    </div>
+                    <BilingualTextBlock
+                      canonicalEn={entry.canonicalEn}
+                      displayZh={entry.displayZh}
+                      translating={translatingId === entry.id}
+                      allowRetranslate
+                      onTranslate={async () => {
+                        setTranslatingId(entry.id);
+                        try {
+                          await translateMemoryEntry(entry.id);
+                        } finally {
+                          setTranslatingId(null);
+                        }
+                      }}
+                      textClassName="text-sm font-medium text-[var(--text-primary)]"
+                    />
+                  </div>
+                ))}
+              {filtered.length === 0 && scopedEntries.filter((e) => e.status === 'active').length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
                   {t('rules.empty')}
                 </div>
@@ -551,6 +649,14 @@ export function RuleStewardView() {
                         onResolveConflict={async (ruleId, resolution, merged) => {
                           await resolveRuleConflict(ruleId, resolution, merged);
                         }}
+                        onTranslateRule={async (ruleId) => {
+                          setTranslatingId(ruleId);
+                          try {
+                            await translateRule(ruleId);
+                          } finally {
+                            setTranslatingId(null);
+                          }
+                        }}
                       />
                       <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
                         {localizeRuleReason(locale, rule.reason)}
@@ -590,7 +696,6 @@ export function RuleStewardView() {
                       )}
                       {rule.verdict === 'REJECT' && rule.status === 'rejected' && (
                         <span className="inline-flex items-center gap-1 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
-                          <ShieldAlert className="h-3.5 w-3.5" />
                           {t('rules.auditLogged')}
                         </span>
                       )}
@@ -599,6 +704,86 @@ export function RuleStewardView() {
                 ))
               )}
             </div>
+
+            {archivedRules.length > 0 && (
+              <section
+                data-testid="rules-audit-archive"
+                className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                  <button
+                    type="button"
+                    data-testid="rules-archive-toggle"
+                    onClick={() => setArchiveOpen((v) => !v)}
+                    className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    {archiveOpen ? (
+                      <ChevronDown className="h-4 w-4" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4" />
+                    )}
+                    <Archive className="h-3.5 w-3.5" />
+                    <span>{t('rules.archiveHeading', { count: archivedRules.length })}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="rules-archive-clear-btn"
+                    disabled={purgingArchive}
+                    onClick={async () => {
+                      setPurgingArchive(true);
+                      try {
+                        await purgeArchivedRules();
+                      } finally {
+                        setPurgingArchive(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--color-redline)]/50 hover:text-[var(--color-redline)] disabled:opacity-45"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>{t('rules.archiveClearBtn')}</span>
+                  </button>
+                </div>
+
+                {archiveOpen && (
+                  <div className="space-y-2 border-t border-[var(--border-subtle)] p-4">
+                    <p className="text-[11px] text-[var(--text-muted)]">{t('rules.archiveHint')}</p>
+                    {archivedRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-start justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 text-xs"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                              {localizeRuleStatus(locale, rule.status)}
+                            </span>
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              {formatRelativeTime(rule.createdAt, locale)}
+                            </span>
+                          </div>
+                          <div className="text-[var(--text-secondary)]">
+                            {locale === 'zh-CN' && rule.displayZh ? rule.displayZh : rule.ruleText}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            {localizeRuleReason(locale, rule.reason)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`delete-rule-${rule.id}`}
+                          onClick={() => void deleteRule(rule.id)}
+                          title={t('rules.deleteBtn')}
+                          className="shrink-0 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] p-1.5 text-[var(--text-muted)] hover:border-[var(--color-redline)]/50 hover:text-[var(--color-redline)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
           </>
         )}
       </div>
