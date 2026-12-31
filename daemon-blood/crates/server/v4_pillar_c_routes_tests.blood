@@ -1,0 +1,300 @@
+namespace server
+
+priv fn pc_resp_text(r: http.Response) -> str {
+    match r.body {
+        .Text(s) => s.clone()
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+        _ => ""
+    }
+}
+
+priv fn call_pillar_c(
+    mut st: DaemonState,
+    method: str,
+    path: str,
+    body_str: str,
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let segs = split_path_segments(path)
+    let bytes = std.bytes.of_str(body_str)
+    let resp_opt = dispatch_v4_pillar_c(mut st, method, segs.view_of(), "", bytes.view_of())
+    match resp_opt {
+        .Some(r) => r
+        .None => json_err(404, "not_found", "Pillar C route not matched: $path")
+    }
+}
+
+test "v4 pillar c encoders emit exact camelCase contract JSON shapes" {
+    let models: Vec<domain.DiscoveredModelEntry> = [
+        domain.DiscoveredModelEntry {
+            id: "gemini-4-carbon-high",
+            display_name: "Gemini Carbon (High)",
+            engine: "agy_headless",
+            family: "carbon",
+            effort: .Some("high"),
+            tier: .T1Flagship,
+            is_alias: false,
+        },
+    ]
+    let m_json = encode_discovered_models(models.view_of())
+    assert(m_json.contains("\"displayName\":\"Gemini Carbon (High)\""))
+    assert(m_json.contains("\"tier\":\"t1_flagship\""))
+    assert(m_json.contains("\"isAlias\":false"))
+
+    let ch = domain.ClaudeChannelInfo {
+        source: .CcSwitchThirdParty,
+        base_url: .Some("https://api.minimax.cn/anthropic"),
+        is_official_endpoint: false,
+        effective_model: .Some("MiniMax-M2.5"),
+        opus_alias: .Some("MiniMax-M2.5"),
+        sonnet_alias: .Some("MiniMax-M2.5"),
+        haiku_alias: .Some("MiniMax-M2.5-Flash"),
+        inferred_tier: .T2Workhorse,
+        user_override_tier: .Some(.T1Flagship),
+        effective_tier: .T1Flagship,
+        settings_path: "/Users/test/.claude/settings.json",
+        night_shift_allowed: true,
+        note: "cc-switch active",
+    }
+    let ch_json = encode_claude_channel_info(ch)
+    assert(ch_json.contains("\"source\":\"cc_switch_third_party\""))
+    assert(ch_json.contains("\"isOfficialEndpoint\":false"))
+    assert(ch_json.contains("\"modelAliases\":{\"opus\":\"MiniMax-M2.5\",\"sonnet\":\"MiniMax-M2.5\",\"haiku\":\"MiniMax-M2.5-Flash\"}"))
+    assert(ch_json.contains("\"userOverrideTier\":\"t1_flagship\""))
+    assert(ch_json.contains("\"nightShiftAllowed\":true"))
+
+    let pc = domain.ProxyConfig {
+        mode: .Manual,
+        http_proxy: .Some("http://127.0.0.1:7890"),
+        https_proxy: .Some("http://127.0.0.1:7890"),
+        all_proxy: .Some("socks5://127.0.0.1:7891"),
+        no_proxy: "localhost,127.0.0.1,::1",
+        detected_from_system: false,
+        manual_http_proxy: .Some("http://127.0.0.1:7890"),
+        manual_https_proxy: .Some("http://127.0.0.1:7890"),
+        manual_all_proxy: .Some("socks5://127.0.0.1:7891"),
+    }
+    let pc_json = encode_proxy_config(pc)
+    assert(pc_json.contains("\"mode\":\"manual\""))
+    assert(pc_json.contains("\"httpProxy\":\"http://127.0.0.1:7890\""))
+    assert(pc_json.contains("\"noProxy\":\"localhost,127.0.0.1,::1\""))
+    assert(pc_json.contains("\"detectedFromSystem\":false"))
+
+    let tp = domain.TierPoolConfig {
+        t1_flagship: [
+            domain.TierPoolMember {
+                engine: "agy_headless",
+                model: "gemini-4-carbon-high",
+                display_name: "Gemini Carbon (High)",
+                effort: "high",
+                channel_label: "Antigravity CLI",
+                available: true,
+                primary: true,
+            },
+        ],
+        t2_workhorse: [],
+        t3_fast: [],
+        single_engine_mode: true,
+        active_engine_count: 1u64,
+        updated_at: 123456i64,
+    }
+    let tp_json = encode_tier_pool_config(tp)
+    assert(tp_json.contains("\"t1Flagship\":["))
+    assert(tp_json.contains("\"singleEngineMode\":true"))
+    assert(tp_json.contains("\"activeEngineCount\":1"))
+    assert(tp_json.contains("\"updatedAt\":123456"))
+}
+
+test "v4 pillar c http routes: discovery, non-blocking refresh-models, probe-auth, settings, proxy, and resolve-route" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4-pillar-c-")?
+        let data_dir = std.path.join(dir.path(), "data")
+        let _ = try std.sys.Fs.make_dir_all(data_dir)
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert(false)
+                return
+            }
+        }
+        let st = init_daemon_state(move store, data_dir, "0123456789abcdef0123456789abcdef")
+
+        // 1. GET /v1/engines/discovery (immediate non-blocking response)
+        let disc0 = call_pillar_c(mut st, "GET", "/v1/engines/discovery", "")
+        std.test.assert_eq("discovery status", disc0.status, 200u16)
+        let disc0_txt = pc_resp_text(disc0)
+        assert(disc0_txt.contains("\"engines\":["))
+        assert(disc0_txt.contains("\"tierPools\":{"))
+        assert(disc0_txt.contains("\"proxy\":{"))
+        assert(disc0_txt.contains("\"modelsRefreshing\":false"))
+
+        // 2. POST /v1/engines/refresh-models (immediate non-blocking launch + single-flight dedup + harvest & WS emit)
+        let ref1 = call_pillar_c(mut st, "POST", "/v1/engines/refresh-models", "{}")
+        std.test.assert_eq("refresh status", ref1.status, 200u16)
+        let ref1_txt = pc_resp_text(ref1)
+        if runners.find_binary("agy").is_some() {
+            assert(ref1_txt.contains("\"started\":true"))
+            assert(ref1_txt.contains("\"modelsRefreshing\":true"))
+
+            // Immediate second call deduplicates (single-flight) without blocking
+            let ref2 = call_pillar_c(mut st, "POST", "/v1/engines/refresh-models", "{}")
+            std.test.assert_eq("refresh dedup status", ref2.status, 200u16)
+            assert(pc_resp_text(ref2).contains("\"started\":false"))
+
+            // Event-driven wait on real `agy models` via spawn_io (zero sleep), then verify
+            // detached harvest writes SQLite model_discovery_cache and emits `engines.models_updated`.
+            let job = runners.start_agy_models_refresh(.None) catch {
+                runners.RunnerError { message } => {
+                    std.test.assert_eq("spawn agy models err", message, "")
+                    close_daemon_state(move st)
+                    let _ = try dir.close()
+                    return
+                }
+            }
+            let real_raw = ""
+            match (try runners.wait_agy_models_refresh_result(move job, 20_000u64)) {
+                .Ok(pair) => { real_raw = pair.1 }
+                .Err(err) => {
+                    std.test.assert_eq("wait agy models failed", err.message, "")
+                }
+            }
+            assert(!real_raw.is_empty())
+
+            // Point detached job at completed real output sentinel (simulating background completion with zero sleep)
+            let cache_dir = std.path.join(st.data_dir, "cache")
+            let _ = try std.sys.Fs.make_dir_all(cache_dir)
+            let out_p = std.path.join(cache_dir, "agy_models_harvest.out")
+            let err_p = std.path.join(cache_dir, "agy_models_harvest.err")
+            let done_p = std.path.join(cache_dir, "agy_models_harvest.done")
+            let _ = try std.sys.write_text(out_p, real_raw)
+            let _ = try std.sys.write_text(err_p, "")
+            let _ = try std.sys.write_text(done_p, "0\n")
+            let job_json = "{\"pid\":1,\"outPath\":${j_str(out_p)},\"errPath\":${j_str(err_p)},\"donePath\":${j_str(done_p)},\"startedAt\":1}"
+            let _ = try db.put_setting(mut st.store, "v4_agy_models_refresh_job", job_json, now_ms())
+
+            let d_after = call_pillar_c(mut st, "GET", "/v1/engines/discovery", "")
+            std.test.assert_eq("discovery harvest status", d_after.status, 200u16)
+            let dt = pc_resp_text(d_after)
+            assert(dt.contains("\"modelsRefreshing\":false"))
+            assert(!dt.contains("\"modelsCacheUpdatedAt\":null"))
+            assert(dt.contains("gemini-4-carbon-high"))
+
+            let saw_models_ws = false
+            for ev in st.ws_outbox {
+                if ev.contains("\"type\":\"engines.models_updated\"") {
+                    saw_models_ws = true
+                }
+            }
+            assert(saw_models_ws)
+        }
+
+        // 3. POST /v1/engines/probe-auth (live probes on real installed CLIs)
+        let probe_resp = call_pillar_c(mut st, "POST", "/v1/engines/probe-auth", "{}")
+        std.test.assert_eq("probe-auth status", probe_resp.status, 200u16)
+        let probe_txt = pc_resp_text(probe_resp)
+        assert(probe_txt.contains("\"engines\":["))
+        assert(probe_txt.contains("\"authProbeStatus\":"))
+        assert(probe_txt.contains("\"loginCommand\":\"agy login\""))
+        assert(probe_txt.contains("\"loginCommand\":\"codex login\""))
+        assert(probe_txt.contains("\"loginCommand\":\"claude auth login\""))
+
+        // 4. GET /v1/settings/tier-pools
+        let tp_resp = call_pillar_c(mut st, "GET", "/v1/settings/tier-pools", "")
+        std.test.assert_eq("tier-pools status", tp_resp.status, 200u16)
+        let tp_txt = pc_resp_text(tp_resp)
+        assert(tp_txt.contains("\"t1Flagship\":["))
+        assert(tp_txt.contains("\"t2Workhorse\":["))
+        assert(tp_txt.contains("\"t3Fast\":["))
+
+        // 5. GET & PUT /v1/settings/specialty-routing
+        let sp_get = call_pillar_c(mut st, "GET", "/v1/settings/specialty-routing", "")
+        std.test.assert_eq("specialty get status", sp_get.status, 200u16)
+        let sp_get_txt = pc_resp_text(sp_get)
+        assert(sp_get_txt.contains("\"ui_clean\""))
+        assert(sp_get_txt.contains("\"long_horizon_debug\""))
+        assert(sp_get_txt.contains("\"modeling_algo\""))
+        assert(sp_get_txt.contains("\"mechanical_verify\""))
+        assert(sp_get_txt.contains("gemini-helium-high"))
+
+        let sp_put = call_pillar_c(
+            mut st,
+            "PUT",
+            "/v1/settings/specialty-routing",
+            "{\"preferences\":[{\"specialty\":\"ui_clean\",\"preferredEngine\":\"agy_headless\",\"preferredModel\":\"gemini-4-neon-xhigh\",\"preferredEffort\":\"xhigh\",\"tier\":\"t1_flagship\"}]}",
+        )
+        std.test.assert_eq("specialty put status", sp_put.status, 200u16)
+        assert(pc_resp_text(sp_put).contains("gemini-4-neon-xhigh"))
+
+        let sp_bad = call_pillar_c(
+            mut st,
+            "PUT",
+            "/v1/settings/specialty-routing",
+            "{\"preferences\":[{\"specialty\":\"bogus\",\"tier\":\"t1_flagship\"}]}",
+        )
+        std.test.assert_eq("specialty invalid 400", sp_bad.status, 400u16)
+
+        // 6. PUT /v1/settings/claude-channel-tier (set override + clear with null; never writes ~/.claude/settings.json)
+        let ct_set = call_pillar_c(mut st, "PUT", "/v1/settings/claude-channel-tier", "{\"overrideTier\":\"t1_flagship\"}")
+        std.test.assert_eq("claude tier set status", ct_set.status, 200u16)
+        let ct_set_txt = pc_resp_text(ct_set)
+        assert(ct_set_txt.contains("\"userOverrideTier\":\"t1_flagship\""))
+        assert(ct_set_txt.contains("\"effectiveTier\":\"t1_flagship\""))
+
+        let ct_clear = call_pillar_c(mut st, "PUT", "/v1/settings/claude-channel-tier", "{\"overrideTier\":null}")
+        std.test.assert_eq("claude tier clear status", ct_clear.status, 200u16)
+        assert(pc_resp_text(ct_clear).contains("\"userOverrideTier\":null"))
+
+        let ct_bad = call_pillar_c(mut st, "PUT", "/v1/settings/claude-channel-tier", "{\"overrideTier\":\"t9_invalid\"}")
+        std.test.assert_eq("claude tier bad 400", ct_bad.status, 400u16)
+
+        // 7. GET & PUT /v1/settings/proxy (manual, direct, auto_system, validation)
+        let px_get = call_pillar_c(mut st, "GET", "/v1/settings/proxy", "")
+        std.test.assert_eq("proxy get status", px_get.status, 200u16)
+        assert(pc_resp_text(px_get).contains("\"noProxy\":\"localhost,127.0.0.1,::1\""))
+
+        let px_manual = call_pillar_c(
+            mut st,
+            "PUT",
+            "/v1/settings/proxy",
+            "{\"mode\":\"manual\",\"manualHttpProxy\":\"http://127.0.0.1:7890\",\"manualHttpsProxy\":\"http://127.0.0.1:7890\",\"manualAllProxy\":\"socks5://127.0.0.1:7891\",\"noProxy\":\"localhost,127.0.0.1,::1\"}",
+        )
+        std.test.assert_eq("proxy manual status", px_manual.status, 200u16)
+        let px_m_txt = pc_resp_text(px_manual)
+        assert(px_m_txt.contains("\"mode\":\"manual\""))
+        assert(px_m_txt.contains("\"httpProxy\":\"http://127.0.0.1:7890\""))
+        assert(px_m_txt.contains("\"allProxy\":\"socks5://127.0.0.1:7891\""))
+
+        let px_direct = call_pillar_c(mut st, "PUT", "/v1/settings/proxy", "{\"mode\":\"direct\"}")
+        std.test.assert_eq("proxy direct status", px_direct.status, 200u16)
+        let px_d_txt = pc_resp_text(px_direct)
+        assert(px_d_txt.contains("\"mode\":\"direct\""))
+        assert(px_d_txt.contains("\"httpProxy\":null"))
+
+        let px_bad = call_pillar_c(mut st, "PUT", "/v1/settings/proxy", "{\"mode\":\"manual\",\"manualHttpProxy\":\"not-a-url\"}")
+        std.test.assert_eq("proxy invalid url 400", px_bad.status, 400u16)
+
+        let px_auto = call_pillar_c(mut st, "PUT", "/v1/settings/proxy", "{\"mode\":\"auto_system\"}")
+        std.test.assert_eq("proxy auto status", px_auto.status, 200u16)
+
+        // 8. POST /v1/engines/resolve-route (real specialty & heterogeneous gatekeeper + 422 Fail-Fast)
+        let rr_mech = call_pillar_c(mut st, "POST", "/v1/engines/resolve-route", "{\"specialty\":\"mechanical_verify\",\"rigorTier\":\"standard\"}")
+        std.test.assert_eq("resolve mechanical_verify status", rr_mech.status, 200u16)
+        let rr_mech_txt = pc_resp_text(rr_mech)
+        assert(!rr_mech_txt.contains("\"engine\":\"zcode\""))
+
+        let rr_gk = call_pillar_c(mut st, "POST", "/v1/engines/resolve-route", "{\"tier\":\"t1_flagship\",\"authorEngine\":\"codex\",\"requireGatekeeper\":true}")
+        std.test.assert_eq("resolve gatekeeper status", rr_gk.status, 200u16)
+        let rr_gk_txt = pc_resp_text(rr_gk)
+        assert(rr_gk_txt.contains("\"engine\":\"agy_headless\""))
+        assert(rr_gk_txt.contains("\"heterogeneousReview\":true"))
+
+        // Force all engines unauthenticated in cached probe state -> resolve-route MUST Fail-Fast 422!
+        let all_unauth = "{\"probes\":[{\"key\":\"agy\",\"status\":\"unauthenticated\",\"detail\":\"no\",\"loginCommand\":\"agy login\"},{\"key\":\"codex\",\"status\":\"unauthenticated\",\"detail\":\"no\",\"loginCommand\":\"codex login\"},{\"key\":\"claude\",\"status\":\"unauthenticated\",\"detail\":\"no\",\"loginCommand\":\"claude auth login\"}],\"updatedAt\":999}"
+        let _ = try db.put_setting(mut st.store, "v4_auth_probe_cache", all_unauth, now_ms())
+        let rr_fail = call_pillar_c(mut st, "POST", "/v1/engines/resolve-route", "{\"tier\":\"t1_flagship\"}")
+        std.test.assert_eq("resolve unauthenticated fail-fast 422", rr_fail.status, 422u16)
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}

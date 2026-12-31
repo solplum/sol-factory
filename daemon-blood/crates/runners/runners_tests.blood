@@ -1,5 +1,99 @@
 namespace runners
 
+priv fn make_test_enriched_engine(
+    id: str,
+    available: bool,
+    probe: domain.AuthProbeStatus,
+    channel: Option<domain.ClaudeChannelInfo>,
+    models: Vec<domain.DiscoveredModelEntry>,
+) -> EnrichedEngineStatus {
+    let ns_allowed = match channel {
+        .Some(ci) => available && ci.night_shift_allowed
+        .None => available
+    }
+    EnrichedEngineStatus {
+        base: domain.EngineStatus {
+            id: id.clone(),
+            label: id.clone(),
+            binary_path: if available { .Some("/usr/local/bin/$id") } else { .None },
+            version: if available { .Some("1.0.0") } else { .None },
+            available,
+            auth_mode: if !available { "missing" } else if probe == .ApiKey { "api_key" } else { "cli_login" },
+            night_shift_allowed: ns_allowed,
+            compliance_note: "test",
+            compliance_code: "test",
+        },
+        auth_probe_status: probe,
+        auth_detail: .Some("test"),
+        login_command: match id {
+            "agy_acp" | "agy_headless" => .Some("agy login")
+            "codex" => .Some("codex login")
+            "claude" => .Some("claude auth login")
+            _ => .None
+        },
+        channel_info: channel.clone(),
+        discovered_models: models.clone(),
+    }
+}
+
+priv fn sample_agy_models_output() -> str {
+    """
+Fetching available models...
+gemini-4-neon-high	Gemini Neon (High)
+gemini-4-neon-xhigh	Gemini Neon (XHigh)
+gemini-4-neon-medium	Gemini Neon (Medium)
+gemini-4-neon-low	Gemini Neon (Low)
+gemini-4-carbon-medium	Gemini Carbon (Medium)
+gemini-4-carbon-high	Gemini Carbon (High)
+gemini-4-carbon-low	Gemini Carbon (Low)
+gemini-helium-high	Gemini Helium (High)
+gemini-helium-xhigh	Gemini Helium (XHigh)
+gemini-helium-medium	Gemini Helium (Medium)
+gemini-helium-low	Gemini Helium (Low)
+gemini-pro-orchestrator	Orchestrator (Carbon)
+claude-opus-5-5-high	Claude Opus 5.5 (High)
+claude-sonnet-5-5-high	Claude Sonnet 5.5 (High)
+"""
+}
+
+test "legacy hardcoded models and pstack-models.md are completely purged from defaults" {
+    let legacy_banned: [str; 7] = [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "claude-sonnet-4",
+        "claude-sonnet-4-20250514",
+        "zcode-default",
+    ]
+    let routing = default_role_routing()
+    let domain_routing = domain.default_role_routing_config()
+    let spec = domain.compile_spec_from_prompt("Ship V4 pillar C", .Fullstack, domain_routing)
+    let fallback_entry = resolve_route(routing, "unknown_role")
+
+    for r in routing.routes {
+        for banned in legacy_banned {
+            assert(r.model != banned)
+        }
+        if r.role == "breaker" || r.role == "prover" || r.role == "steward" {
+            assert(r.engine != "zcode")
+        }
+    }
+    for r in spec.roles {
+        for banned in legacy_banned {
+            assert(r.model != banned)
+        }
+    }
+    for banned in legacy_banned {
+        assert(fallback_entry.model != banned)
+    }
+
+    // Verify complementary heterogeneous gatekeeper in domain.state_machine
+    std.test.assert_eq("codex author -> agy gatekeeper", domain.pick_heterogeneous_gatekeeper("codex", domain_routing), "agy_headless")
+    let agy_gk = domain.pick_heterogeneous_gatekeeper("agy_headless", domain_routing)
+    assert(agy_gk == "codex" || agy_gk == "claude")
+}
+
 test "discover_engines finds real installed official CLIs" {
     provide { std.sys.Host } {
         let engines = discover_engines()
@@ -15,85 +109,501 @@ test "discover_engines finds real installed official CLIs" {
         std.test.assert_eq("code 4", engines[4].compliance_code, "zcode_protocol")
         let with_key = discover_engines_with_keys(.Some("sk-ant-key"), .None)
         std.test.assert_eq("claude key code", with_key[3].compliance_code, "claude_api_key_ready")
-        let without_key = discover_engines_with_keys(.Some(""), .None)
-        std.test.assert_eq("claude consumer code", without_key[3].compliance_code, "claude_consumer_blocked")
+        assert(with_key[3].night_shift_allowed)
         assert(engines[0].available)
         assert(engines[2].available)
         assert(engines[3].available)
-        assert(engines[4].available)
     }
 }
 
-test "parse_pstack_overrides applies valid markdown table rows read-only" {
-    let base = default_role_routing()
-    let md = """
-# pstack model overrides
-| role | engine | model | effort |
-|---|---|---|---|
-| builder | claude | claude-opus-4 | xhigh |
-| prover | zcode | glm-4.5 | high |
-| ignored | bogus_engine | foo | low |
-"""
-    let updated = parse_pstack_overrides(md, base)
-    let builder = resolve_route(updated, "builder")
-    std.test.assert_eq("builder engine", builder.engine, "claude")
-    std.test.assert_eq("builder model", builder.model, "claude-opus-4")
-    std.test.assert_eq("builder effort", builder.effort, "xhigh")
+test "parse_agy_models_output parses tab-separated models into family, effort, and tier" {
+    let models = parse_agy_models_output(sample_agy_models_output())
+    std.test.assert_eq("parsed count", models.len(), 14u64)
 
-    let prover = resolve_route(updated, "prover")
-    std.test.assert_eq("prover engine", prover.engine, "zcode")
-    std.test.assert_eq("prover model", prover.model, "glm-4.5")
-    std.test.assert_eq("prover effort", prover.effort, "high")
+    let found_carbon_hi = false
+    let found_neon_xhi = false
+    let found_neon_hi = false
+    let found_helium_hi = false
+    let found_opus_hi = false
+    let found_sonnet_hi = false
 
-    let lead = resolve_route(updated, "lead")
-    std.test.assert_eq("lead engine", lead.engine, "agy_acp")
+    for m in models {
+        if m.id == "gemini-4-carbon-high" {
+            found_carbon_hi = true
+            std.test.assert_eq("carbon family", m.family, "carbon")
+            std.test.assert_eq("carbon effort", m.effort ?? "", "high")
+            assert(m.tier == .T1Flagship)
+        } else if m.id == "gemini-4-neon-xhigh" {
+            found_neon_xhi = true
+            std.test.assert_eq("neon xhigh family", m.family, "neon")
+            std.test.assert_eq("neon xhigh effort", m.effort ?? "", "xhigh")
+            assert(m.tier == .T1Flagship)
+        } else if m.id == "gemini-4-neon-high" {
+            found_neon_hi = true
+            std.test.assert_eq("neon high effort", m.effort ?? "", "high")
+            assert(m.tier == .T2Workhorse)
+        } else if m.id == "gemini-helium-high" {
+            found_helium_hi = true
+            std.test.assert_eq("helium family", m.family, "helium")
+            std.test.assert_eq("helium effort", m.effort ?? "", "high")
+            assert(m.tier == .T3Fast)
+        } else if m.id == "claude-opus-5-5-high" {
+            found_opus_hi = true
+            assert(m.tier == .T1Flagship)
+        } else if m.id == "claude-sonnet-5-5-high" {
+            found_sonnet_hi = true
+            assert(m.tier == .T2Workhorse)
+        }
+    }
+    assert(found_carbon_hi)
+    assert(found_neon_xhi)
+    assert(found_neon_hi)
+    assert(found_helium_hi)
+    assert(found_opus_hi)
+    assert(found_sonnet_hi)
 }
 
-test "claude adapter blocks unattended night shift without ANTHROPIC_API_KEY" {
+test "non-blocking agy models refresh via spawn_io completes with real models" {
+    provide { std.sys.Host } {
+        if find_binary("agy").is_none() {
+            return
+        }
+        let job = start_agy_models_refresh(.None) catch {
+            RunnerError { message } => {
+                std.test.assert_eq("start refresh err", message, "")
+                return
+            }
+        }
+        // 1. Immediate non-blocking poll proves event-loop never blocks.
+        // 2. Event-driven wait (`wait_within`, zero sleep) collects real `agy models`.
+        let done_models: Vec<domain.DiscoveredModelEntry> = []
+        let finished = false
+        match poll_agy_models_refresh(move job) {
+            .Pending { job: still } => {
+                match wait_agy_models_refresh(move still, 25_000u64) {
+                    .Completed { models, .. } => {
+                        done_models = models
+                        finished = true
+                    }
+                    .Failed { error, .. } => {
+                        std.test.assert_eq("agy models refresh failed", error, "")
+                        finished = true
+                    }
+                    .Pending { job: leftover } => {
+                        abort_agy_models_refresh(move leftover)
+                    }
+                }
+            }
+            .Completed { models, .. } => {
+                done_models = models
+                finished = true
+            }
+            .Failed { error, .. } => {
+                std.test.assert_eq("agy models refresh failed", error, "")
+                finished = true
+            }
+        }
+        assert(finished)
+        assert(done_models.len() > 0u64)
+    }
+}
+
+test "cc-switch read-only settings parsing, tier classification, Night Shift guard, and env passthrough" {
+    // 1. Official Anthropic consumer OAuth -> Night Shift BLOCKED
+    let official_ch = parse_claude_channel_info(
+        .Some("{}"),
+        "/Users/test/.claude/settings.json",
+        .None,
+        .None,
+        false,
+        .None,
+        .None,
+    )
+    assert(official_ch.source == .OfficialOauth)
+    assert(official_ch.is_official_endpoint)
+    assert(!official_ch.night_shift_allowed)
+    assert(official_ch.effective_tier == .T1Flagship)
+
     let blocked = try {
-        let _spec = build_claude_spec("/usr/local/bin/claude", "/tmp", "hi", "1.50", .None, true)?
+        let _s = build_claude_spec_v4("/usr/local/bin/claude", "/tmp", "hi", .Some("opus"), .Some("high"), "1.50", .None, .Some(official_ch.clone()), true, .None)?
         false
     } catch {
         RunnerError { .. } => true
     }
     assert(blocked)
 
-    let spec = build_claude_spec("/usr/local/bin/claude", "/tmp", "hi", "1.50", .Some("sk-ant-test-in-mem"), true) catch {
+    // 2. cc-switch third-party endpoint (MiniMax-M2.5) -> Night Shift ALLOWED, T2 Workhorse (not misclassified as T3 despite "mini" substring!), ZERO ANTHROPIC_* env mutations!
+    let minimax_json = """
+{
+  "model": "MiniMax-M2.5",
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://api.minimax.cn/anthropic",
+    "ANTHROPIC_MODEL": "MiniMax-M2.5",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "MiniMax-M2.5",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "MiniMax-M2.5",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "MiniMax-M2.5-Flash"
+  }
+}
+"""
+    let minimax_ch = parse_claude_channel_info(
+        .Some(minimax_json),
+        "/Users/test/.claude/settings.json",
+        .None,
+        .None,
+        false,
+        .None,
+        .None,
+    )
+    assert(minimax_ch.source == .CcSwitchThirdParty)
+    assert(!minimax_ch.is_official_endpoint)
+    assert(minimax_ch.night_shift_allowed)
+    std.test.assert_eq("minimax base_url", minimax_ch.base_url ?? "", "https://api.minimax.cn/anthropic")
+    std.test.assert_eq("minimax model", minimax_ch.effective_model ?? "", "MiniMax-M2.5")
+    std.test.assert_eq("minimax haiku alias", minimax_ch.haiku_alias ?? "", "MiniMax-M2.5-Flash")
+    assert(minimax_ch.inferred_tier == .T2Workhorse)
+    assert(minimax_ch.effective_tier == .T2Workhorse)
+
+    let spec = build_claude_spec_v4(
+        "/usr/local/bin/claude",
+        "/tmp",
+        "night shift task",
+        .Some("MiniMax-M2.5"),
+        .Some("high"),
+        "2.50",
+        .None,
+        .Some(minimax_ch.clone()),
+        true,
+        .None,
+    ) catch {
         RunnerError { message } => {
-            std.test.assert_eq("unexpected error", message, "")
+            std.test.assert_eq("unexpected cc-switch night shift block", message, "")
             return
         }
     }
-    std.test.assert_eq("args len", spec.args.len(), 7u64)
-    std.test.assert_eq("flag -p", spec.args[0], "-p")
-    std.test.assert_eq("stream-json", spec.args[2], "stream-json")
-    std.test.assert_eq("budget flag", spec.args[4], "--max-budget-usd")
-    std.test.assert_eq("budget val", spec.args[5], "1.50")
-    std.test.assert_eq("env len", spec.env_set.len(), 1u64)
-    std.test.assert_eq("env key", spec.env_set[0].0, "ANTHROPIC_API_KEY")
+    // Verify ZERO ANTHROPIC_* env vars are set or unset when keychain key is unset!
+    for kv in spec.env_set {
+        assert(!kv.0.starts_with("ANTHROPIC_"))
+    }
+    for u in spec.env_unset {
+        assert(!u.starts_with("ANTHROPIC_"))
+    }
+
+    // 3. cc-switch low-tier Flash model -> T3Fast, overrideTier lifts effective_tier to T1Flagship
+    let flash_json = "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://open.bigmodel.cn/api/anthropic\",\"ANTHROPIC_MODEL\":\"GLM-4.7-Flash\"}}"
+    let flash_ch = parse_claude_channel_info(.Some(flash_json.clone()), "/Users/test/.claude/settings.json", .None, .None, false, .None, .None)
+    assert(flash_ch.inferred_tier == .T3Fast)
+    assert(flash_ch.effective_tier == .T3Fast)
+    let flash_overridden = parse_claude_channel_info(.Some(flash_json), "/Users/test/.claude/settings.json", .None, .None, false, .None, .Some(.T1Flagship))
+    assert(flash_overridden.inferred_tier == .T3Fast)
+    assert(flash_overridden.effective_tier == .T1Flagship)
 }
 
-test "official adapter command builders emit exact protocol flags" {
-    let acp = build_agy_acp_spec("/usr/local/bin/agy", "/tmp/wt", [])
-    std.test.assert_eq("acp 0", acp.args[0], "acp")
-    std.test.assert_eq("acp 1", acp.args[1], "--stdio")
-    std.test.assert_eq("acp 2", acp.args[2], "--process-per-session")
+test "tier pools auto-assemble for single-subscription and multi-subscription cleanly" {
+    let agy_models = parse_agy_models_output(sample_agy_models_output())
+    let codex_models = discover_codex_models(.Some("gpt-6.3-astra"))
+    let official_claude_ch = parse_claude_channel_info(.Some("{}"), "~/.claude/settings.json", .None, .None, false, .Some("sk-ant-test"), .None)
+    let claude_models = discover_claude_models(official_claude_ch.clone())
 
-    let agy_h = build_agy_headless_spec("/usr/local/bin/agy", "/tmp/wt", "fix bug")
+    // Single-subscription: Antigravity only -> fills T1/T2/T3 with zero errors!
+    let agy_only: Vec<EnrichedEngineStatus> = [
+        make_test_enriched_engine("agy_headless", true, .Authenticated, .None, agy_models.clone()),
+        make_test_enriched_engine("codex", true, .Unauthenticated, .None, codex_models.clone()),
+        make_test_enriched_engine("claude", false, .Unauthenticated, .None, []),
+    ]
+    let tp_agy = assemble_tier_pools(agy_only.view_of(), 1000i64)
+    assert(tp_agy.single_engine_mode)
+    std.test.assert_eq("agy single count", tp_agy.active_engine_count, 1u64)
+    assert(tp_agy.t1_flagship.len() >= 1u64)
+    std.test.assert_eq("agy T1 primary", tp_agy.t1_flagship[0].model, "gemini-4-carbon-high")
+    assert(tp_agy.t2_workhorse.len() == 1u64)
+    std.test.assert_eq("agy T2 primary", tp_agy.t2_workhorse[0].model, "gemini-4-neon-high")
+    assert(tp_agy.t3_fast.len() == 1u64)
+    std.test.assert_eq("agy T3 primary", tp_agy.t3_fast[0].model, "gemini-helium-high")
+
+    // Single-subscription: Codex only -> fills T1/T2/T3 cleanly!
+    let codex_only: Vec<EnrichedEngineStatus> = [
+        make_test_enriched_engine("codex", true, .Authenticated, .None, codex_models.clone()),
+    ]
+    let tp_codex = assemble_tier_pools(codex_only.view_of(), 1000i64)
+    assert(tp_codex.single_engine_mode)
+    std.test.assert_eq("codex T1 effort", tp_codex.t1_flagship[0].effort, "xhigh")
+    std.test.assert_eq("codex T2 effort", tp_codex.t2_workhorse[0].effort, "high")
+    std.test.assert_eq("codex T3 effort", tp_codex.t3_fast[0].effort, "medium")
+
+    // Multi-subscription: Antigravity + Codex + Claude side-by-side!
+    let multi: Vec<EnrichedEngineStatus> = [
+        make_test_enriched_engine("agy_acp", true, .Authenticated, .None, agy_models.clone()),
+        make_test_enriched_engine("agy_headless", true, .Authenticated, .None, agy_models.clone()),
+        make_test_enriched_engine("codex", true, .Authenticated, .None, codex_models.clone()),
+        make_test_enriched_engine("claude", true, .ApiKey, .Some(official_claude_ch), claude_models),
+    ]
+    let tp_multi = assemble_tier_pools(multi.view_of(), 2000i64)
+    assert(!tp_multi.single_engine_mode)
+    std.test.assert_eq("multi active count (agy counts as 1 family)", tp_multi.active_engine_count, 3u64)
+    std.test.assert_eq("multi T1 peers (Carbon/Astra/Opus/NeonXHigh)", tp_multi.t1_flagship.len(), 4u64)
+    std.test.assert_eq("multi T2 peers (Neon/Astra/Sonnet)", tp_multi.t2_workhorse.len(), 3u64)
+    std.test.assert_eq("multi T3 peers (Helium/AstraMed/Lightweight)", tp_multi.t3_fast.len(), 3u64)
+}
+
+test "4 horizontal specialties, complementary heterogeneous gatekeeper, and cc-switch T1 tier guard" {
+    let agy_models = parse_agy_models_output(sample_agy_models_output())
+    let codex_models = discover_codex_models(.Some("gpt-6.3-astra"))
+    let official_claude_ch = parse_claude_channel_info(.Some("{}"), "~/.claude/settings.json", .None, .None, false, .Some("sk-ant-test"), .None)
+    let claude_models = discover_claude_models(official_claude_ch.clone())
+
+    let multi: Vec<EnrichedEngineStatus> = [
+        make_test_enriched_engine("agy_headless", true, .Authenticated, .None, agy_models.clone()),
+        make_test_enriched_engine("codex", true, .Authenticated, .None, codex_models.clone()),
+        make_test_enriched_engine("claude", true, .ApiKey, .Some(official_claude_ch), claude_models),
+    ]
+    let tp_multi = assemble_tier_pools(multi.view_of(), 2000i64)
+    let prefs = default_specialty_preferences()
+
+    // ui_clean -> Antigravity Neon High (and Neon XHigh on rigorous)
+    let ui_std = resolve_v4_route(
+        RouteResolveInput { specialty: .Some(.UiClean), tier: .None, rigor_tier: .Some(.Standard), author_engine: .None, require_gatekeeper: false, night_shift: false, fast_service_tier_authorized: false },
+        multi.view_of(), tp_multi.clone(), prefs.view_of(),
+    )
+    assert(ui_std.is_ok())
+    if ui_std is .Ok(r) {
+        std.test.assert_eq("ui_clean engine", r.engine, "agy_headless")
+        std.test.assert_eq("ui_clean model", r.model, "gemini-4-neon-high")
+        std.test.assert_eq("ui_clean effort", r.effort, "high")
+    }
+    let ui_rig = resolve_v4_route(
+        RouteResolveInput { specialty: .Some(.UiClean), tier: .None, rigor_tier: .Some(.Rigorous), author_engine: .None, require_gatekeeper: false, night_shift: false, fast_service_tier_authorized: false },
+        multi.view_of(), tp_multi.clone(), prefs.view_of(),
+    )
+    assert(ui_rig.is_ok())
+    if ui_rig is .Ok(r) {
+        std.test.assert_eq("ui_clean rigorous model", r.model, "gemini-4-neon-xhigh")
+        std.test.assert_eq("ui_clean rigorous effort", r.effort, "xhigh")
+    }
+
+    // long_horizon_debug & modeling_algo -> Codex Astra High/XHigh
+    let dbg_r = resolve_v4_route(
+        RouteResolveInput { specialty: .Some(.LongHorizonDebug), tier: .None, rigor_tier: .Some(.Rigorous), author_engine: .None, require_gatekeeper: false, night_shift: false, fast_service_tier_authorized: false },
+        multi.view_of(), tp_multi.clone(), prefs.view_of(),
+    )
+    if dbg_r is .Ok(r) {
+        std.test.assert_eq("debug engine", r.engine, "codex")
+        std.test.assert_eq("debug model", r.model, "gpt-6.3-astra")
+        std.test.assert_eq("debug effort", r.effort, "xhigh")
+    } else { assert(false) }
+
+    let algo_r = resolve_v4_route(
+        RouteResolveInput { specialty: .Some(.ModelingAlgo), tier: .None, rigor_tier: .Some(.Standard), author_engine: .None, require_gatekeeper: false, night_shift: false, fast_service_tier_authorized: false },
+        multi.view_of(), tp_multi.clone(), prefs.view_of(),
+    )
+    if algo_r is .Ok(r) {
+        std.test.assert_eq("algo engine", r.engine, "codex")
+        std.test.assert_eq("algo effort", r.effort, "high")
+    } else { assert(false) }
+
+    // mechanical_verify -> Antigravity Helium High (NEVER zcode!)
+    let mech_r = resolve_v4_route(
+        RouteResolveInput { specialty: .Some(.MechanicalVerify), tier: .None, rigor_tier: .None, author_engine: .None, require_gatekeeper: false, night_shift: false, fast_service_tier_authorized: false },
+        multi.view_of(), tp_multi.clone(), prefs.view_of(),
+    )
+    if mech_r is .Ok(r) {
+        std.test.assert_eq("mech engine", r.engine, "agy_headless")
+        std.test.assert_eq("mech model", r.model, "gemini-helium-high")
+        std.test.assert_eq("mech effort", r.effort, "high")
+    } else { assert(false) }
+
+    // Complementary Gatekeeper: Antigravity-authored -> Codex Astra; Codex-authored -> Antigravity Carbon
+    let gk_for_agy = resolve_v4_route(
+        RouteResolveInput { specialty: .None, tier: .Some(.T1Flagship), rigor_tier: .Some(.Standard), author_engine: .Some("agy_headless"), require_gatekeeper: true, night_shift: false, fast_service_tier_authorized: false },
+        multi.view_of(), tp_multi.clone(), prefs.view_of(),
+    )
+    if gk_for_agy is .Ok(r) {
+        std.test.assert_eq("gk for agy -> codex", r.engine, "codex")
+        assert(r.heterogeneous_review)
+        assert(r.single_engine_note.is_none())
+    } else { assert(false) }
+
+    let gk_for_codex = resolve_v4_route(
+        RouteResolveInput { specialty: .None, tier: .Some(.T1Flagship), rigor_tier: .Some(.Standard), author_engine: .Some("codex"), require_gatekeeper: true, night_shift: false, fast_service_tier_authorized: false },
+        multi.view_of(), tp_multi.clone(), prefs.view_of(),
+    )
+    if gk_for_codex is .Ok(r) {
+        std.test.assert_eq("gk for codex -> agy Carbon", r.engine, "agy_headless")
+        std.test.assert_eq("gk for codex model", r.model, "gemini-4-carbon-high")
+        assert(r.heterogeneous_review)
+    } else { assert(false) }
+
+    // Single-engine fallback honestly labels `single_engine_independent_context`
+    let agy_only: Vec<EnrichedEngineStatus> = [
+        make_test_enriched_engine("agy_headless", true, .Authenticated, .None, agy_models.clone()),
+    ]
+    let tp_single = assemble_tier_pools(agy_only.view_of(), 2000i64)
+    let gk_single = resolve_v4_route(
+        RouteResolveInput { specialty: .None, tier: .Some(.T1Flagship), rigor_tier: .Some(.Standard), author_engine: .Some("agy_headless"), require_gatekeeper: true, night_shift: false, fast_service_tier_authorized: false },
+        agy_only.view_of(), tp_single, prefs.view_of(),
+    )
+    if gk_single is .Ok(r) {
+        assert(!r.heterogeneous_review)
+        std.test.assert_eq("single engine honest label", r.single_engine_note ?? "", "single_engine_independent_context")
+    } else { assert(false) }
+
+    // cc-switch T3 Flash model NEVER silently receives T1 Flagship work -> Fail-Fast `cc_switch_tier_mismatch`!
+    let flash_ch = parse_claude_channel_info(
+        .Some("{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://open.bigmodel.cn/api/anthropic\",\"ANTHROPIC_MODEL\":\"GLM-4.7-Flash\"}}"),
+        "~/.claude/settings.json",
+        .None, .None, false, .None, .None,
+    )
+    let flash_only: Vec<EnrichedEngineStatus> = [
+        make_test_enriched_engine("claude", true, .ApiKey, .Some(flash_ch.clone()), discover_claude_models(flash_ch.clone())),
+    ]
+    let tp_flash = assemble_tier_pools(flash_only.view_of(), 2000i64)
+    assert(tp_flash.t1_flagship.is_empty())
+    let t1_fail = resolve_v4_route(
+        RouteResolveInput { specialty: .None, tier: .Some(.T1Flagship), rigor_tier: .None, author_engine: .None, require_gatekeeper: false, night_shift: false, fast_service_tier_authorized: false },
+        flash_only.view_of(), tp_flash, prefs.view_of(),
+    )
+    match t1_fail {
+        .Err(err) => std.test.assert_eq("cc_switch T1 fail-fast code", err.code, "cc_switch_tier_mismatch")
+        .Ok(_) => assert(false)
+    }
+
+    // With valid T1 peer + specialty explicitly pointing to T3 cc-switch Claude -> routes to valid T1 peer with warning!
+    let flash_plus_codex: Vec<EnrichedEngineStatus> = [
+        make_test_enriched_engine("codex", true, .Authenticated, .None, codex_models),
+        make_test_enriched_engine("claude", true, .ApiKey, .Some(flash_ch.clone()), discover_claude_models(flash_ch)),
+    ]
+    let tp_fc = assemble_tier_pools(flash_plus_codex.view_of(), 2000i64)
+    let claude_pref: Vec<domain.SpecialtyPreference> = [
+        domain.SpecialtyPreference {
+            specialty: .ModelingAlgo,
+            preferred_engine: .Some("claude"),
+            preferred_model: .None,
+            preferred_effort: .Some("high"),
+            tier: .T1Flagship,
+        },
+    ]
+    let rerouted = resolve_v4_route(
+        RouteResolveInput { specialty: .Some(.ModelingAlgo), tier: .None, rigor_tier: .Some(.Standard), author_engine: .None, require_gatekeeper: false, night_shift: false, fast_service_tier_authorized: false },
+        flash_plus_codex.view_of(), tp_fc, claude_pref.view_of(),
+    )
+    if rerouted is .Ok(r) {
+        std.test.assert_eq("rerouted to codex T1 peer", r.engine, "codex")
+        assert(!r.warnings.is_empty())
+        assert(r.warnings[0].contains("cc_switch_tier_mismatch"))
+    } else { assert(false) }
+}
+
+test "official adapter builders emit full V4 CLI flags, rigor effort, proxy env, and fail-fast on bad model" {
+    let manual_proxy = domain.ProxyConfig {
+        mode: .Manual,
+        http_proxy: .Some("http://127.0.0.1:7890"),
+        https_proxy: .Some("http://127.0.0.1:7890"),
+        all_proxy: .Some("socks5://127.0.0.1:7891"),
+        no_proxy: DEFAULT_NO_PROXY,
+        detected_from_system: false,
+        manual_http_proxy: .Some("http://127.0.0.1:7890"),
+        manual_https_proxy: .Some("http://127.0.0.1:7890"),
+        manual_all_proxy: .Some("socks5://127.0.0.1:7891"),
+    }
+
+    // agy ACP with global --model & --effort before `acp`
+    let acp = build_agy_acp_spec_v4("/usr/local/bin/agy", "/tmp/wt", [], .Some("gemini-4-carbon-high"), .Some("high"), .Some(manual_proxy.clone()))
+    std.test.assert_eq("acp 0", acp.args[0], "--model")
+    std.test.assert_eq("acp 1", acp.args[1], "gemini-4-carbon-high")
+    std.test.assert_eq("acp 2", acp.args[2], "--effort")
+    std.test.assert_eq("acp 3", acp.args[3], "high")
+    std.test.assert_eq("acp 4", acp.args[4], "acp")
+    std.test.assert_eq("acp 5", acp.args[5], "--stdio")
+
+    // agy headless with --model & --effort
+    let agy_h = build_agy_headless_spec_v4("/usr/local/bin/agy", "/tmp/wt", "fix bug", .Some("gemini-4-neon-xhigh"), .Some("xhigh"), .Some(manual_proxy.clone()))
     std.test.assert_eq("agy_h 0", agy_h.args[0], "-p")
     std.test.assert_eq("agy_h 2", agy_h.args[2], "--output-format")
     std.test.assert_eq("agy_h 3", agy_h.args[3], "stream-json")
+    std.test.assert_eq("agy_h 4", agy_h.args[4], "--model")
+    std.test.assert_eq("agy_h 5", agy_h.args[5], "gemini-4-neon-xhigh")
+    std.test.assert_eq("agy_h 6", agy_h.args[6], "--effort")
+    std.test.assert_eq("agy_h 7", agy_h.args[7], "xhigh")
 
-    let codex_s = build_codex_exec_spec("/opt/homebrew/bin/codex", "/tmp/wt", "ship it", .Some("gpt-5.4"), .None)
-    std.test.assert_eq("codex 0", codex_s.args[0], "exec")
-    std.test.assert_eq("codex 1", codex_s.args[1], "--json")
-    std.test.assert_eq("codex 2", codex_s.args[2], "--cd")
-    std.test.assert_eq("codex 3", codex_s.args[3], "/tmp/wt")
+    // codex exec with --model, --effort, and optional --service-tier fast ONLY when authorized
+    let codex_fast = build_codex_exec_spec_v4("/opt/homebrew/bin/codex", "/tmp/wt", "ship it", .Some("gpt-6.3-astra"), .Some("xhigh"), .Some("fast"), true, .None, .Some(manual_proxy.clone()))
+    assert(codex_fast.args.contains("--model"))
+    assert(codex_fast.args.contains("gpt-6.3-astra"))
+    assert(codex_fast.args.contains("--effort"))
+    assert(codex_fast.args.contains("xhigh"))
+    assert(codex_fast.args.contains("--service-tier"))
+    assert(codex_fast.args.contains("fast"))
 
-    let zcode_s = build_zcode_prompt_spec("/opt/homebrew/bin/zcode", "/tmp/wt", "check tests")
-    std.test.assert_eq("zcode 0", zcode_s.args[0], "-p")
-    std.test.assert_eq("zcode 2", zcode_s.args[2], "--cwd")
-    std.test.assert_eq("zcode 3", zcode_s.args[3], "/tmp/wt")
+    let codex_unauth_fast = build_codex_exec_spec_v4("/opt/homebrew/bin/codex", "/tmp/wt", "ship it", .Some("default"), .Some("high"), .Some("fast"), false, .None, .None)
+    assert(!codex_unauth_fast.args.contains("--model"))
+    assert(!codex_unauth_fast.args.contains("--service-tier"))
+
+    // claude -p with --model, --effort, --max-budget-usd
+    let claude_s = build_claude_spec_v4("/usr/local/bin/claude", "/tmp", "audit", .Some("opus"), .Some("high"), "1.50", .Some("sk-ant-test"), .None, true, .Some(manual_proxy.clone())) catch {
+        RunnerError { message } => {
+            std.test.assert_eq("unexpected claude err", message, "")
+            return
+        }
+    }
+    assert(claude_s.args.contains("--model"))
+    assert(claude_s.args.contains("opus"))
+    assert(claude_s.args.contains("--effort"))
+    assert(claude_s.args.contains("high"))
+    assert(claude_s.args.contains("--max-budget-usd"))
+    assert(claude_s.args.contains("1.50"))
+
+    // Verify proxy env injection on AdapterSpec
+    let saw_http = false
+    let saw_https = false
+    let saw_all = false
+    let saw_no = false
+    for kv in claude_s.env_set {
+        if kv.0 == "HTTP_PROXY" && kv.1 == "http://127.0.0.1:7890" { saw_http = true }
+        if kv.0 == "HTTPS_PROXY" && kv.1 == "http://127.0.0.1:7890" { saw_https = true }
+        if kv.0 == "ALL_PROXY" && kv.1 == "socks5://127.0.0.1:7891" { saw_all = true }
+        if kv.0 == "NO_PROXY" && kv.1 == "localhost,127.0.0.1,::1" { saw_no = true }
+    }
+    assert(saw_http && saw_https && saw_all && saw_no)
+
+    // Verify rigor -> effort mapping
+    std.test.assert_eq("fast codex -> medium", effort_for_rigor(.Fast, "codex", "gpt-6.3-astra"), "medium")
+    std.test.assert_eq("fast agy -> low", effort_for_rigor(.Fast, "agy_headless", "gemini-helium-low"), "low")
+    std.test.assert_eq("standard -> high", effort_for_rigor(.Standard, "codex", "gpt-6.3-astra"), "high")
+    std.test.assert_eq("rigorous codex -> xhigh", effort_for_rigor(.Rigorous, "codex", "gpt-6.3-astra"), "xhigh")
+    std.test.assert_eq("rigorous carbon -> high", effort_for_rigor(.Rigorous, "agy_headless", "gemini-4-carbon-high"), "high")
+
+    // Fail-Fast on unavailable model / unauthenticated probe
+    provide { std.sys.Host } {
+        let agy_models = parse_agy_models_output(sample_agy_models_output())
+        let bad_route = domain.ResolveRouteResult {
+            engine: "agy_headless",
+            model: "nonexistent-model-v99",
+            effort: "high",
+            service_tier: .None,
+            tier: .T1Flagship,
+            specialty: .None,
+            channel_label: "Antigravity CLI",
+            heterogeneous_review: false,
+            single_engine_note: .None,
+            warnings: [],
+        }
+        let res = try build_adapter_for_route_v4(
+            bad_route, "/tmp", "test", "1.00", .None, .None, .None,
+            agy_models.view_of(), false, false, .Some(manual_proxy.clone()), .None,
+        )
+        assert(res.is_err())
+
+        let unauth_res = try build_adapter_for_route_v4(
+            domain.ResolveRouteResult {
+                engine: "codex", model: "gpt-6.3-astra", effort: "high", service_tier: .None,
+                tier: .T1Flagship, specialty: .None, channel_label: "Codex CLI",
+                heterogeneous_review: false, single_engine_note: .None, warnings: [],
+            },
+            "/tmp", "test", "1.00", .None, .None, .None,
+            [], false, false, .Some(manual_proxy),
+            .Some(AuthProbeResult { status: .Unauthenticated, detail: .Some("Not logged in"), login_command: .Some("codex login") }),
+        )
+        assert(unauth_res.is_err())
+    }
 
     let client = jsonrpc.Client.new()
     let (_id, req) = build_acp_initialize_request(mut client) catch {
@@ -107,6 +617,84 @@ test "official adapter command builders emit exact protocol flags" {
         }
     }
     assert(req.contains("\"method\":\"initialize\""))
+}
+
+test "scutil --proxy parser, live auth probe parsers, and child process proxy env injection" {
+    let scutil_enabled = """
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7891
+  SOCKSProxy : 127.0.0.1
+}
+"""
+    let (h, hs, s) = parse_scutil_proxy_output(scutil_enabled)
+    std.test.assert_eq("http proxy", h ?? "", "http://127.0.0.1:7890")
+    std.test.assert_eq("https proxy", hs ?? "", "http://127.0.0.1:7890")
+    std.test.assert_eq("socks proxy", s ?? "", "socks5://127.0.0.1:7891")
+
+    let scutil_disabled = """
+<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 0
+}
+"""
+    let (dh, dhs, ds) = parse_scutil_proxy_output(scutil_disabled)
+    assert(dh.is_none() && dhs.is_none() && ds.is_none())
+
+    // Live probe parsers
+    let agy_ok = parse_agy_usage_probe(0u8, "Gemini Models\tWeekly Limit Remaining\t82%\n", "")
+    assert(agy_ok.status == .Authenticated)
+    std.test.assert_eq("agy login cmd", agy_ok.login_command ?? "", "agy login")
+
+    let agy_no = parse_agy_usage_probe(1u8, "", "Error: not logged in, run agy login")
+    assert(agy_no.status == .Unauthenticated)
+
+    let codex_ok = parse_codex_login_status(0u8, "Logged in using ChatGPT\n", "", false)
+    assert(codex_ok.status == .Authenticated)
+    let codex_no = parse_codex_login_status(1u8, "Not logged in\n", "", false)
+    assert(codex_no.status == .Unauthenticated)
+
+    let official_ch = parse_claude_channel_info(.Some("{}"), "~/.claude/settings.json", .None, .None, false, .None, .None)
+    let claude_ok = parse_claude_auth_status_json(0u8, "{\"loggedIn\":true,\"authMethod\":\"oauth_token\"}", "", official_ch.clone())
+    assert(claude_ok.status == .Authenticated)
+    let claude_no = parse_claude_auth_status_json(0u8, "{\"loggedIn\":false}", "", official_ch)
+    assert(claude_no.status == .Unauthenticated)
+
+    // Real child process execution verifies NO_PROXY and manual proxy vars reach the spawned process!
+    provide { std.sys.Host } {
+        let env_spec = AdapterSpec {
+            engine: .Codex,
+            program: "/usr/bin/env",
+            args: [],
+            cwd: "/tmp",
+            env_set: [],
+            env_unset: [],
+            transport: "text",
+        }
+        apply_proxy_env_to_spec(mut env_spec, domain.ProxyConfig {
+            mode: .Manual,
+            http_proxy: .Some("http://127.0.0.1:7890"),
+            https_proxy: .Some("http://127.0.0.1:7890"),
+            all_proxy: .Some("socks5://127.0.0.1:7891"),
+            no_proxy: DEFAULT_NO_PROXY,
+            detected_from_system: false,
+            manual_http_proxy: .Some("http://127.0.0.1:7890"),
+            manual_https_proxy: .Some("http://127.0.0.1:7890"),
+            manual_all_proxy: .Some("socks5://127.0.0.1:7891"),
+        })
+        let out = run_headless(env_spec, 5000u64)?
+        assert(out.stdout.contains("HTTP_PROXY=http://127.0.0.1:7890"))
+        assert(out.stdout.contains("HTTPS_PROXY=http://127.0.0.1:7890"))
+        assert(out.stdout.contains("ALL_PROXY=socks5://127.0.0.1:7891"))
+        assert(out.stdout.contains("NO_PROXY=localhost,127.0.0.1,::1"))
+    }
 }
 
 test "linear PtySession spawns real process, reads output, and closes cleanly" {
