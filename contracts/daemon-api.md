@@ -102,6 +102,39 @@ sol-factory-daemon --host 127.0.0.1 --port 0 --data-dir ~/.sol-factory --token-s
 - `PUT /v1/settings/routing` (`RoleRoutingConfig`) → `RoleRoutingConfig`
 - `POST /v1/settings/runtime-secrets` (`{ anthropicApiKey?: string | null; openaiApiKey?: string | null }`) → `{ ok: true; configuredKeys: string[] }` (NEVER persisted to disk, NEVER returned by GET)
 
+## 2.5 V2 Intelligent Core Endpoints (Backward-Compatible Incremental Extensions)
+
+### Engineering Discipline, Evidence Ladder & Verifier Skills
+- `GET /v1/repos/:id/verifier-skill` → `VerifierSkillStatus` (read-only discovery of `<repo>/.agents/skills/verify-*/SKILL.md` and `features/`)
+- `POST /v1/repos/:id/verifier-skill/bootstrap` (`{ appName?: string }`) → `VerifierSkillStatus` (generates `.agents/skills/verify-<slug>/SKILL.md` + `features/README.md` with Launch / Doctor / Drive / Evidence / Cleanup sections)
+- `POST /v1/repos/:id/verifier-skill/audit` → `VerifierSkillStatus` (checks missing sections and feature map files)
+- `POST /v1/cards/:id/repro-check` (`{ phase: "before" | "after" | "rollback_hypothesis"; command: string; exitCode?: number; outputSnippet?: string; hypothesisNote?: string }`) → `Card`
+- `POST /v1/cards/:id/self-clean` (`{ deslopPassed: boolean; noCommentsPassed: boolean; summary?: string }`) → `Card`
+- `POST /v1/cards/:id/evidence-report` (`{ oneSafetyFact: string; proofLevel: EvidenceLevel; confirmedDefects: ConfirmedDefect[]; filteredNitpickCount: number; architectSketch?: string; blastRadiusSummary?: string }`) → `Card`
+  - Filters out any defect missing a non-empty `command`, non-empty `outputSnippet`, or `breaksIntent: true`, incrementing `filteredNitpickCount`.
+- `GET /v1/factories/:id/night-shift/trail` → `{ predicate: NightShiftPredicate | null; rows: NightShiftTsvRow[] }`
+- `PUT /v1/factories/:id/night-shift/predicate` (`NightShiftPredicate`) → `Factory`
+- `POST /v1/factories/:id/night-shift/tsv` (`AppendNightShiftTsvRequest`) → `NightShiftTsvRow`
+
+### Rule Steward V2 & Dual-Track Translation Cache
+- `POST /v1/rules/:id/create-hardening-card` (`{ factoryId: string }`) → `{ rule: MemoryRule; card: Card }`
+- `POST /v1/rules/:id/resolve-conflict` (`{ resolution: "keep_new" | "keep_existing" | "merge"; mergedCanonicalEn?: string; mergedDisplayZh?: string }`) → `MemoryRule`
+- `POST /v1/repos/:id/rules/fat-audit` (`{ targetFile?: string }`) → `ProseFatAuditResponse`
+- `POST /v1/repos/:id/rules/fat-trim` (`{ targetFile?: string; linesToRemove: string[] }`) → `{ ok: true; removedCount: number; targetFile: string }`
+- `POST /v1/cards/:id/translate` (`{ force?: boolean }`) → `Card` (invokes configured official CLI to cache `titleZh` / `descriptionZh` in SQLite without modifying canonical `title` / `description`)
+- Note: `AGENTS.md` writes ONLY `canonicalEn` (never `displayZh`). Security-weakening / force-push / bypass-redline rules are ALWAYS deterministically hard-rejected by Blood regardless of LLM output.
+
+### Orthogonal Delivery Architecture (Protected Boundaries, Burden of Proof, Dependency Lock Gates, Decision Forks)
+- `PUT /v1/repos/:id/protected-boundary` (`ProtectedBoundaryConfig`) → `Repo` (no company/personal labels)
+- `POST /v1/cards/:id/check-compat` (`{ diffText?: string; changedFiles?: string[] }`) → `{ ok: boolean; violations: string[]; requiresDecisionFork: boolean; decisionCard?: DecisionForkCard }`
+- `POST /v1/cards/:id/lock-upstream` → `{ card: Card; unlockedCardIds: string[] }` (marks upstream prototype/hypothesis card locked by user and auto-unlocks eligible downstream DAG cards)
+- `POST /v1/cards/:id/sandbox` (and `/worktree`) returns `409 dependency_locked` with `{ blockingUpstreamIds }` when `card.dependencyLocked === true`.
+- `POST /v1/factories/:id/validate-staging` (`{ title: string; description?: string; stagingMode: StagingMode; stagingEvidence?: StagingEvidence }`) → `{ allowed: boolean; code?: string; message?: string }`
+  - `POST /v1/factories/:id/cards` enforces the same Burden of Proof check, returning `422 staging_burden_of_proof_failed` on lazy phasing or `409 dependency_cycle_detected` on DAG cycles.
+- `GET /v1/factories/:id/decisions` → `DecisionForkCard[]`
+- `POST /v1/factories/:id/decisions` (`CreateDecisionForkRequest`) → `DecisionForkCard`
+- `POST /v1/decisions/:id/resolve` (`{ optionId: "option_a" | "option_b" }`) → `DecisionForkCard`
+
 ## 3. WebSocket Stream (`ws://127.0.0.1:<port>/v1/ws?token=<token>`)
 
 Server → Client envelope:
@@ -121,6 +154,11 @@ Event types:
 - `approval.requested` (`{ cardId, factoryId, title, riskLevel, riskReasons }`)
 - `approval.resolved` (`{ cardId, decision, actor, mergeSha? }`)
 - `memory.rule_verdict` (`{ ruleId, verdict, targetFile, ruleText, reason }`)
+- `card.dependencies_unlocked` (`{ upstreamCardId, unlockedCardIds }`)
+- `decision.created` (`DecisionForkCard`)
+- `decision.resolved` (`DecisionForkCard`)
+- `night_shift.tsv_appended` (`NightShiftTsvRow`)
+- `card.translation_ready` (`{ cardId, titleZh, descriptionZh, translationStatus }`)
 
 Client → Server messages:
 - `{"type":"pty.input","runId":"...","data":"..."}`
