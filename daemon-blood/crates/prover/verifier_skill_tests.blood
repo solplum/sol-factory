@@ -1,0 +1,131 @@
+namespace prover
+
+test "discover_verifier_skill is strictly read-only on repo without skill" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-vskill-ro-")?
+        let root = tmp.path()
+
+        let status = discover_verifier_skill("repo_1", root)
+        assert !status.exists
+        assert !status.has_launch
+        assert !status.has_doctor
+        assert !status.has_drive
+        assert !status.has_evidence
+        assert !status.has_cleanup
+        assert status.missing_sections.len() == 5u64
+        assert status.last_audited_at.is_none()
+        // Strictly read-only: .agents must NOT have been created
+        assert !(std.sys.Fs.exists(std.path.join(root, ".agents")) ?? true)
+
+        std.r#test.TempDir.close(move tmp)?
+    }
+}
+
+test "bootstrap_verifier_skill writes standard 5 sections and real commands, then discover & audit pass" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-vskill-boot-")?
+        let root = tmp.path()
+
+        let boot = bootstrap_verifier_skill(
+            "repo_2",
+            root,
+            "My Demo App",
+            .Some("pnpm dev --port 4173"),
+            .Some("pnpm test"),
+            .Some("http://127.0.0.1:4173"),
+            1798690001000i64,
+        ) catch {
+            e => {
+                std.r#test.TempDir.close(move tmp)?
+                fail e
+            }
+        }
+        assert boot.exists
+        assert boot.app_name == "my-demo-app"
+        assert boot.skill_dir.ends_with(".agents/skills/verify-my-demo-app")
+        assert boot.has_launch
+        assert boot.has_doctor
+        assert boot.has_drive
+        assert boot.has_evidence
+        assert boot.has_cleanup
+        assert boot.missing_sections.is_empty()
+        assert boot.feature_map_files.contains("README.md")
+        assert boot.last_audited_at == .Some(1798690001000i64)
+
+        let skill_md = std.sys.Fs.read_text(std.path.join(boot.skill_dir, "SKILL.md")) catch {
+            _ => {
+                std.r#test.TempDir.close(move tmp)?
+                assert false
+                return
+            }
+        }
+        assert skill_md.contains("pnpm dev --port 4173")
+        assert skill_md.contains("pnpm test")
+        assert skill_md.contains("http://127.0.0.1:4173")
+
+        // Add an extra feature map and verify read-only discover sees both sorted
+        std.sys.write_text(std.path.join(boot.skill_dir, "features/checkout.md"), "# Checkout\n") catch {
+            e => {
+                std.r#test.TempDir.close(move tmp)?
+                fail e
+            }
+        }
+        let disc = discover_verifier_skill("repo_2", root)
+        assert disc.exists
+        assert disc.missing_sections.is_empty()
+        assert disc.feature_map_files.len() == 2u64
+        assert disc.feature_map_files[0] == "README.md"
+        assert disc.feature_map_files[1] == "checkout.md"
+        assert disc.last_audited_at.is_none()
+
+        std.r#test.TempDir.close(move tmp)?
+    }
+}
+
+test "audit_verifier_skill detects missing sections case-insensitively and stamps last_audited_at" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sol-vskill-audit-")?
+        let root = tmp.path()
+        let skill_dir = std.path.join(root, ".agents/skills/verify-billing")
+        let features_dir = std.path.join(skill_dir, "features")
+        let setup_res = try {
+            std.sys.Fs.make_dir_all(features_dir)?
+            let partial_md = """
+# Verify Billing
+
+## launch
+Run cargo run
+
+### 3. DRIVE
+Hit /checkout
+
+## EVIDENCE
+Save logs
+"""
+            std.sys.write_text(std.path.join(skill_dir, "SKILL.md"), partial_md)?
+            std.sys.write_text(std.path.join(features_dir, "refunds.md"), "# Refunds\n")?
+            true
+        }
+        if setup_res is .Err(e) {
+            std.r#test.TempDir.close(move tmp)?
+            fail e
+        }
+
+        let audited = audit_verifier_skill("repo_3", root, 1798690009999i64)
+        assert audited.exists
+        assert audited.app_name == "billing"
+        assert audited.has_launch
+        assert !audited.has_doctor
+        assert audited.has_drive
+        assert audited.has_evidence
+        assert !audited.has_cleanup
+        assert audited.missing_sections.len() == 2u64
+        assert audited.missing_sections[0] == "Doctor"
+        assert audited.missing_sections[1] == "Cleanup"
+        assert audited.feature_map_files.len() == 1u64
+        assert audited.feature_map_files[0] == "refunds.md"
+        assert audited.last_audited_at == .Some(1798690009999i64)
+
+        std.r#test.TempDir.close(move tmp)?
+    }
+}
