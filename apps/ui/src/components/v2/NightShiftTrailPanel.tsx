@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Clock, MoonStar, Target } from 'lucide-react';
+import { localizeJudgeAction, localizeJudgeVerdict, localizeVerifiabilityTier } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { formatRelativeTime } from '@/lib/format';
 import type { NightShiftPredicate, NightShiftTsvRow } from '@/types';
@@ -140,7 +141,54 @@ export function NightShiftTrailPanel({
                       <td className="tabular-nums whitespace-nowrap px-3 py-2 font-mono text-[var(--text-muted)]">
                         #{row.iteration}
                       </td>
-                      <td className="px-3 py-2 text-[var(--text-primary)]">{row.summary}</td>
+                      <td className="px-3 py-2 text-[var(--text-primary)]">
+                        <div>{row.summary}</div>
+                        {(row.verifiabilityTier || row.judgeVerdict || row.judgeScore !== null && row.judgeScore !== undefined || row.judgeAction) && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[9px]">
+                            {row.verifiabilityTier && (
+                              <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
+                                {localizeVerifiabilityTier(locale, row.verifiabilityTier)}
+                              </span>
+                            )}
+                            {row.judgeAction && (
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 font-semibold ${
+                                  row.judgeAction === 'rollback_regressed'
+                                    ? 'bg-[var(--color-redline)]/15 text-[var(--color-redline)]'
+                                    : row.judgeAction === 'keep_improved' || row.judgeAction === 'pass_release'
+                                      ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
+                                      : 'bg-[var(--bg-pill)] text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                {localizeJudgeAction(locale, row.judgeAction)}
+                              </span>
+                            )}
+                            {row.judgeVerdict && !row.judgeAction && (
+                              <span className="rounded-full bg-[var(--bg-pill)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
+                                {localizeJudgeVerdict(locale, row.judgeVerdict)}
+                              </span>
+                            )}
+                            {row.judgeScore !== null && row.judgeScore !== undefined && (
+                              <span className="tabular-nums font-mono text-[var(--text-muted)]">
+                                {t('judge.trail.scoreChip', {
+                                  score: Number.isInteger(row.judgeScore)
+                                    ? String(row.judgeScore)
+                                    : row.judgeScore.toFixed(1),
+                                })}
+                              </span>
+                            )}
+                            {row.judgeBestScore !== null && row.judgeBestScore !== undefined && (
+                              <span className="tabular-nums font-mono text-[var(--color-success)]">
+                                {t('judge.trail.bestChip', {
+                                  score: Number.isInteger(row.judgeBestScore)
+                                    ? String(row.judgeBestScore)
+                                    : row.judgeBestScore.toFixed(1),
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td className="whitespace-nowrap px-3 py-2">
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${

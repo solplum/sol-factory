@@ -292,6 +292,9 @@ fn merge_single_card(
     explicit_confirm: bool,
     from_bulk_approve_all: bool,
 ) -> (Option<domain.Card>, Option<(u16, str, str)>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if check_card_judge_gate_tuple(mut st, card.id, false) is .Some((status, code, msg)) {
+        return (.None, .Some((status, code, msg)))
+    }
     if from_bulk_approve_all && card.risk_level == .HighRedline {
         return (.None, .Some((403, "redline_blocked", "Approve-all cannot approve high_redline cards")))
     }
@@ -672,6 +675,10 @@ fn handle_approve_all(mut st: DaemonState, factory_id: Option<str>) -> http.Resp
     let approved_ids: Vec<str> = []
     let skipped_redline_ids = part.skipped_redline_ids
     for id in part.approved_ids {
+        if !check_card_judge_eligible_for_bulk(mut st, id) {
+            skipped_redline_ids.push(id.clone())
+            continue
+        }
         if (db.get_card(mut st.store, id) ?? .None) is .Some(c) {
             let (merged_opt, _err) = merge_single_card(mut st, c, "human_bulk", false, true)
             if merged_opt is .Some(_) {
@@ -720,6 +727,9 @@ pub fn dispatch_http(
     }
     if dispatch_v4_pillar_c(mut st, method, segs.view_of(), query, body) is .Some(v4c_resp) {
         return v4c_resp
+    }
+    if dispatch_judge_routes(mut st, method, segs.view_of(), query, body) is .Some(jr_resp) {
+        return jr_resp
     }
     let s1 = segs[1]
 
@@ -1232,6 +1242,8 @@ pub fn dispatch_http(
                         persist_card_v3_from_create_body(mut st, f, card.id, body, locale) catch {
                             e => return json_err(500, "db_error", e.message)
                         }
+                        let init_acs = json_str_vec(body, "acceptanceCriteria") ?? []
+                        let _ = ensure_default_card_judge_report(mut st, card, init_acs.view_of())
                         record_audit(mut st, "card", card.id, "created", "human", title)
                         let card_json = encode_card_v3(mut st, card, locale)
                         emit_ws(mut st, "card.created", card_json)
@@ -1456,6 +1468,9 @@ pub fn dispatch_http(
                 if action == "sandbox" || action == "worktree" {
                     if check_card_start_lock(mut st, cid) is .Some(lock_resp) {
                         return lock_resp
+                    }
+                    if check_card_judge_gate_for_sandbox(mut st, cid) is .Some(j_resp) {
+                        return j_resp
                     }
                     if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
                         if repo.workspace_kind == .GitRepo {

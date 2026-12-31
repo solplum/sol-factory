@@ -59,12 +59,13 @@ priv fn encode_decision_card_list(cards: [domain.DecisionForkCard]) -> str {
     out
 }
 
-priv fn encode_tsv_list(rows: [domain.NightShiftTsvRow]) -> str {
+priv fn encode_tsv_list(mut st: DaemonState, rows: [domain.NightShiftTsvRow]) -> str needs { std.sys.Fs } {
     let out = "["
     let first = true
     for row in rows {
         if !first { out.push(",") }
-        out.push(encode_night_shift_tsv_row(row))
+        let extra = encode_tsv_judge_extra_fields(mut st, row.id)
+        out.push(splice_json_fields(encode_night_shift_tsv_row(row), extra))
         first = false
     }
     out.push("]")
@@ -239,7 +240,7 @@ pub fn factory_detail_v2_extra_fields(mut st: DaemonState, f: domain.Factory) ->
         }
     }
     let trail = db.list_night_shift_tsv(mut st.store, f.id) ?? []
-    ",\"decisionCards\":${encode_decision_card_list(decisions.view_of())},\"verifierSkill\":$skill_json,\"nightShiftTrail\":${encode_tsv_list(trail.view_of())}"
+    ",\"decisionCards\":${encode_decision_card_list(decisions.view_of())},\"verifierSkill\":$skill_json,\"nightShiftTrail\":${encode_tsv_list(mut st, trail.view_of())}"
 }
 
 pub fn morning_briefing_v2_extra_fields(mut st: DaemonState) -> str needs { std.sys.Fs } {
@@ -253,7 +254,7 @@ pub fn morning_briefing_v2_extra_fields(mut st: DaemonState) -> str needs { std.
         }
     }
     let pending_decisions = db.list_pending_decision_cards(mut st.store, .None) ?? []
-    ",\"nightShiftTrail\":${encode_tsv_list(trail.view_of())},\"nightShiftPredicates\":${encode_predicate_list(preds.view_of())},\"pendingDecisions\":${encode_decision_card_list(pending_decisions.view_of())}"
+    ",\"nightShiftTrail\":${encode_tsv_list(mut st, trail.view_of())},\"nightShiftPredicates\":${encode_predicate_list(preds.view_of())},\"pendingDecisions\":${encode_decision_card_list(pending_decisions.view_of())}"
 }
 
 priv fn extract_changed_files_from_diff(diff_text: str) -> Vec<str> {
@@ -816,7 +817,7 @@ pub fn dispatch_v2_http(
                     .None => "null"
                 }
                 let rows = db.list_night_shift_tsv(mut st.store, fid) ?? []
-                return .Some(json_ok("{\"predicate\":$pred_json,\"rows\":${encode_tsv_list(rows.view_of())}}"))
+                return .Some(json_ok("{\"predicate\":$pred_json,\"rows\":${encode_tsv_list(mut st, rows.view_of())}}"))
             }
             if sub2 == "predicate" && method == "PUT" {
                 let .Some(f) = (db.get_factory(mut st.store, fid) ?? .None) else {

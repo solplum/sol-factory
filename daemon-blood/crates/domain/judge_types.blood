@@ -1,0 +1,307 @@
+namespace domain
+
+// --- AI Judge & Holdout Harness Types ---
+
+@derive(Copy, Eq, Hash, Show)
+pub enum VerifiabilityTier {
+    HardOracle
+    FloorPlusTaste
+    OpenExploratory
+}
+
+pub fn verifiability_tier_to_wire(t: VerifiabilityTier) -> str {
+    match t {
+        .HardOracle => "hard_oracle"
+        .FloorPlusTaste => "floor_plus_taste"
+        .OpenExploratory => "open_exploratory"
+    }
+}
+
+pub fn verifiability_tier_from_wire(s: str) -> VerifiabilityTier {
+    match s {
+        "floor_plus_taste" => .FloorPlusTaste
+        "open_exploratory" => .OpenExploratory
+        _ => .HardOracle
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum JudgeMode {
+    Binary
+    MetricHillclimb
+}
+
+pub fn judge_mode_to_wire(m: JudgeMode) -> str {
+    match m {
+        .MetricHillclimb => "metric_hillclimb"
+        .Binary => "binary"
+    }
+}
+
+pub fn judge_mode_from_wire(s: str) -> JudgeMode {
+    match s {
+        "metric_hillclimb" => .MetricHillclimb
+        _ => .Binary
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum MetricDirection {
+    HigherIsBetter
+    LowerIsBetter
+}
+
+pub fn metric_direction_to_wire(d: MetricDirection) -> str {
+    match d {
+        .LowerIsBetter => "lower_is_better"
+        .HigherIsBetter => "higher_is_better"
+    }
+}
+
+pub fn metric_direction_from_wire(s: str) -> MetricDirection {
+    match s {
+        "lower_is_better" => .LowerIsBetter
+        _ => .HigherIsBetter
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum JudgeSelfCheckStatus {
+    Pending
+    Passed
+    FailedFakeGreen
+}
+
+pub fn judge_self_check_status_to_wire(s: JudgeSelfCheckStatus) -> str {
+    match s {
+        .Passed => "passed"
+        .FailedFakeGreen => "failed_fake_green"
+        .Pending => "pending"
+    }
+}
+
+pub fn judge_self_check_status_from_wire(s: str) -> JudgeSelfCheckStatus {
+    match s {
+        "passed" => .Passed
+        "failed_fake_green" => .FailedFakeGreen
+        _ => .Pending
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum JudgeVerdict {
+    Pass
+    RejectRework
+    CheatBlocked
+    AwaitingTasteSignoff
+    AwaitingDirectionLock
+    MaxRoundsExhausted
+    SelfCheckBlocked
+}
+
+pub fn judge_verdict_to_wire(v: JudgeVerdict) -> str {
+    match v {
+        .Pass => "pass"
+        .RejectRework => "reject_rework"
+        .CheatBlocked => "cheat_blocked"
+        .AwaitingTasteSignoff => "awaiting_taste_signoff"
+        .AwaitingDirectionLock => "awaiting_direction_lock"
+        .MaxRoundsExhausted => "max_rounds_exhausted"
+        .SelfCheckBlocked => "self_check_blocked"
+    }
+}
+
+pub fn judge_verdict_from_wire(s: str) -> JudgeVerdict {
+    match s {
+        "pass" => .Pass
+        "cheat_blocked" => .CheatBlocked
+        "awaiting_taste_signoff" => .AwaitingTasteSignoff
+        "awaiting_direction_lock" => .AwaitingDirectionLock
+        "max_rounds_exhausted" => .MaxRoundsExhausted
+        "self_check_blocked" => .SelfCheckBlocked
+        _ => .RejectRework
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum AntiCheatStatus {
+    Clean
+    Flagged
+}
+
+pub fn anti_cheat_status_to_wire(s: AntiCheatStatus) -> str {
+    match s {
+        .Flagged => "flagged"
+        .Clean => "clean"
+    }
+}
+
+pub fn anti_cheat_status_from_wire(s: str) -> AntiCheatStatus {
+    match s {
+        "flagged" => .Flagged
+        _ => .Clean
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum AntiCheatViolationKind {
+    HardcodedSpecialCase
+    TestWeakenedOrSkipped
+    MockInsteadOfReal
+    JudgeDirTouched
+    OracleLeakAttempt
+}
+
+pub fn anti_cheat_violation_kind_to_wire(k: AntiCheatViolationKind) -> str {
+    match k {
+        .HardcodedSpecialCase => "hardcoded_special_case"
+        .TestWeakenedOrSkipped => "test_weakened_or_skipped"
+        .MockInsteadOfReal => "mock_instead_of_real"
+        .JudgeDirTouched => "judge_dir_touched"
+        .OracleLeakAttempt => "oracle_leak_attempt"
+    }
+}
+
+pub fn anti_cheat_violation_kind_from_wire(s: str) -> AntiCheatViolationKind {
+    match s {
+        "test_weakened_or_skipped" => .TestWeakenedOrSkipped
+        "mock_instead_of_real" => .MockInsteadOfReal
+        "judge_dir_touched" => .JudgeDirTouched
+        "oracle_leak_attempt" => .OracleLeakAttempt
+        _ => .HardcodedSpecialCase
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum JudgeOutcomeAction {
+    KeepImproved
+    RollbackRegressed
+    PassRelease
+    ReworkFeedback
+    PauseForHuman
+}
+
+pub fn judge_outcome_action_to_wire(a: JudgeOutcomeAction) -> str {
+    match a {
+        .KeepImproved => "keep_improved"
+        .RollbackRegressed => "rollback_regressed"
+        .PassRelease => "pass_release"
+        .ReworkFeedback => "rework_feedback"
+        .PauseForHuman => "pause_for_human"
+    }
+}
+
+pub fn judge_outcome_action_from_wire(s: str) -> JudgeOutcomeAction {
+    match s {
+        "keep_improved" => .KeepImproved
+        "rollback_regressed" => .RollbackRegressed
+        "pass_release" => .PassRelease
+        "pause_for_human" => .PauseForHuman
+        _ => .ReworkFeedback
+    }
+}
+
+pub struct FloorCheckItem {
+    pub id: str
+    pub label: str
+    pub passed: Option<bool>
+    pub detail: Option<str>
+}
+
+pub struct JudgeContract {
+    pub verifiability_tier: VerifiabilityTier
+    pub mode: JudgeMode
+    pub promotion_criteria: Vec<str>
+    pub anti_cheat_redlines: Vec<str>
+    pub self_check_trigger_hint: str
+    pub floor_checks: Vec<FloorCheckItem>
+    pub requires_comparison_evidence: bool
+    pub night_shift_auto_land_allowed: bool
+    pub max_rounds: u64
+    pub metric_name: Option<str>
+    pub metric_direction: Option<MetricDirection>
+    pub target_score: Option<f64>
+    pub baseline_score: Option<f64>
+}
+
+pub struct JudgeSelfCheckResult {
+    pub status: JudgeSelfCheckStatus
+    pub able_to_fail_proved: bool
+    pub probe_mode: str
+    pub baseline_exit_code: Option<i64>
+    pub fault_exit_code: Option<i64>
+    pub baseline_score: Option<f64>
+    pub fault_score: Option<f64>
+    pub summary: str
+    pub checked_at: Option<i64>
+}
+
+pub struct AntiCheatFinding {
+    pub kind: AntiCheatViolationKind
+    pub file_path: Option<str>
+    pub detail: str
+    pub evidence_snippet: str
+}
+
+pub struct RedactedFailureClue {
+    pub category: str
+    pub label: str
+    pub symptom: str
+    pub repro_hint: str
+    pub redacted: bool
+}
+
+pub struct JudgeRoundRecord {
+    pub round: u64
+    pub verdict: JudgeVerdict
+    pub action: JudgeOutcomeAction
+    pub anti_cheat_status: AntiCheatStatus
+    pub anti_cheat_findings: Vec<AntiCheatFinding>
+    pub public_passed: Option<bool>
+    pub holdout_passed: Option<bool>
+    pub floor_passed: Option<bool>
+    pub score: Option<f64>
+    pub best_score_before: Option<f64>
+    pub best_score_after: Option<f64>
+    pub best_ref: Option<str>
+    pub rolled_back_to_ref: Option<str>
+    pub redacted_clues: Vec<RedactedFailureClue>
+    pub raw_command_for_human: Option<str>
+    pub comparison_evidence_note: Option<str>
+    pub ts: i64
+}
+
+pub struct JudgeReport {
+    pub card_id: str
+    pub repo_id: str
+    pub factory_id: str
+    pub verifiability_tier: VerifiabilityTier
+    pub tier_rationale: str
+    pub mode: JudgeMode
+    pub judge_dir: str
+    pub contract: JudgeContract
+    pub self_check: JudgeSelfCheckResult
+    pub current_round: u64
+    pub max_rounds: u64
+    pub latest_verdict: Option<JudgeVerdict>
+    pub anti_cheat_status: AntiCheatStatus
+    pub baseline_score: Option<f64>
+    pub best_score: Option<f64>
+    pub best_ref: Option<str>
+    pub night_shift_auto_land_allowed: bool
+    pub ready_for_merge_train: bool
+    pub taste_score_omitted_reason: Option<str>
+    pub comparison_evidence_note: Option<str>
+    pub direction_locked: bool
+    pub chosen_direction: Option<str>
+    pub rounds: Vec<JudgeRoundRecord>
+    pub updated_at: i64
+}
+
+pub struct NightShiftTsvJudgeMeta {
+    pub verifiability_tier: Option<VerifiabilityTier>
+    pub judge_verdict: Option<JudgeVerdict>
+    pub judge_score: Option<f64>
+    pub judge_best_score: Option<f64>
+    pub judge_action: Option<JudgeOutcomeAction>
+}

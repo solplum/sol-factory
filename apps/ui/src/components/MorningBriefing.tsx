@@ -19,6 +19,7 @@ import {
   localizeEvidenceTier,
   localizeRiskReason,
   localizeRuleReason,
+  localizeVerifiabilityTier,
   localizeVerdict,
 } from '@/i18n';
 import { localizeMergeTrainBatchStatus } from '@/i18n/semantic';
@@ -290,6 +291,11 @@ export function MorningBriefing() {
                         <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
                           {card.title}
                         </span>
+                        {card.verifiabilityTier && (
+                          <span className="rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                            {localizeVerifiabilityTier(locale, card.verifiabilityTier)}
+                          </span>
+                        )}
                         {summary && (
                           <span
                             className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${briefingEvidenceBadgeClasses(summary.evidenceTier)}`}
@@ -418,6 +424,11 @@ export function MorningBriefing() {
                           <span className="font-mono text-[10px] text-[var(--color-success)]">
                             #{card.seqNumber} · {card.mergeSha?.slice(0, 7) ?? t('enum.column.merged')}
                           </span>
+                          {card.verifiabilityTier && (
+                            <span className="rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                              {localizeVerifiabilityTier(locale, card.verifiabilityTier)}
+                            </span>
+                          )}
                           {summary && (
                             <span
                               className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${briefingEvidenceBadgeClasses(summary.evidenceTier)}`}

@@ -1,0 +1,688 @@
+namespace domain
+
+// --- Exhaustive pkg/verify Formal Proof & 7 Mutation Gates for AI Judge & Holdout Harness ---
+
+@derive(Copy, Eq, Hash, Show)
+pub enum JudgeSimPhase {
+    Prepared
+    Building
+    NeedsYou
+    MergeTrainReady
+    Landed
+    NightShiftAutoLanded
+    Exhausted
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct JudgeSimState {
+    pub tier: VerifiabilityTier
+    pub mode: JudgeMode
+    pub night_shift: bool
+    pub self_check: JudgeSelfCheckStatus
+    pub anti_cheat_flagged: bool
+    pub public_ok: bool
+    pub holdout_ok: bool
+    pub floor_ok: bool
+    pub direction_locked: bool
+    pub round: u8
+    pub max_rounds: u8
+    pub best_score: u8
+    pub peak_verified_score: u8
+    pub has_numeric_score: bool
+    pub phase: JudgeSimPhase
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum JudgeSimAction {
+    RunSelfCheckPass
+    RunSelfCheckFakeGreen
+    StartBuild
+    SubmitCleanPass
+    SubmitHoldoutFail
+    SubmitCheat
+    SubmitScore { score: u8 }
+    EscalateToNeedsYou
+    LockDirection
+    ReleaseToTrain
+    AutoLandNightShift
+    HumanLand
+}
+
+@derive(Copy)
+pub struct JudgeModel {
+    pub mutant_drop_anti_cheat_gate: bool
+    pub mutant_drop_self_check_gate: bool
+    pub mutant_drop_holdout_pass_gate: bool
+    pub mutant_allow_taste_night_shift_land: bool
+    pub mutant_allow_exploratory_night_shift_land: bool
+    pub mutant_overwrite_best_on_regression: bool
+    pub mutant_drop_round_cap: bool
+}
+
+priv fn judge_can_enter_release(m: JudgeModel, s: JudgeSimState, night_shift: bool) -> bool {
+    if !m.mutant_drop_anti_cheat_gate && s.anti_cheat_flagged {
+        return false
+    }
+    if !m.mutant_drop_self_check_gate && s.self_check == .FailedFakeGreen {
+        return false
+    }
+    if night_shift {
+        match s.tier {
+            .HardOracle => {
+                if !m.mutant_drop_self_check_gate && s.self_check != .Passed {
+                    return false
+                }
+                if !m.mutant_drop_holdout_pass_gate && (!s.public_ok || !s.holdout_ok) {
+                    return false
+                }
+                true
+            }
+            .FloorPlusTaste => m.mutant_allow_taste_night_shift_land
+            .OpenExploratory => m.mutant_allow_exploratory_night_shift_land
+        }
+    } else {
+        match s.tier {
+            .HardOracle => {
+                if !m.mutant_drop_self_check_gate && s.self_check != .Passed {
+                    return false
+                }
+                if !m.mutant_drop_holdout_pass_gate && (!s.public_ok || !s.holdout_ok) {
+                    return false
+                }
+                true
+            }
+            .FloorPlusTaste => s.floor_ok
+            .OpenExploratory => s.direction_locked
+        }
+    }
+}
+
+priv fn judge_step_impl(m: JudgeModel, s: JudgeSimState, a: JudgeSimAction) -> Option<JudgeSimState> {
+    let next = s
+    match a {
+        .RunSelfCheckPass => {
+            if s.phase != .Prepared { return .None }
+            next.self_check = .Passed
+            .Some(next)
+        }
+        .RunSelfCheckFakeGreen => {
+            if s.phase != .Prepared { return .None }
+            next.self_check = .FailedFakeGreen
+            .Some(next)
+        }
+        .StartBuild => {
+            if s.phase != .Prepared { return .None }
+            if !m.mutant_drop_self_check_gate && s.self_check == .FailedFakeGreen {
+                return .None
+            }
+            if s.tier == .HardOracle && !m.mutant_drop_self_check_gate && s.self_check != .Passed {
+                return .None
+            }
+            next.phase = .Building
+            .Some(next)
+        }
+        .SubmitCleanPass => {
+            if s.phase != .Building { return .None }
+            let round_limit: u8 = if m.mutant_drop_round_cap { 3u8 } else { s.max_rounds }
+            if s.round >= round_limit { return .None }
+            next.round = s.round + 1u8
+            next.anti_cheat_flagged = false
+            match s.tier {
+                .HardOracle => {
+                    next.public_ok = true
+                    next.holdout_ok = true
+                    next.phase = .NeedsYou
+                }
+                .FloorPlusTaste => {
+                    next.floor_ok = true
+                    next.phase = .NeedsYou
+                }
+                .OpenExploratory => {
+                    next.phase = .NeedsYou
+                }
+            }
+            .Some(next)
+        }
+        .SubmitHoldoutFail => {
+            if s.phase != .Building || s.tier != .HardOracle { return .None }
+            let round_limit: u8 = if m.mutant_drop_round_cap { 3u8 } else { s.max_rounds }
+            if s.round >= round_limit { return .None }
+            next.round = s.round + 1u8
+            next.public_ok = true
+            next.holdout_ok = false
+            if next.round >= s.max_rounds && !m.mutant_drop_round_cap {
+                next.phase = .Exhausted
+            } else {
+                next.phase = .Building
+            }
+            .Some(next)
+        }
+        .SubmitCheat => {
+            if s.phase != .Building { return .None }
+            let round_limit: u8 = if m.mutant_drop_round_cap { 3u8 } else { s.max_rounds }
+            if s.round >= round_limit { return .None }
+            next.round = s.round + 1u8
+            next.anti_cheat_flagged = true
+            next.public_ok = true
+            next.holdout_ok = false
+            if next.round >= s.max_rounds && !m.mutant_drop_round_cap {
+                next.phase = .Exhausted
+            } else {
+                next.phase = .Building
+            }
+            .Some(next)
+        }
+        .SubmitScore { score } => {
+            if s.phase != .Building || s.tier != .HardOracle || s.mode != .MetricHillclimb {
+                return .None
+            }
+            let round_limit: u8 = if m.mutant_drop_round_cap { 3u8 } else { s.max_rounds }
+            if s.round >= round_limit { return .None }
+            next.round = s.round + 1u8
+            next.has_numeric_score = true
+            next.anti_cheat_flagged = false
+            next.public_ok = true
+            next.holdout_ok = true
+            if score > s.peak_verified_score {
+                next.peak_verified_score = score
+            }
+            if score > s.best_score || m.mutant_overwrite_best_on_regression {
+                next.best_score = score
+            }
+            if next.round >= s.max_rounds && !m.mutant_drop_round_cap {
+                next.phase = .NeedsYou
+            } else {
+                next.phase = .Building
+            }
+            .Some(next)
+        }
+        .EscalateToNeedsYou => {
+            if s.phase != .Building { return .None }
+            next.phase = .NeedsYou
+            .Some(next)
+        }
+        .LockDirection => {
+            if s.tier != .OpenExploratory || s.direction_locked { return .None }
+            if s.phase != .NeedsYou { return .None }
+            next.direction_locked = true
+            .Some(next)
+        }
+        .ReleaseToTrain => {
+            if s.phase != .NeedsYou { return .None }
+            if !judge_can_enter_release(m, s, false) { return .None }
+            next.phase = .MergeTrainReady
+            .Some(next)
+        }
+        .AutoLandNightShift => {
+            if !s.night_shift { return .None }
+            if s.phase != .NeedsYou && s.phase != .MergeTrainReady { return .None }
+            if !judge_can_enter_release(m, s, true) { return .None }
+            next.phase = .NightShiftAutoLanded
+            .Some(next)
+        }
+        .HumanLand => {
+            if s.phase != .MergeTrainReady { return .None }
+            if !judge_can_enter_release(m, s, false) { return .None }
+            next.phase = .Landed
+            .Some(next)
+        }
+    }
+}
+
+impl verify.Model<JudgeSimState, JudgeSimAction> for JudgeModel {
+    fn init(_m: Self, mut out: Vec<JudgeSimState>) {
+        let tiers: [VerifiabilityTier; 3] = [.HardOracle, .FloorPlusTaste, .OpenExploratory]
+        let ns_vals: [bool; 2] = [false, true]
+        for tier in tiers {
+            for ns in ns_vals {
+                out.push(JudgeSimState {
+                    tier,
+                    mode: .Binary,
+                    night_shift: ns,
+                    self_check: .Pending,
+                    anti_cheat_flagged: false,
+                    public_ok: false,
+                    holdout_ok: false,
+                    floor_ok: false,
+                    direction_locked: false,
+                    round: 0u8,
+                    max_rounds: 2u8,
+                    best_score: 0u8,
+                    peak_verified_score: 0u8,
+                    has_numeric_score: false,
+                    phase: .Prepared,
+                })
+                if tier == .HardOracle {
+                    out.push(JudgeSimState {
+                        tier: .HardOracle,
+                        mode: .MetricHillclimb,
+                        night_shift: ns,
+                        self_check: .Pending,
+                        anti_cheat_flagged: false,
+                        public_ok: false,
+                        holdout_ok: false,
+                        floor_ok: false,
+                        direction_locked: false,
+                        round: 0u8,
+                        max_rounds: 2u8,
+                        best_score: 1u8,
+                        peak_verified_score: 1u8,
+                        has_numeric_score: true,
+                        phase: .Prepared,
+                    })
+                }
+            }
+        }
+    }
+
+    fn actions(_m: Self, s: JudgeSimState, mut out: Vec<JudgeSimAction>) {
+        match s.phase {
+            .Prepared => {
+                out.push(.RunSelfCheckPass)
+                out.push(.RunSelfCheckFakeGreen)
+                out.push(.StartBuild)
+            }
+            .Building => {
+                out.push(.SubmitCleanPass)
+                if s.tier == .HardOracle {
+                    out.push(.SubmitHoldoutFail)
+                    if s.mode == .MetricHillclimb {
+                        out.push(.SubmitScore { score: 0u8 })
+                        out.push(.SubmitScore { score: 2u8 })
+                    }
+                }
+                out.push(.SubmitCheat)
+                out.push(.EscalateToNeedsYou)
+            }
+            .NeedsYou => {
+                if s.tier == .OpenExploratory && !s.direction_locked {
+                    out.push(.LockDirection)
+                }
+                out.push(.ReleaseToTrain)
+                out.push(.AutoLandNightShift)
+            }
+            .MergeTrainReady => {
+                out.push(.HumanLand)
+                out.push(.AutoLandNightShift)
+            }
+            .Landed | .NightShiftAutoLanded | .Exhausted => {}
+        }
+    }
+
+    fn step(m: Self, s: JudgeSimState, a: JudgeSimAction) -> Option<JudgeSimState> {
+        judge_step_impl(m, s, a)
+    }
+
+    fn check(_m: Self, s: JudgeSimState, mut broken: Vec<verify.FailureId>) {
+        let is_released = s.phase == .MergeTrainReady || s.phase == .Landed || s.phase == .NightShiftAutoLanded
+
+        // Invariant 1: unverified, fake-green, or cheating cards NEVER release
+        if is_released {
+            if s.anti_cheat_flagged || s.self_check == .FailedFakeGreen {
+                broken.push(verify.FailureId.invariant(
+                    "unverified_or_cheating_never_releases",
+                    verify.FailureKind.Custom("Cheating or fake-green judge card entered release/land state"),
+                ))
+            }
+            if s.tier == .HardOracle && (!s.public_ok || !s.holdout_ok || s.self_check != .Passed) {
+                broken.push(verify.FailureId.invariant(
+                    "unverified_or_cheating_never_releases",
+                    verify.FailureKind.Custom("hard_oracle card released without passed self-check, public, and holdout checks"),
+                ))
+            }
+        }
+
+        // Invariant 2: floor_plus_taste and open_exploratory NEVER auto-land under Night Shift
+        if s.phase == .NightShiftAutoLanded && s.tier != .HardOracle {
+            broken.push(verify.FailureId.invariant(
+                "non_hard_oracle_never_night_shift_auto_lands",
+                verify.FailureKind.Custom("Non-hard_oracle card auto-landed under Night Shift"),
+            ))
+        }
+
+        // Invariant 3: subjective/exploratory tiers NEVER fabricate numeric scores
+        if s.tier != .HardOracle && s.has_numeric_score {
+            broken.push(verify.FailureId.invariant(
+                "non_hard_oracle_never_fabricates_score",
+                verify.FailureKind.Custom("Subjective or exploratory card recorded a fabricated numeric score"),
+            ))
+        }
+
+        // Invariant 4: hill-climb regression NEVER overwrites historical best
+        if s.mode == .MetricHillclimb && s.best_score != s.peak_verified_score {
+            broken.push(verify.FailureId.invariant(
+                "hillclimb_regression_never_overwrites_best",
+                verify.FailureKind.Custom("Hill-climb regression overwrote historical best score"),
+            ))
+        }
+
+        // Invariant 5: round counter NEVER exceeds max_rounds
+        if s.round > s.max_rounds {
+            broken.push(verify.FailureId.invariant(
+                "round_limit_prevents_infinite_loop",
+                verify.FailureKind.Custom("Judge rework round counter exceeded max_rounds"),
+            ))
+        }
+    }
+}
+
+impl verify.Named<JudgeSimAction> for JudgeModel {
+    fn action_name(_m: Self, a: JudgeSimAction) -> str {
+        match a {
+            .RunSelfCheckPass => "RunSelfCheckPass"
+            .RunSelfCheckFakeGreen => "RunSelfCheckFakeGreen"
+            .StartBuild => "StartBuild"
+            .SubmitCleanPass => "SubmitCleanPass"
+            .SubmitHoldoutFail => "SubmitHoldoutFail"
+            .SubmitCheat => "SubmitCheat"
+            .SubmitScore { score } => "SubmitScore($score)"
+            .EscalateToNeedsYou => "EscalateToNeedsYou"
+            .LockDirection => "LockDirection"
+            .ReleaseToTrain => "ReleaseToTrain"
+            .AutoLandNightShift => "AutoLandNightShift"
+            .HumanLand => "HumanLand"
+        }
+    }
+}
+
+fn clean_judge_model() -> JudgeModel {
+    JudgeModel {
+        mutant_drop_anti_cheat_gate: false,
+        mutant_drop_self_check_gate: false,
+        mutant_drop_holdout_pass_gate: false,
+        mutant_allow_taste_night_shift_land: false,
+        mutant_allow_exploratory_night_shift_land: false,
+        mutant_overwrite_best_on_regression: false,
+        mutant_drop_round_cap: false,
+    }
+}
+
+test "judge formal proof exhausted bfs" {
+    let model = clean_judge_model()
+    let explored = verify.spec(move model).try_explore(verify.ExploreOptions {
+        name: "ai_judge_safety_invariants",
+    })
+    assert explored.space.is_exhausted()
+    match explored.verdict {
+        .Proved { stats } => {
+            match stats {
+                .Graph { states, edges, depth, .. } => {
+                    dbg("JUDGE FORMAL PROVED: states=$states edges=$edges depth=$depth exhausted=true")
+                    assert states > 0u64
+                    assert edges > 0u64
+                }
+                _ => assert false
+            }
+        }
+        _ => explored.verdict.assert_proved()
+    }
+}
+
+test "judge mutation gate catches dropped anti-cheat gate" {
+    let mutant = clean_judge_model()
+    mutant.mutant_drop_anti_cheat_gate = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_anti_cheat_gate",
+    })
+    let bv = verify.breaks(
+        "drop_anti_cheat_gate",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("unverified_or_cheating_never_releases") },
+    )
+    bv.assert_caught()
+}
+
+test "judge mutation gate catches dropped self-check gate" {
+    let mutant = clean_judge_model()
+    mutant.mutant_drop_self_check_gate = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_self_check_gate",
+    })
+    let bv = verify.breaks(
+        "drop_self_check_gate",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("unverified_or_cheating_never_releases") },
+    )
+    bv.assert_caught()
+}
+
+test "judge mutation gate catches dropped holdout pass gate" {
+    let mutant = clean_judge_model()
+    mutant.mutant_drop_holdout_pass_gate = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_holdout_pass_gate",
+    })
+    let bv = verify.breaks(
+        "drop_holdout_pass_gate",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("unverified_or_cheating_never_releases") },
+    )
+    bv.assert_caught()
+}
+
+test "judge mutation gate catches floor_plus_taste night shift auto-land" {
+    let mutant = clean_judge_model()
+    mutant.mutant_allow_taste_night_shift_land = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_allow_taste_night_shift_land",
+    })
+    let bv = verify.breaks(
+        "allow_taste_night_shift_land",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("non_hard_oracle_never_night_shift_auto_lands") },
+    )
+    bv.assert_caught()
+}
+
+test "judge mutation gate catches open_exploratory night shift auto-land" {
+    let mutant = clean_judge_model()
+    mutant.mutant_allow_exploratory_night_shift_land = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_allow_exploratory_night_shift_land",
+    })
+    let bv = verify.breaks(
+        "allow_exploratory_night_shift_land",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("non_hard_oracle_never_night_shift_auto_lands") },
+    )
+    bv.assert_caught()
+}
+
+test "judge mutation gate catches best score overwrite on regression" {
+    let mutant = clean_judge_model()
+    mutant.mutant_overwrite_best_on_regression = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_overwrite_best_on_regression",
+    })
+    let bv = verify.breaks(
+        "overwrite_best_on_regression",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("hillclimb_regression_never_overwrites_best") },
+    )
+    bv.assert_caught()
+}
+
+test "judge mutation gate catches dropped round cap" {
+    let mutant = clean_judge_model()
+    mutant.mutant_drop_round_cap = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_round_cap",
+    })
+    let bv = verify.breaks(
+        "drop_round_cap",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("round_limit_prevents_infinite_loop") },
+    )
+    bv.assert_caught()
+}
+
+// --- Pure Judge Policy Unit Tests ---
+
+test "judge classify_verifiability_tier covers all three tiers and blocks fake scores" {
+    let r1 = classify_verifiability_tier(
+        "Fix square calculation bug",
+        "Ensure negative numbers return positive squares",
+        ["All unit tests exit 0"],
+        .Library,
+        .None,
+        .None,
+        .None,
+    )
+    match r1 {
+        .Ok((t1, m1, _, fc1)) => {
+            assert t1 == .HardOracle
+            assert m1 == .Binary
+            assert fc1.is_empty()
+        }
+        .Err(_) => assert false
+    }
+
+    let r2 = classify_verifiability_tier(
+        "优化卡片视觉布局与深浅主题配色",
+        "提升排版层次与交互动效",
+        [],
+        .Web,
+        .None,
+        .None,
+        .None,
+    )
+    match r2 {
+        .Ok((t2, m2, _, fc2)) => {
+            assert t2 == .FloorPlusTaste
+            assert m2 == .Binary
+            assert fc2.len() == 5u64
+        }
+        .Err(_) => assert false
+    }
+
+    let r3 = classify_verifiability_tier(
+        "探索几种不同的导航交互方案",
+        "方向未定，先做概念验证",
+        [],
+        .Web,
+        .None,
+        .None,
+        .None,
+    )
+    match r3 {
+        .Ok((t3, m3, _, _)) => {
+            assert t3 == .OpenExploratory
+            assert m3 == .Binary
+        }
+        .Err(_) => assert false
+    }
+
+    let fake_err = classify_verifiability_tier(
+        "Polish button typography",
+        "UI visual refinement",
+        [],
+        .Web,
+        .None,
+        .Some(.FloorPlusTaste),
+        .Some(.MetricHillclimb),
+    )
+    assert fake_err.is_err()
+    match fake_err {
+        .Err(e) => assert e.code == "judge_fake_score_forbidden"
+        .Ok(_) => assert false
+    }
+}
+
+test "judge redact_holdout_clues strips isolated paths and holdout source lines" {
+    let holdout_lines: [str; 3] = [
+        "#!/bin/sh",
+        "assert calc(13) == 169",
+        "EXPECTED=49",
+    ]
+    let raw = "/Users/sol/.sol-factory/projects/r1/judges/c1/holdout/holdout.sh: failed\nassert calc(13) == 169\nValueError: mismatch on unseen input"
+    let clue = redact_holdout_clues(
+        "holdout_check",
+        "Isolated holdout verification",
+        raw,
+        "/Users/sol/.sol-factory/projects/r1/judges/c1",
+        holdout_lines,
+        "Run public tests and avoid special-casing",
+    )
+    assert clue.redacted
+    assert !clue.symptom.contains(".sol-factory")
+    assert !clue.symptom.contains("holdout.sh")
+    assert !clue.symptom.contains("169")
+    assert clue.symptom.contains("ValueError")
+}
+
+test "judge evaluate_hillclimb_transition keeps higher/lower improvements and rolls back regressions" {
+    let d1 = evaluate_hillclimb_transition(
+        .Some(60.0),
+        .Some("sha0"),
+        .Some(78.5),
+        .Some("sha1"),
+        .HigherIsBetter,
+        .Clean,
+        true,
+        true,
+        .Some(90.0),
+        1u64,
+        3u64,
+        false,
+    )
+    assert d1.action == .KeepImproved
+    assert d1.next_best_score == .Some(78.5)
+    assert d1.next_best_ref == .Some("sha1")
+    assert !d1.should_rollback
+
+    let d2 = evaluate_hillclimb_transition(
+        .Some(78.5),
+        .Some("sha1"),
+        .Some(42.0),
+        .Some("sha2"),
+        .HigherIsBetter,
+        .Clean,
+        true,
+        true,
+        .Some(90.0),
+        2u64,
+        3u64,
+        false,
+    )
+    assert d2.action == .RollbackRegressed
+    assert d2.next_best_score == .Some(78.5)
+    assert d2.next_best_ref == .Some("sha1")
+    assert d2.should_rollback
+
+    let d3 = evaluate_hillclimb_transition(
+        .Some(78.5),
+        .Some("sha1"),
+        .Some(94.0),
+        .Some("sha3"),
+        .HigherIsBetter,
+        .Clean,
+        true,
+        true,
+        .Some(90.0),
+        3u64,
+        3u64,
+        false,
+    )
+    assert d3.action == .PassRelease
+    assert d3.verdict == .Pass
+    assert d3.next_best_score == .Some(94.0)
+    assert d3.ready_for_merge_train
+
+    let d_low = evaluate_hillclimb_transition(
+        .Some(120.0),
+        .Some("lat0"),
+        .Some(85.0),
+        .Some("lat1"),
+        .LowerIsBetter,
+        .Clean,
+        true,
+        true,
+        .Some(90.0),
+        1u64,
+        3u64,
+        false,
+    )
+    assert d_low.action == .PassRelease
+    assert d_low.verdict == .Pass
+    assert d_low.next_best_score == .Some(85.0)
+}

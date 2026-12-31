@@ -190,6 +190,11 @@ export interface NightShiftTsvRow {
   predicateAdvanced: boolean;
   predicateMet: boolean;
   discardedItems: string;
+  verifiabilityTier?: VerifiabilityTier | null;
+  judgeVerdict?: JudgeVerdict | null;
+  judgeScore?: number | null;
+  judgeBestScore?: number | null;
+  judgeAction?: JudgeOutcomeAction | null;
   ts: number;
 }
 
@@ -444,6 +449,14 @@ export interface Card {
   effectiveEffort?: string | null;
   channelLabel?: string | null;
   ableToFailMermaid?: string | null;
+  verifiabilityTier?: VerifiabilityTier;
+  judgeVerdict?: JudgeVerdict | null;
+  judgeMode?: JudgeMode | null;
+  judgeAntiCheatStatus?: AntiCheatStatus | null;
+  judgeBestScore?: number | null;
+  judgeCurrentRound?: number;
+  judgeMaxRounds?: number;
+  nightShiftAutoLandAllowed?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -565,6 +578,7 @@ export interface CardDetailResponse {
   taskContract?: TaskContract | null;
   humanSummary?: HumanSummary | null;
   blockedBy?: DependencyLockInfo[];
+  judgeReport?: JudgeReport | null;
 }
 
 export interface FactoryDetailResponse {
@@ -685,7 +699,8 @@ export interface WsEnvelope<T = unknown> {
     | 'card.translation_ready'
     | 'merge_train.updated'
     | 'memory.weave_completed'
-    | 'engines.models_updated';
+    | 'engines.models_updated'
+    | 'judge.updated';
   payload: T;
 }
 
@@ -1294,4 +1309,183 @@ export interface ResolveRouteResponse {
   heterogeneousReview: boolean;
   singleEngineNote: string | null;
   warnings: string[];
+}
+
+// --- AI Judge & Holdout Harness ---
+
+export type VerifiabilityTier = 'hard_oracle' | 'floor_plus_taste' | 'open_exploratory';
+
+export type JudgeMode = 'binary' | 'metric_hillclimb';
+
+export type MetricDirection = 'higher_is_better' | 'lower_is_better';
+
+export type JudgeSelfCheckStatus = 'pending' | 'passed' | 'failed_fake_green';
+
+export type JudgeVerdict =
+  | 'pass'
+  | 'reject_rework'
+  | 'cheat_blocked'
+  | 'awaiting_taste_signoff'
+  | 'awaiting_direction_lock'
+  | 'max_rounds_exhausted'
+  | 'self_check_blocked';
+
+export type AntiCheatStatus = 'clean' | 'flagged';
+
+export type AntiCheatViolationKind =
+  | 'hardcoded_special_case'
+  | 'test_weakened_or_skipped'
+  | 'mock_instead_of_real'
+  | 'judge_dir_touched'
+  | 'oracle_leak_attempt';
+
+export type JudgeOutcomeAction =
+  | 'keep_improved'
+  | 'rollback_regressed'
+  | 'pass_release'
+  | 'rework_feedback'
+  | 'pause_for_human';
+
+export interface FloorCheckItem {
+  id: string;
+  label: string;
+  passed: boolean | null;
+  detail: string | null;
+}
+
+export interface JudgeContract {
+  verifiabilityTier: VerifiabilityTier;
+  mode: JudgeMode;
+  promotionCriteria: string[];
+  antiCheatRedlines: string[];
+  selfCheckTriggerHint: string;
+  floorChecks: FloorCheckItem[];
+  requiresComparisonEvidence: boolean;
+  nightShiftAutoLandAllowed: boolean;
+  maxRounds: number;
+  metricName?: string | null;
+  metricDirection?: MetricDirection | null;
+  targetScore?: number | null;
+  baselineScore?: number | null;
+}
+
+export interface JudgeSelfCheckResult {
+  status: JudgeSelfCheckStatus;
+  ableToFailProved: boolean;
+  probeMode: 'baseline_red' | 'fault_injection' | 'not_applicable';
+  baselineExitCode: number | null;
+  faultExitCode: number | null;
+  baselineScore: number | null;
+  faultScore: number | null;
+  summary: string;
+  checkedAt: number | null;
+}
+
+export interface AntiCheatFinding {
+  kind: AntiCheatViolationKind;
+  filePath: string | null;
+  detail: string;
+  evidenceSnippet: string;
+}
+
+export interface RedactedFailureClue {
+  category: 'public_check' | 'holdout_check' | 'floor_check' | 'metric_check' | 'anti_cheat';
+  label: string;
+  symptom: string;
+  reproHint: string;
+  redacted: true;
+}
+
+export interface JudgeRoundRecord {
+  round: number;
+  verdict: JudgeVerdict;
+  action: JudgeOutcomeAction;
+  antiCheatStatus: AntiCheatStatus;
+  antiCheatFindings: AntiCheatFinding[];
+  publicPassed: boolean | null;
+  holdoutPassed: boolean | null;
+  floorPassed: boolean | null;
+  score: number | null;
+  bestScoreBefore: number | null;
+  bestScoreAfter: number | null;
+  bestRef: string | null;
+  rolledBackToRef: string | null;
+  redactedClues: RedactedFailureClue[];
+  rawCommandForHuman: string | null;
+  comparisonEvidenceNote: string | null;
+  ts: number;
+}
+
+export interface JudgeReport {
+  cardId: string;
+  repoId: string;
+  factoryId: string;
+  verifiabilityTier: VerifiabilityTier;
+  tierRationale: string;
+  mode: JudgeMode;
+  judgeDir: string;
+  contract: JudgeContract;
+  selfCheck: JudgeSelfCheckResult;
+  currentRound: number;
+  maxRounds: number;
+  latestVerdict: JudgeVerdict | null;
+  antiCheatStatus: AntiCheatStatus;
+  baselineScore: number | null;
+  bestScore: number | null;
+  bestRef: string | null;
+  nightShiftAutoLandAllowed: boolean;
+  readyForMergeTrain: boolean;
+  tasteScoreOmittedReason: string | null;
+  comparisonEvidenceNote: string | null;
+  directionLocked: boolean;
+  chosenDirection: string | null;
+  rounds: JudgeRoundRecord[];
+  updatedAt: number;
+}
+
+export interface PrepareJudgeRequest {
+  verifiabilityTier?: VerifiabilityTier;
+  mode?: JudgeMode;
+  publicCommand?: string | null;
+  holdoutCommand?: string | null;
+  holdoutScript?: string | null;
+  floorCommand?: string | null;
+  metricCommand?: string | null;
+  metricScript?: string | null;
+  metricName?: string | null;
+  metricDirection?: MetricDirection | null;
+  targetScore?: number | null;
+  faultTargetFile?: string | null;
+  maxRounds?: number;
+  skipSelfCheck?: boolean;
+  locale?: SupportedLocale;
+}
+
+export interface EvaluateJudgeRequest {
+  publicCommand?: string | null;
+  holdoutCommand?: string | null;
+  floorCommand?: string | null;
+  metricCommand?: string | null;
+  floorChecks?: FloorCheckItem[];
+  comparisonEvidenceNote?: string | null;
+  finalize?: boolean;
+  locale?: SupportedLocale;
+}
+
+export interface JudgeEvaluateResponse {
+  report: JudgeReport;
+  round: JudgeRoundRecord;
+  card: Card;
+}
+
+export interface LockDirectionRequest {
+  chosenDirection: string;
+  note?: string | null;
+  locale?: SupportedLocale;
+}
+
+export interface LockDirectionResponse {
+  report: JudgeReport;
+  card: Card;
+  unlockedCardIds: string[];
 }

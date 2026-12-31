@@ -228,6 +228,7 @@ priv fn encode_card_with_v3_context(
     extra.push(",\"effectiveEffort\":${j_opt_str(v4.effective_effort)}")
     extra.push(",\"channelLabel\":${j_opt_str(v4.channel_label)}")
     extra.push(",\"ableToFailMermaid\":${j_opt_str(v4.able_to_fail_mermaid)}")
+    extra.push(encode_judge_card_summary_fields(mut st, c.id))
     splice_json_fields(base, extra)
 }
 
@@ -346,7 +347,8 @@ pub fn encode_card_detail_v3(
     out.push("\"cardMessages\":${encode_card_messages(messages.view_of())},")
     out.push("\"taskContract\":$contract_json,")
     out.push("\"humanSummary\":${encode_human_summary(summary)},")
-    out.push("\"blockedBy\":${encode_dependency_locks(blocked_by.view_of())}")
+    out.push("\"blockedBy\":${encode_dependency_locks(blocked_by.view_of())},")
+    out.push("\"judgeReport\":${encode_judge_report_json_for_card(mut st, card.id)}")
     out.push("}")
     out
 }
@@ -453,6 +455,7 @@ priv fn create_v3_card_with_contract(
         }
         db.insert_card_message(mut st.store, restate_msg)?
     }
+    let _ = ensure_default_card_judge_report(mut st, card, acceptance_criteria.view_of())
 
     record_audit(mut st, "card", card_id, "queued_from_chat", "human", title)
     let card_json = encode_card_v3(mut st, card, locale)

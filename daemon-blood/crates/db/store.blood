@@ -388,6 +388,7 @@ pub fn init_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError
     migrate_schema(mut store)?
     migrate_v2_schema(mut store)?
     migrate_v4_schema(mut store)?
+    migrate_judge_schema(mut store)?
 }
 
 pub fn open_memory() -> FactoryStore needs { std.sys.Fs } fails { DbError } {

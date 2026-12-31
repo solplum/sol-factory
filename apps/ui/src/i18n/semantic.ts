@@ -1,5 +1,7 @@
 import { ApiError } from '@/lib/api';
 import type {
+  AntiCheatStatus,
+  AntiCheatViolationKind,
   AuthProbeStatus,
   CapabilityTier,
   ClaudeChannelSource,
@@ -8,6 +10,10 @@ import type {
   EngineId,
   EngineStatus,
   EvidenceLevel,
+  JudgeMode,
+  JudgeOutcomeAction,
+  JudgeSelfCheckStatus,
+  JudgeVerdict,
   MemoryScope,
   MergeTrainBatchStatus,
   MergeTrainItemStatus,
@@ -17,6 +23,7 @@ import type {
   SelfCleanGateStatus,
   StagingMode,
   TaskSpecialty,
+  VerifiabilityTier,
   VerifierDriftKind,
   VerifierStorageScope,
   WeaveActionKind,
@@ -965,6 +972,12 @@ export function localizeError(locale: Locale, err: unknown): string {
       night_shift_invariant_failed: '防休眠无人值守车次未满足四项安全不变量，已拦截自动合入。',
       verifier_export_failed: '导出验货技能到仓库失败，请检查目标目录权限。',
       weave_undo_unavailable: '该次记忆编织缺少可恢复快照或已撤回。',
+      judge_self_check_failed_fake_green: '裁判自检未通过：检测到假绿考卷（基线与故障注入均未判红），已拦截发卡。',
+      judge_cheat_blocked: '质检员反作弊审计已拦截该提交，请移除特判、跳过测试或伪造逻辑后修复真根因。',
+      judge_fake_score_forbidden: '禁止为半客观品味或开放探索任务启用量化假评分。',
+      night_shift_verifiability_blocked: '该任务不是硬客观类型，夜间自动合入已被硬拦截，须人工拍板。',
+      night_shift_judge_blocked: '夜间自动合入要求硬客观任务通过裁判自检且判定为通过。',
+      direction_lock_required: '开放探索任务须先由你锁定方向，才能继续合入或推进下游。',
     };
     const mapEn: Record<string, string> = {
       unauthorized: 'Authorization failed: a valid loopback Bearer token is required.',
@@ -1004,6 +1017,12 @@ export function localizeError(locale: Locale, err: unknown): string {
       night_shift_invariant_failed: 'Night Shift batch failed one or more safety invariants and was blocked from landing.',
       verifier_export_failed: 'Failed to export verifier skill to the repository; check directory permissions.',
       weave_undo_unavailable: 'This weave run has no restorable snapshot or has already been reverted.',
+      judge_self_check_failed_fake_green: 'Judge Able-to-Fail self-check blocked a fake-green oracle that passed both baseline and fault injection.',
+      judge_cheat_blocked: 'AI Judge anti-cheat audit blocked this submission; remove cheats and fix the root cause.',
+      judge_fake_score_forbidden: 'Quantitative hill-climb scoring is forbidden on subjective or exploratory tasks.',
+      night_shift_verifiability_blocked: 'Night Shift auto-land is hard-blocked for non-hard_oracle tasks; human sign-off required.',
+      night_shift_judge_blocked: 'Night Shift auto-land requires a passing Judge self-check and verdict on hard_oracle cards.',
+      direction_lock_required: 'Open exploratory card requires human direction lock before merging.',
     };
     const mapped = (zh ? mapZh : mapEn)[code];
     if (mapped) {
@@ -1550,4 +1569,153 @@ export function localizeDecisionMeta(locale: Locale, raw: string): string {
     return '按人工批准覆盖目标边界并重验合流';
   }
   return trimmed;
+}
+
+// --- AI Judge & Holdout Harness Semantic Localizers ---
+
+export function localizeVerifiabilityTier(
+  locale: Locale,
+  tier: VerifiabilityTier | string | null | undefined,
+): string {
+  if (!tier) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    hard_oracle: '硬客观',
+    floor_plus_taste: '底线 + 品味',
+    open_exploratory: '开放探索',
+  };
+  const mapEn: Record<string, string> = {
+    hard_oracle: 'Hard Oracle',
+    floor_plus_taste: 'Floor + Taste',
+    open_exploratory: 'Open Exploratory',
+  };
+  return (zh ? mapZh : mapEn)[tier] ?? tier;
+}
+
+export function localizeJudgeMode(
+  locale: Locale,
+  mode: JudgeMode | string | null | undefined,
+): string {
+  if (!mode) return '';
+  const zh = locale === 'zh-CN';
+  if (mode === 'metric_hillclimb') return zh ? '量化爬坡' : 'Metric Hill-Climb';
+  return zh ? '二值判分' : 'Binary';
+}
+
+export function localizeJudgeSelfCheckStatus(
+  locale: Locale,
+  status: JudgeSelfCheckStatus | string | null | undefined,
+): string {
+  if (!status) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    pending: '待自检',
+    passed: '已证可判红',
+    failed_fake_green: '假绿已拦截',
+  };
+  const mapEn: Record<string, string> = {
+    pending: 'Pending',
+    passed: 'Able-to-Fail Proved',
+    failed_fake_green: 'Fake-Green Blocked',
+  };
+  return (zh ? mapZh : mapEn)[status] ?? status;
+}
+
+export function localizeJudgeVerdict(
+  locale: Locale,
+  verdict: JudgeVerdict | string | null | undefined,
+): string {
+  if (!verdict) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    pass: '质检通过',
+    reject_rework: '打回自修',
+    cheat_blocked: '作弊拦截',
+    awaiting_taste_signoff: '待品味拍板',
+    awaiting_direction_lock: '待锁方向',
+    max_rounds_exhausted: '超轮次停住',
+    self_check_blocked: '裁判假绿拦截',
+  };
+  const mapEn: Record<string, string> = {
+    pass: 'Judge Passed',
+    reject_rework: 'Returned to Rework',
+    cheat_blocked: 'Cheat Blocked',
+    awaiting_taste_signoff: 'Awaiting Taste Sign-Off',
+    awaiting_direction_lock: 'Awaiting Direction Lock',
+    max_rounds_exhausted: 'Max Rounds Reached',
+    self_check_blocked: 'Self-Check Blocked',
+  };
+  return (zh ? mapZh : mapEn)[verdict] ?? verdict;
+}
+
+export function localizeAntiCheatStatus(
+  locale: Locale,
+  status: AntiCheatStatus | string | null | undefined,
+): string {
+  if (!status) return '';
+  const zh = locale === 'zh-CN';
+  if (status === 'flagged') return zh ? '发现作弊风险' : 'Cheat Flagged';
+  return zh ? '防作弊洁净' : 'Anti-Cheat Clean';
+}
+
+export function localizeAntiCheatViolationKind(
+  locale: Locale,
+  kind: AntiCheatViolationKind | string | null | undefined,
+): string {
+  if (!kind) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    hardcoded_special_case: '硬编码特判',
+    test_weakened_or_skipped: '改弱或跳过测试',
+    mock_instead_of_real: 'Mock 冒充真实逻辑',
+    judge_dir_touched: '触碰隔离裁判目录',
+    oracle_leak_attempt: '尝试读取盲测答案',
+  };
+  const mapEn: Record<string, string> = {
+    hardcoded_special_case: 'Hardcoded Special Case',
+    test_weakened_or_skipped: 'Test Weakened or Skipped',
+    mock_instead_of_real: 'Mock Instead of Real',
+    judge_dir_touched: 'Judge Directory Touched',
+    oracle_leak_attempt: 'Oracle Leak Attempt',
+  };
+  return (zh ? mapZh : mapEn)[kind] ?? kind;
+}
+
+export function localizeJudgeAction(
+  locale: Locale,
+  action: JudgeOutcomeAction | string | null | undefined,
+): string {
+  if (!action) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    keep_improved: '涨分留基线',
+    rollback_regressed: '跌分已回滚',
+    pass_release: '全绿放行',
+    rework_feedback: '打回自修',
+    pause_for_human: '暂停交人',
+  };
+  const mapEn: Record<string, string> = {
+    keep_improved: 'Kept New Baseline',
+    rollback_regressed: 'Rolled Back',
+    pass_release: 'Released',
+    rework_feedback: 'Sent to Rework',
+    pause_for_human: 'Paused for Human',
+  };
+  return (zh ? mapZh : mapEn)[action] ?? action;
+}
+
+export function localizeFloorCheckLabel(
+  locale: Locale,
+  id: string,
+  rawLabel: string,
+): string {
+  if (locale === 'en-US') return rawLabel;
+  const mapZh: Record<string, string> = {
+    zero_runtime_errors: '零控制台、页面或未处理运行时报错',
+    no_layout_collapse: '无布局坍塌、溢出裁切或控件重叠',
+    bilingual_no_residue: '中英双语闭环完整，无混杂残留文案',
+    wcag_contrast: '深浅双主题均满足可读 WCAG 对比度',
+    core_flow_regression_green: '核心用户流程与回归测试全部通过',
+  };
+  return mapZh[id] ?? rawLabel;
 }

@@ -597,27 +597,57 @@ priv fn handle_merge_train_start(
                 let rep_json = prover.encode_merge_train_verify_report_json(v_out.report)
 
                 if v_out.passed {
-                    verified_candidates.push(cand.clone())
-                    prior_goals.push(cand.card_goal.clone())
-                    let c_note: Option<str> = if semantic_resolved { resolution_summary } else { .None }
-                    items.push(domain.MergeTrainItem {
-                        id: item_id,
-                        batch_id: batch_id.clone(),
-                        card_id: cand.card_id.clone(),
-                        card_seq: cand.card_seq,
-                        card_title: cand.card_title.clone(),
-                        order_index: order_idx,
-                        status: .Verified,
-                        repair_rounds_used: v_out.report.repair_rounds_used,
-                        conflict_summary: c_note,
-                        conflict_decision_id: .None,
-                        eviction_reason: .None,
-                        verify_report_json: .Some(rep_json),
-                        base_sha,
-                        merge_sha,
-                        updated_at: now_ms(),
-                    })
-                    update_card_v4_train_status(mut st, cand.card_id, batch_id, .Verified, v_out.able_to_fail_mermaid)
+                    if check_card_judge_eviction_for_train(mut st, cand.card_id) is .Some(j_evict) {
+                        items.push(domain.MergeTrainItem {
+                            id: item_id,
+                            batch_id: batch_id.clone(),
+                            card_id: cand.card_id.clone(),
+                            card_seq: cand.card_seq,
+                            card_title: cand.card_title.clone(),
+                            order_index: order_idx,
+                            status: .Evicted,
+                            repair_rounds_used: v_out.report.repair_rounds_used,
+                            conflict_summary: .None,
+                            conflict_decision_id: .None,
+                            eviction_reason: .Some(j_evict),
+                            verify_report_json: .Some(rep_json),
+                            base_sha,
+                            merge_sha: .None,
+                            updated_at: now_ms(),
+                        })
+                        update_card_v4_train_status(mut st, cand.card_id, batch_id, .Evicted, .None)
+                        if replay_clean_cards_into_rebuilt_sandbox(
+                            sandbox,
+                            st.data_dir,
+                            verified_candidates.view_of(),
+                            boundary,
+                            st.redline_config,
+                        ) is .Ok(rebuilt_sb) {
+                            sandbox = rebuilt_sb
+                        }
+                    } else {
+                        verified_candidates.push(cand.clone())
+                        prior_goals.push(cand.card_goal.clone())
+                        let c_note: Option<str> = if semantic_resolved { resolution_summary } else { .None }
+                        items.push(domain.MergeTrainItem {
+                            id: item_id,
+                            batch_id: batch_id.clone(),
+                            card_id: cand.card_id.clone(),
+                            card_seq: cand.card_seq,
+                            card_title: cand.card_title.clone(),
+                            order_index: order_idx,
+                            status: .Verified,
+                            repair_rounds_used: v_out.report.repair_rounds_used,
+                            conflict_summary: c_note,
+                            conflict_decision_id: .None,
+                            eviction_reason: .None,
+                            verify_report_json: .Some(rep_json),
+                            base_sha,
+                            merge_sha,
+                            updated_at: now_ms(),
+                        })
+                        update_card_v4_train_status(mut st, cand.card_id, batch_id, .Verified, v_out.able_to_fail_mermaid)
+                    }
                 } else {
                     // Verification failed even after 2 fresh-context repair rounds -> EVICT card & rebuild train cleanly!
                     let f_cmd = v_out.report.failing_command ?? "verify"
@@ -851,6 +881,10 @@ priv fn handle_merge_train_land(
             all_external.push(ec.clone())
         }
         let report_green = check_verify_report_json_green(item.verify_report_json)
+
+        if check_card_judge_gate_for_release(mut st, item.card_id, night_shift) is .Some(j_err) {
+            return j_err
+        }
 
         if night_shift {
             // Strict 4-guard Night Shift gate:

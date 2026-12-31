@@ -9,6 +9,8 @@ import {
   formatThroughputDate,
   formatThroughputTick,
   localizeActivity,
+  localizeAntiCheatStatus,
+  localizeAntiCheatViolationKind,
   localizeAuditAction,
   localizeAuditActor,
   localizeAuditDetail,
@@ -25,6 +27,10 @@ import {
   localizeEvidenceLevel,
   localizeGatekeeperNotes,
   localizeGatekeeperStatus,
+  localizeJudgeAction,
+  localizeJudgeMode,
+  localizeJudgeSelfCheckStatus,
+  localizeJudgeVerdict,
   localizeReproStatus,
   localizeRigorTier,
   localizeRiskReason,
@@ -34,6 +40,7 @@ import {
   localizeSelfCleanGateStatus,
   localizeStagingMode,
   localizeThemeLabel,
+  localizeVerifiabilityTier,
   readUrlLocaleOverride,
   setActiveLocaleRef,
   tCurrent,
@@ -241,6 +248,21 @@ describe('i18n dictionaries', () => {
     expect(localizeError('zh-CN', new ApiError(422, '/v1/memory/entries', 'cap', 'l0_cap_reached'))).toContain('12');
     expect(localizeError('en-US', new ApiError(422, '/v1/engines/resolve-route', 'mismatch', 'channel_tier_mismatch'))).toContain('tier');
     expect(localizeError('zh-CN', new ApiError(422, '/v1/merge-train/b1/land', 'fail', 'night_shift_invariant_failed'))).toContain('四项安全不变量');
+
+    // AI Judge semantic localizers & error codes
+    expect(localizeVerifiabilityTier('zh-CN', 'hard_oracle')).toBe('硬客观');
+    expect(localizeVerifiabilityTier('en-US', 'floor_plus_taste')).toBe('Floor + Taste');
+    expect(localizeVerifiabilityTier('zh-CN', 'open_exploratory')).toBe('开放探索');
+    expect(localizeJudgeMode('zh-CN', 'metric_hillclimb')).toBe('量化爬坡');
+    expect(localizeJudgeSelfCheckStatus('zh-CN', 'failed_fake_green')).toBe('假绿已拦截');
+    expect(localizeJudgeVerdict('zh-CN', 'cheat_blocked')).toBe('作弊拦截');
+    expect(localizeJudgeVerdict('en-US', 'awaiting_taste_signoff')).toBe('Awaiting Taste Sign-Off');
+    expect(localizeAntiCheatStatus('zh-CN', 'flagged')).toBe('发现作弊风险');
+    expect(localizeAntiCheatViolationKind('zh-CN', 'hardcoded_special_case')).toBe('硬编码特判');
+    expect(localizeJudgeAction('zh-CN', 'rollback_regressed')).toBe('跌分已回滚');
+    expect(localizeError('zh-CN', new ApiError(422, '/v1/cards/c1/judge/prepare', 'fg', 'judge_self_check_failed_fake_green'))).toContain('假绿');
+    expect(localizeError('zh-CN', new ApiError(403, '/v1/merge-train/b1/land', 'ns', 'night_shift_verifiability_blocked'))).toContain('硬拦截');
+    expect(localizeError('en-US', new ApiError(422, '/v1/cards/c1/judge/prepare', 'fake', 'judge_fake_score_forbidden'))).toContain('forbidden');
 
     expect(formatThroughputDate('zh-CN', '2026-12-31')).toBe('12月31日');
     expect(formatThroughputDate('en-US', '2026-12-31')).toBe('Dec 31');

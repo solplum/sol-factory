@@ -1,0 +1,1351 @@
+namespace server
+
+// --- AI Judge & Holdout Harness HTTP Routes & Codecs ---
+
+pub fn j_opt_f64(o: Option<f64>) -> str {
+    match o {
+        .Some(v) => "$v"
+        .None => "null"
+    }
+}
+
+pub fn encode_floor_check_item(item: domain.FloorCheckItem) -> str {
+    let passed_j = match item.passed {
+        .Some(b) => j_bool(b)
+        .None => "null"
+    }
+    "{\"id\":${j_str(item.id)},\"label\":${j_str(item.label)},\"passed\":$passed_j,\"detail\":${j_opt_str(item.detail)}}"
+}
+
+pub fn encode_judge_contract(c: domain.JudgeContract) -> str {
+    let fcs = "["
+    let ff = true
+    for item in c.floor_checks {
+        if !ff { fcs.push(",") }
+        fcs.push(encode_floor_check_item(item))
+        ff = false
+    }
+    fcs.push("]")
+    let mdir_w: Option<str> = match c.metric_direction {
+        .Some(d) => .Some(domain.metric_direction_to_wire(d))
+        .None => .None
+    }
+    let out = "{"
+    out.push("\"verifiabilityTier\":${j_str(domain.verifiability_tier_to_wire(c.verifiability_tier))},")
+    out.push("\"mode\":${j_str(domain.judge_mode_to_wire(c.mode))},")
+    out.push("\"promotionCriteria\":${j_str_array(c.promotion_criteria.view_of())},")
+    out.push("\"antiCheatRedlines\":${j_str_array(c.anti_cheat_redlines.view_of())},")
+    out.push("\"selfCheckTriggerHint\":${j_str(c.self_check_trigger_hint)},")
+    out.push("\"floorChecks\":$fcs,")
+    out.push("\"requiresComparisonEvidence\":${j_bool(c.requires_comparison_evidence)},")
+    out.push("\"nightShiftAutoLandAllowed\":${j_bool(c.night_shift_auto_land_allowed)},")
+    out.push("\"maxRounds\":${c.max_rounds},")
+    out.push("\"metricName\":${j_opt_str(c.metric_name)},")
+    out.push("\"metricDirection\":${j_opt_str(mdir_w)},")
+    out.push("\"targetScore\":${j_opt_f64(c.target_score)},")
+    out.push("\"baselineScore\":${j_opt_f64(c.baseline_score)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_judge_self_check(sc: domain.JudgeSelfCheckResult) -> str {
+    let out = "{"
+    out.push("\"status\":${j_str(domain.judge_self_check_status_to_wire(sc.status))},")
+    out.push("\"ableToFailProved\":${j_bool(sc.able_to_fail_proved)},")
+    out.push("\"probeMode\":${j_str(sc.probe_mode)},")
+    out.push("\"baselineExitCode\":${j_opt_i64(sc.baseline_exit_code)},")
+    out.push("\"faultExitCode\":${j_opt_i64(sc.fault_exit_code)},")
+    out.push("\"baselineScore\":${j_opt_f64(sc.baseline_score)},")
+    out.push("\"faultScore\":${j_opt_f64(sc.fault_score)},")
+    out.push("\"summary\":${j_str(sc.summary)},")
+    out.push("\"checkedAt\":${j_opt_i64(sc.checked_at)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_anti_cheat_finding(af: domain.AntiCheatFinding) -> str {
+    "{\"kind\":${j_str(domain.anti_cheat_violation_kind_to_wire(af.kind))},\"filePath\":${j_opt_str(af.file_path)},\"detail\":${j_str(af.detail)},\"evidenceSnippet\":${j_str(af.evidence_snippet)}}"
+}
+
+pub fn encode_redacted_clue(cl: domain.RedactedFailureClue) -> str {
+    "{\"category\":${j_str(cl.category)},\"label\":${j_str(cl.label)},\"symptom\":${j_str(cl.symptom)},\"reproHint\":${j_str(cl.repro_hint)},\"redacted\":${j_bool(cl.redacted)}}"
+}
+
+pub fn encode_judge_round(r: domain.JudgeRoundRecord) -> str {
+    let acs = "["
+    let af = true
+    for item in r.anti_cheat_findings {
+        if !af { acs.push(",") }
+        acs.push(encode_anti_cheat_finding(item))
+        af = false
+    }
+    acs.push("]")
+    let cls = "["
+    let cf = true
+    for cl in r.redacted_clues {
+        if !cf { cls.push(",") }
+        cls.push(encode_redacted_clue(cl))
+        cf = false
+    }
+    cls.push("]")
+    let pub_j = match r.public_passed { .Some(b) => j_bool(b), .None => "null" }
+    let hold_j = match r.holdout_passed { .Some(b) => j_bool(b), .None => "null" }
+    let floor_j = match r.floor_passed { .Some(b) => j_bool(b), .None => "null" }
+    let out = "{"
+    out.push("\"round\":${r.round},")
+    out.push("\"verdict\":${j_str(domain.judge_verdict_to_wire(r.verdict))},")
+    out.push("\"action\":${j_str(domain.judge_outcome_action_to_wire(r.action))},")
+    out.push("\"antiCheatStatus\":${j_str(domain.anti_cheat_status_to_wire(r.anti_cheat_status))},")
+    out.push("\"antiCheatFindings\":$acs,")
+    out.push("\"publicPassed\":$pub_j,")
+    out.push("\"holdoutPassed\":$hold_j,")
+    out.push("\"floorPassed\":$floor_j,")
+    out.push("\"score\":${j_opt_f64(r.score)},")
+    out.push("\"bestScoreBefore\":${j_opt_f64(r.best_score_before)},")
+    out.push("\"bestScoreAfter\":${j_opt_f64(r.best_score_after)},")
+    out.push("\"bestRef\":${j_opt_str(r.best_ref)},")
+    out.push("\"rolledBackToRef\":${j_opt_str(r.rolled_back_to_ref)},")
+    out.push("\"redactedClues\":$cls,")
+    out.push("\"rawCommandForHuman\":${j_opt_str(r.raw_command_for_human)},")
+    out.push("\"comparisonEvidenceNote\":${j_opt_str(r.comparison_evidence_note)},")
+    out.push("\"ts\":${r.ts}")
+    out.push("}")
+    out
+}
+
+pub fn encode_judge_report(rep: domain.JudgeReport) -> str {
+    let rounds_j = "["
+    let rf = true
+    for r in rep.rounds {
+        if !rf { rounds_j.push(",") }
+        rounds_j.push(encode_judge_round(r))
+        rf = false
+    }
+    rounds_j.push("]")
+    let lv_w: Option<str> = match rep.latest_verdict {
+        .Some(v) => .Some(domain.judge_verdict_to_wire(v))
+        .None => .None
+    }
+    let out = "{"
+    out.push("\"cardId\":${j_str(rep.card_id)},")
+    out.push("\"repoId\":${j_str(rep.repo_id)},")
+    out.push("\"factoryId\":${j_str(rep.factory_id)},")
+    out.push("\"verifiabilityTier\":${j_str(domain.verifiability_tier_to_wire(rep.verifiability_tier))},")
+    out.push("\"tierRationale\":${j_str(rep.tier_rationale)},")
+    out.push("\"mode\":${j_str(domain.judge_mode_to_wire(rep.mode))},")
+    out.push("\"judgeDir\":${j_str(rep.judge_dir)},")
+    out.push("\"contract\":${encode_judge_contract(rep.contract)},")
+    out.push("\"selfCheck\":${encode_judge_self_check(rep.self_check)},")
+    out.push("\"currentRound\":${rep.current_round},")
+    out.push("\"maxRounds\":${rep.max_rounds},")
+    out.push("\"latestVerdict\":${j_opt_str(lv_w)},")
+    out.push("\"antiCheatStatus\":${j_str(domain.anti_cheat_status_to_wire(rep.anti_cheat_status))},")
+    out.push("\"baselineScore\":${j_opt_f64(rep.baseline_score)},")
+    out.push("\"bestScore\":${j_opt_f64(rep.best_score)},")
+    out.push("\"bestRef\":${j_opt_str(rep.best_ref)},")
+    out.push("\"nightShiftAutoLandAllowed\":${j_bool(rep.night_shift_auto_land_allowed)},")
+    out.push("\"readyForMergeTrain\":${j_bool(rep.ready_for_merge_train)},")
+    out.push("\"tasteScoreOmittedReason\":${j_opt_str(rep.taste_score_omitted_reason)},")
+    out.push("\"comparisonEvidenceNote\":${j_opt_str(rep.comparison_evidence_note)},")
+    out.push("\"directionLocked\":${j_bool(rep.direction_locked)},")
+    out.push("\"chosenDirection\":${j_opt_str(rep.chosen_direction)},")
+    out.push("\"rounds\":$rounds_j,")
+    out.push("\"updatedAt\":${rep.updated_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_judge_card_summary_fields(mut st: DaemonState, card_id: str) -> str needs { std.sys.Fs } {
+    let rec_opt = db.get_card_judge_record(mut st.store, card_id) ?? .None
+    let .Some(rec) = rec_opt else {
+        return ""
+    }
+    let verdict_w: Option<str> = match rec.latest_verdict {
+        .Some(v) => .Some(domain.judge_verdict_to_wire(v))
+        .None => .None
+    }
+    let out = ",\"verifiabilityTier\":${j_str(domain.verifiability_tier_to_wire(rec.verifiability_tier))}"
+    out.push(",\"judgeVerdict\":${j_opt_str(verdict_w)}")
+    out.push(",\"judgeMode\":${j_str(domain.judge_mode_to_wire(rec.judge_mode))}")
+    out.push(",\"judgeAntiCheatStatus\":${j_str(domain.anti_cheat_status_to_wire(rec.anti_cheat_status))}")
+    out.push(",\"judgeBestScore\":${j_opt_f64(rec.best_score)}")
+    out.push(",\"judgeCurrentRound\":${rec.current_round}")
+    out.push(",\"judgeMaxRounds\":${rec.max_rounds}")
+    out.push(",\"nightShiftAutoLandAllowed\":${j_bool(rec.night_shift_auto_land_allowed)}")
+    out
+}
+
+pub fn encode_judge_report_json_for_card(mut st: DaemonState, card_id: str) -> str needs { std.sys.Fs } {
+    let rec_opt = db.get_card_judge_record(mut st.store, card_id) ?? .None
+    let .Some(rec) = rec_opt else {
+        return "null"
+    }
+    let trimmed = rec.report_json.trim()
+    if trimmed.is_empty() || trimmed == "{}" {
+        "null"
+    } else {
+        trimmed
+    }
+}
+
+pub fn encode_tsv_judge_extra_fields(mut st: DaemonState, tsv_id: str) -> str needs { std.sys.Fs } {
+    let meta_opt = db.get_tsv_judge_meta(mut st.store, tsv_id) ?? .None
+    let .Some(meta) = meta_opt else {
+        return ""
+    }
+    let tier_w: Option<str> = match meta.verifiability_tier {
+        .Some(t) => .Some(domain.verifiability_tier_to_wire(t))
+        .None => .None
+    }
+    let verdict_w: Option<str> = match meta.judge_verdict {
+        .Some(v) => .Some(domain.judge_verdict_to_wire(v))
+        .None => .None
+    }
+    let action_w: Option<str> = match meta.judge_action {
+        .Some(a) => .Some(domain.judge_outcome_action_to_wire(a))
+        .None => .None
+    }
+    ",\"verifiabilityTier\":${j_opt_str(tier_w)},\"judgeVerdict\":${j_opt_str(verdict_w)},\"judgeScore\":${j_opt_f64(meta.judge_score)},\"judgeBestScore\":${j_opt_f64(meta.judge_best_score)},\"judgeAction\":${j_opt_str(action_w)}"
+}
+
+// --- JSON Decoders for Persisted JudgeReport & Requests ---
+
+priv fn decode_cursor_str_vec(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if (c.opt_field(key) ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            if (cur.next_elem() ?? .None) is .Some(el) {
+                if (try el.as_str()) is .Ok(s) {
+                    out.push(s)
+                }
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn decode_floor_checks_from_cursor(c: std.json.Cursor, key: str) -> Vec<domain.FloorCheckItem> {
+    let out: Vec<domain.FloorCheckItem> = []
+    if (c.opt_field(key) ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            if (cur.next_elem() ?? .None) is .Some(el) {
+                out.push(domain.FloorCheckItem {
+                    id: el.str_or("id", "") ?? "",
+                    label: el.str_or("label", "") ?? "",
+                    passed: el.opt_bool("passed") ?? .None,
+                    detail: el.opt_str("detail") ?? .None,
+                })
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn decode_anti_cheat_findings(c: std.json.Cursor) -> Vec<domain.AntiCheatFinding> {
+    let out: Vec<domain.AntiCheatFinding> = []
+    if (c.opt_field("antiCheatFindings") ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            if (cur.next_elem() ?? .None) is .Some(el) {
+                out.push(domain.AntiCheatFinding {
+                    kind: domain.anti_cheat_violation_kind_from_wire(el.str_or("kind", "hardcoded_special_case") ?? "hardcoded_special_case"),
+                    file_path: el.opt_str("filePath") ?? .None,
+                    detail: el.str_or("detail", "") ?? "",
+                    evidence_snippet: el.str_or("evidenceSnippet", "") ?? "",
+                })
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn decode_redacted_clues(c: std.json.Cursor) -> Vec<domain.RedactedFailureClue> {
+    let out: Vec<domain.RedactedFailureClue> = []
+    if (c.opt_field("redactedClues") ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            if (cur.next_elem() ?? .None) is .Some(el) {
+                out.push(domain.RedactedFailureClue {
+                    category: el.str_or("category", "holdout_check") ?? "holdout_check",
+                    label: el.str_or("label", "") ?? "",
+                    symptom: el.str_or("symptom", "") ?? "",
+                    repro_hint: el.str_or("reproHint", "") ?? "",
+                    redacted: el.bool_or("redacted", true) ?? true,
+                })
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn decode_judge_rounds(c: std.json.Cursor) -> Vec<domain.JudgeRoundRecord> {
+    let out: Vec<domain.JudgeRoundRecord> = []
+    if (c.opt_field("rounds") ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            if (cur.next_elem() ?? .None) is .Some(el) {
+                out.push(domain.JudgeRoundRecord {
+                    round: el.u64_or("round", 1u64) ?? 1u64,
+                    verdict: domain.judge_verdict_from_wire(el.str_or("verdict", "reject_rework") ?? "reject_rework"),
+                    action: domain.judge_outcome_action_from_wire(el.str_or("action", "rework_feedback") ?? "rework_feedback"),
+                    anti_cheat_status: domain.anti_cheat_status_from_wire(el.str_or("antiCheatStatus", "clean") ?? "clean"),
+                    anti_cheat_findings: decode_anti_cheat_findings(el),
+                    public_passed: el.opt_bool("publicPassed") ?? .None,
+                    holdout_passed: el.opt_bool("holdoutPassed") ?? .None,
+                    floor_passed: el.opt_bool("floorPassed") ?? .None,
+                    score: el.opt_f64("score") ?? .None,
+                    best_score_before: el.opt_f64("bestScoreBefore") ?? .None,
+                    best_score_after: el.opt_f64("bestScoreAfter") ?? .None,
+                    best_ref: el.opt_str("bestRef") ?? .None,
+                    rolled_back_to_ref: el.opt_str("rolledBackToRef") ?? .None,
+                    redacted_clues: decode_redacted_clues(el),
+                    raw_command_for_human: el.opt_str("rawCommandForHuman") ?? .None,
+                    comparison_evidence_note: el.opt_str("comparisonEvidenceNote") ?? .None,
+                    ts: el.i64_or("ts", 0i64) ?? 0i64,
+                })
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+pub fn decode_judge_report(raw: str) -> Option<domain.JudgeReport> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "{}" || trimmed == "null" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let card_id = c.str_or("cardId", "") ?? ""
+    if card_id.is_empty() {
+        return .None
+    }
+    let tier = domain.verifiability_tier_from_wire(c.str_or("verifiabilityTier", "hard_oracle") ?? "hard_oracle")
+    let mode = domain.judge_mode_from_wire(c.str_or("mode", "binary") ?? "binary")
+    let max_rounds = c.u64_or("maxRounds", domain.JUDGE_DEFAULT_MAX_ROUNDS) ?? domain.JUDGE_DEFAULT_MAX_ROUNDS
+
+    let contract = if (c.opt_field("contract") ?? .None) is .Some(cc) {
+        let mdir_opt: Option<domain.MetricDirection> = match cc.opt_str("metricDirection") ?? .None {
+            .Some(s) if !s.is_empty() => .Some(domain.metric_direction_from_wire(s))
+            _ => .None
+        }
+        domain.JudgeContract {
+            verifiability_tier: domain.verifiability_tier_from_wire(cc.str_or("verifiabilityTier", domain.verifiability_tier_to_wire(tier)) ?? domain.verifiability_tier_to_wire(tier)),
+            mode: domain.judge_mode_from_wire(cc.str_or("mode", domain.judge_mode_to_wire(mode)) ?? domain.judge_mode_to_wire(mode)),
+            promotion_criteria: decode_cursor_str_vec(cc, "promotionCriteria"),
+            anti_cheat_redlines: decode_cursor_str_vec(cc, "antiCheatRedlines"),
+            self_check_trigger_hint: cc.str_or("selfCheckTriggerHint", "") ?? "",
+            floor_checks: decode_floor_checks_from_cursor(cc, "floorChecks"),
+            requires_comparison_evidence: cc.bool_or("requiresComparisonEvidence", tier == .FloorPlusTaste) ?? (tier == .FloorPlusTaste),
+            night_shift_auto_land_allowed: cc.bool_or("nightShiftAutoLandAllowed", tier == .HardOracle) ?? (tier == .HardOracle),
+            max_rounds: cc.u64_or("maxRounds", max_rounds) ?? max_rounds,
+            metric_name: cc.opt_str("metricName") ?? .None,
+            metric_direction: mdir_opt,
+            target_score: cc.opt_f64("targetScore") ?? .None,
+            baseline_score: cc.opt_f64("baselineScore") ?? .None,
+        }
+    } else {
+        let empty_fcs: Vec<domain.FloorCheckItem> = []
+        domain.compile_public_judge_contract(card_id, tier, mode, empty_fcs.view_of(), max_rounds, .None, .None, .None, .None)
+    }
+
+    let self_check = if (c.opt_field("selfCheck") ?? .None) is .Some(sc) {
+        domain.JudgeSelfCheckResult {
+            status: domain.judge_self_check_status_from_wire(sc.str_or("status", "pending") ?? "pending"),
+            able_to_fail_proved: sc.bool_or("ableToFailProved", false) ?? false,
+            probe_mode: sc.str_or("probeMode", "not_applicable") ?? "not_applicable",
+            baseline_exit_code: sc.opt_i64("baselineExitCode") ?? .None,
+            fault_exit_code: sc.opt_i64("faultExitCode") ?? .None,
+            baseline_score: sc.opt_f64("baselineScore") ?? .None,
+            fault_score: sc.opt_f64("faultScore") ?? .None,
+            summary: sc.str_or("summary", "") ?? "",
+            checked_at: sc.opt_i64("checkedAt") ?? .None,
+        }
+    } else {
+        domain.JudgeSelfCheckResult {
+            status: .Pending,
+            able_to_fail_proved: false,
+            probe_mode: "not_applicable",
+            baseline_exit_code: .None,
+            fault_exit_code: .None,
+            baseline_score: .None,
+            fault_score: .None,
+            summary: "Judge self-check pending",
+            checked_at: .None,
+        }
+    }
+
+    let lv_opt: Option<domain.JudgeVerdict> = match c.opt_str("latestVerdict") ?? .None {
+        .Some(s) if !s.is_empty() => .Some(domain.judge_verdict_from_wire(s))
+        _ => .None
+    }
+
+    .Some(domain.JudgeReport {
+        card_id,
+        repo_id: c.str_or("repoId", "") ?? "",
+        factory_id: c.str_or("factoryId", "") ?? "",
+        verifiability_tier: tier,
+        tier_rationale: c.str_or("tierRationale", "") ?? "",
+        mode,
+        judge_dir: c.str_or("judgeDir", "") ?? "",
+        contract,
+        self_check,
+        current_round: c.u64_or("currentRound", 0u64) ?? 0u64,
+        max_rounds,
+        latest_verdict: lv_opt,
+        anti_cheat_status: domain.anti_cheat_status_from_wire(c.str_or("antiCheatStatus", "clean") ?? "clean"),
+        baseline_score: c.opt_f64("baselineScore") ?? .None,
+        best_score: c.opt_f64("bestScore") ?? .None,
+        best_ref: c.opt_str("bestRef") ?? .None,
+        night_shift_auto_land_allowed: c.bool_or("nightShiftAutoLandAllowed", tier == .HardOracle) ?? (tier == .HardOracle),
+        ready_for_merge_train: c.bool_or("readyForMergeTrain", false) ?? false,
+        taste_score_omitted_reason: c.opt_str("tasteScoreOmittedReason") ?? .None,
+        comparison_evidence_note: c.opt_str("comparisonEvidenceNote") ?? .None,
+        direction_locked: c.bool_or("directionLocked", false) ?? false,
+        chosen_direction: c.opt_str("chosenDirection") ?? .None,
+        rounds: decode_judge_rounds(c),
+        updated_at: c.i64_or("updatedAt", 0i64) ?? 0i64,
+    })
+}
+
+priv fn persist_and_broadcast_judge_report(
+    mut st: DaemonState,
+    rep: domain.JudgeReport,
+) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let encoded = encode_judge_report(rep)
+    let row = db.CardJudgeDbRow {
+        card_id: rep.card_id.clone(),
+        repo_id: rep.repo_id.clone(),
+        factory_id: rep.factory_id.clone(),
+        verifiability_tier: rep.verifiability_tier,
+        judge_mode: rep.mode,
+        judge_dir: rep.judge_dir.clone(),
+        latest_verdict: rep.latest_verdict,
+        anti_cheat_status: rep.anti_cheat_status,
+        self_check_status: rep.self_check.status,
+        current_round: rep.current_round,
+        max_rounds: rep.max_rounds,
+        baseline_score: rep.baseline_score,
+        best_score: rep.best_score,
+        best_ref: rep.best_ref.clone(),
+        night_shift_auto_land_allowed: rep.night_shift_auto_land_allowed,
+        report_json: encoded.clone(),
+        updated_at: rep.updated_at,
+    }
+    db.upsert_card_judge_record(mut st.store, row) catch {
+        e => { let _ = dbg("upsert_card_judge_record error: ${e.message}") }
+    }
+    emit_ws(
+        mut st,
+        "judge.updated",
+        "{\"cardId\":${j_str(rep.card_id)},\"factoryId\":${j_str(rep.factory_id)},\"report\":$encoded}",
+    )
+    encoded
+}
+
+/// Automatically classifies a newly created card into `hard_oracle`, `floor_plus_taste`,
+/// or `open_exploratory` without requiring any manual pre-dispatch form.
+pub fn ensure_default_card_judge_report(
+    mut st: DaemonState,
+    card: domain.Card,
+    acceptance_criteria: [str],
+) -> Option<domain.JudgeReport> needs { std.sys.Clock, std.sys.Fs } {
+    if (db.get_card_judge_record(mut st.store, card.id) ?? .None) is .Some(existing) {
+        return decode_judge_report(existing.report_json)
+    }
+    let repo_kind = if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(r) {
+        r.repo_kind
+    } else {
+        domain.RepoKind.Web
+    }
+    let cls = domain.classify_verifiability_tier(
+        card.title,
+        card.description,
+        acceptance_criteria,
+        repo_kind,
+        .None,
+        .None,
+        .None,
+    )
+    let .Ok((tier, mode, rationale, floor_checks)) = cls else {
+        return .None
+    }
+
+    let jdir = prover.judge_card_dir(st.data_dir, card.repo_id, card.id)
+    let contract = domain.compile_public_judge_contract(
+        card.id,
+        tier,
+        mode,
+        floor_checks.view_of(),
+        domain.JUDGE_DEFAULT_MAX_ROUNDS,
+        .None,
+        .None,
+        .None,
+        .None,
+    )
+    let taste_omitted: Option<str> = match tier {
+        .FloorPlusTaste => .Some("Subjective taste is never scored with fake numbers; pass engineering floor and attach comparison evidence for human sign-off")
+        .OpenExploratory => .Some("No objective oracle exists for exploratory tasks; prototype first and stop at Needs You for direction lock")
+        .HardOracle => .None
+    }
+    let now = now_ms()
+    let rep = domain.JudgeReport {
+        card_id: card.id.clone(),
+        repo_id: card.repo_id.clone(),
+        factory_id: card.factory_id.clone(),
+        verifiability_tier: tier,
+        tier_rationale: rationale,
+        mode,
+        judge_dir: jdir,
+        contract,
+        self_check: domain.JudgeSelfCheckResult {
+            status: .Pending,
+            able_to_fail_proved: false,
+            probe_mode: if tier == .OpenExploratory { "not_applicable" } else { "baseline_red" },
+            baseline_exit_code: .None,
+            fault_exit_code: .None,
+            baseline_score: .None,
+            fault_score: .None,
+            summary: if tier == .OpenExploratory {
+                "Open exploratory task: no objective oracle required; direction lock enforced before formal build"
+            } else {
+                "Auto-classified; call POST /v1/cards/${card.id}/judge/prepare to materialize holdout harness and run Able-to-Fail self-check"
+            },
+            checked_at: .None,
+        },
+        current_round: 0u64,
+        max_rounds: domain.JUDGE_DEFAULT_MAX_ROUNDS,
+        latest_verdict: if tier == .OpenExploratory { .Some(.AwaitingDirectionLock) } else { .None },
+        anti_cheat_status: .Clean,
+        baseline_score: .None,
+        best_score: .None,
+        best_ref: .None,
+        night_shift_auto_land_allowed: tier == .HardOracle,
+        ready_for_merge_train: false,
+        taste_score_omitted_reason: taste_omitted,
+        comparison_evidence_note: .None,
+        direction_locked: false,
+        chosen_direction: .None,
+        rounds: [],
+        updated_at: now,
+    }
+
+    // Enforce user lock gate automatically for open_exploratory cards
+    if tier == .OpenExploratory {
+        let v2 = db.load_card_v2_meta(mut st.store, card.id) ?? domain.default_card_v2_meta(card.id)
+        v2.requires_user_lock = true
+        let _ = try db.save_card_v2_meta(mut st.store, v2)
+    }
+
+    let _ = persist_and_broadcast_judge_report(mut st, rep)
+    .Some(rep)
+}
+
+priv fn load_or_create_judge_report(
+    mut st: DaemonState,
+    card: domain.Card,
+) -> Option<domain.JudgeReport> needs { std.sys.Clock, std.sys.Fs } {
+    if (db.get_card_judge_record(mut st.store, card.id) ?? .None) is .Some(rec) {
+        if decode_judge_report(rec.report_json) is .Some(rep) {
+            return .Some(rep)
+        }
+    }
+    let meta_opt = db.get_card_human_meta(mut st.store, card.id) ?? .None
+    let acs: Vec<str> = match meta_opt {
+        .Some(m) => m.acceptance_criteria.clone()
+        .None => []
+    }
+    ensure_default_card_judge_report(mut st, card, acs.view_of())
+}
+
+// --- Authoritative Gate Helpers Called by Sandbox, Approve & Merge Train ---
+
+pub fn check_card_judge_gate_for_sandbox(
+    mut st: DaemonState,
+    card_id: str,
+) -> Option<http.Response> needs { std.sys.Fs } {
+    let rec_opt = db.get_card_judge_record(mut st.store, card_id) ?? .None
+    let .Some(rec) = rec_opt else { return .None }
+    if rec.self_check_status == .FailedFakeGreen {
+        return .Some(json_err(
+            422,
+            "judge_self_check_failed_fake_green",
+            "Builder dispatch blocked: Judge Able-to-Fail self-check detected a fake-green oracle for card $card_id",
+        ))
+    }
+    .None
+}
+
+pub fn check_card_judge_gate_tuple(
+    mut st: DaemonState,
+    card_id: str,
+    night_shift: bool,
+) -> Option<(u16, str, str)> needs { std.sys.Fs } {
+    let rec_opt = db.get_card_judge_record(mut st.store, card_id) ?? .None
+    let .Some(rec) = rec_opt else {
+        return .None
+    }
+    let dir_locked = match decode_judge_report(rec.report_json) {
+        .Some(r) => r.direction_locked
+        .None => false
+    }
+    let gate = domain.can_judge_release(
+        rec.verifiability_tier,
+        rec.self_check_status,
+        rec.latest_verdict,
+        rec.anti_cheat_status,
+        dir_locked,
+        night_shift,
+    )
+    match gate {
+        .Ok(_) => .None
+        .Err(te) => {
+            let status: u16 = match te.code {
+                "judge_cheat_blocked" | "night_shift_verifiability_blocked" | "night_shift_judge_blocked" => 403u16
+                "direction_lock_required" => 409u16
+                _ => 422u16
+            }
+            .Some((status, te.code, te.message))
+        }
+    }
+}
+
+pub fn check_card_judge_gate_for_release(
+    mut st: DaemonState,
+    card_id: str,
+    night_shift: bool,
+) -> Option<http.Response> needs { std.sys.Fs } {
+    if check_card_judge_gate_tuple(mut st, card_id, night_shift) is .Some((status, code, message)) {
+        .Some(json_err(status, code, message))
+    } else {
+        .None
+    }
+}
+
+pub fn check_card_judge_eligible_for_bulk(
+    mut st: DaemonState,
+    card_id: str,
+) -> bool needs { std.sys.Fs } {
+    check_card_judge_gate_for_release(mut st, card_id, false).is_none()
+}
+
+pub fn check_card_judge_eviction_for_train(
+    mut st: DaemonState,
+    card_id: str,
+) -> Option<str> needs { std.sys.Fs } {
+    let rec_opt = db.get_card_judge_record(mut st.store, card_id) ?? .None
+    let .Some(rec) = rec_opt else { return .None }
+    if rec.anti_cheat_status == .Flagged {
+        return .Some("Evicted by Judge anti-cheat audit (cheat_blocked)")
+    }
+    if rec.self_check_status == .FailedFakeGreen {
+        return .Some("Evicted by Judge Able-to-Fail self-check (fake-green oracle)")
+    }
+    if rec.verifiability_tier == .HardOracle {
+        if rec.latest_verdict is .Some(v) {
+            if v == .RejectRework || v == .MaxRoundsExhausted || v == .CheatBlocked || v == .SelfCheckBlocked {
+                return .Some("Evicted by Judge verdict (${domain.judge_verdict_to_wire(v)})")
+            }
+        }
+    }
+    .None
+}
+
+// --- Changed Files Helper for Real Git Worktree / APFS Sandbox ---
+
+priv fn collect_card_changed_files_and_diff(
+    card: domain.Card,
+    repo: domain.Repo,
+) -> (Vec<str>, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(wt) = card.worktree_path else {
+        return ([], "")
+    }
+    if !(std.sys.Fs.exists(wt) ?? false) {
+        return ([], "")
+    }
+    if card.sandbox_mode == .Some("apfs_sandbox") {
+        let scan_res = try git_ops.scan_sandbox(
+            repo.root_path,
+            wt,
+            domain.default_redline_config(),
+            card.external_changes.view_of(),
+        )
+        match scan_res {
+            .Ok(sr) => {
+                let files: Vec<str> = []
+                for f in sr.added_files { files.push(f.clone()) }
+                for f in sr.modified_files { files.push(f.clone()) }
+                for f in sr.deleted_files { files.push(f.clone()) }
+                (files, sr.diff_patch)
+            }
+            .Err(_) => ([], "")
+        }
+    } else {
+        let base_ref = match card.base_sha {
+            .Some(bs) if !bs.trim().is_empty() => bs.clone()
+            _ => repo.default_branch.clone()
+        }
+        let files: Vec<str> = []
+        let diff_text = ""
+        // Include both committed changes vs base_ref and uncommitted working tree edits
+        let st_cmd = std.sys.command("git")
+        st_cmd.args.push("status")
+        st_cmd.args.push("--porcelain")
+        st_cmd.cwd = wt.clone()
+        st_cmd.timeout_ns = 10_000_000_000u64
+        if (try std.sys.Process.run_status(st_cmd)) is .Ok(so) {
+            for line in so.stdout.lines() {
+                if line.len() > 3u64 {
+                    let p = line[3..line.len()].trim().clone()
+                    if !p.is_empty() && !files.contains(p) {
+                        files.push(p)
+                    }
+                }
+            }
+        }
+        if (try git_ops.git_list_changed_files(wt, base_ref)) is .Ok(cf) {
+            for p in cf {
+                if !files.contains(p) {
+                    files.push(p.clone())
+                }
+            }
+        }
+        // Diff uncommitted + committed against base_ref
+        let d_cmd = std.sys.command("git")
+        d_cmd.args.push("diff")
+        d_cmd.args.push(base_ref.clone())
+        d_cmd.cwd = wt.clone()
+        d_cmd.timeout_ns = 15_000_000_000u64
+        if (try std.sys.Process.run_status(d_cmd)) is .Ok(do_out) {
+            diff_text = do_out.stdout
+        }
+        // Also append synthetic diff lines for untracked new files so anti-cheat scans them!
+        let ut_cmd = std.sys.command("git")
+        ut_cmd.args.push("ls-files")
+        ut_cmd.args.push("--others")
+        ut_cmd.args.push("--exclude-standard")
+        ut_cmd.cwd = wt.clone()
+        ut_cmd.timeout_ns = 10_000_000_000u64
+        if (try std.sys.Process.run_status(ut_cmd)) is .Ok(uo) {
+            for line in uo.stdout.lines() {
+                let rel = line.trim().clone()
+                if !rel.is_empty() {
+                    if !files.contains(rel) {
+                        files.push(rel.clone())
+                    }
+                    let full = std.path.join(wt, rel)
+                    let txt_opt: Option<str> = try std.sys.Fs.read_text(full)
+                    if txt_opt is .Some(txt) {
+                        diff_text.push("\n+++ b/$rel\n")
+                        for tl in txt.lines() {
+                            diff_text.push("+$tl\n")
+                        }
+                    }
+                }
+            }
+        }
+        (files, diff_text)
+    }
+}
+
+// --- Route Dispatcher ---
+
+pub fn dispatch_judge_routes(
+    mut st: DaemonState,
+    method: str,
+    segs: [str],
+    query: str,
+    body: [u8],
+) -> Option<http.Response> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let _ = query
+    if segs.len() < 4 || segs[0] != "v1" || segs[1] != "cards" || segs[3] != "judge" {
+        return .None
+    }
+    let cid = segs[2]
+
+    // GET /v1/cards/:id/judge
+    if segs.len() == 4 && method == "GET" {
+        let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+            return .Some(json_err(404, "not_found", "Card not found: $cid"))
+        }
+        let .Some(rep) = load_or_create_judge_report(mut st, card) else {
+            return .Some(json_err(500, "judge_init_failed", "Failed initializing Judge report"))
+        }
+        return .Some(json_ok(encode_judge_report(rep)))
+    }
+
+    // GET /v1/cards/:id/judge/public-contract
+    if segs.len() == 5 && segs[4] == "public-contract" && method == "GET" {
+        let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+            return .Some(json_err(404, "not_found", "Card not found: $cid"))
+        }
+        let .Some(rep) = load_or_create_judge_report(mut st, card) else {
+            return .Some(json_err(500, "judge_init_failed", "Failed initializing Judge report"))
+        }
+        return .Some(json_ok(encode_judge_contract(rep.contract)))
+    }
+
+    // POST /v1/cards/:id/judge/prepare
+    if segs.len() == 5 && segs[4] == "prepare" && method == "POST" {
+        return .Some(handle_judge_prepare(mut st, cid, body))
+    }
+
+    // POST /v1/cards/:id/judge/self-check
+    if segs.len() == 5 && segs[4] == "self-check" && method == "POST" {
+        return .Some(handle_judge_self_check(mut st, cid))
+    }
+
+    // POST /v1/cards/:id/judge/evaluate
+    if segs.len() == 5 && segs[4] == "evaluate" && method == "POST" {
+        return .Some(handle_judge_evaluate(mut st, cid, body))
+    }
+
+    // POST /v1/cards/:id/judge/lock-direction
+    if segs.len() == 5 && segs[4] == "lock-direction" && method == "POST" {
+        return .Some(handle_judge_lock_direction(mut st, cid, body))
+    }
+
+    .None
+}
+
+priv fn handle_judge_prepare(
+    mut st: DaemonState,
+    cid: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+        return json_err(404, "not_found", "Card not found: $cid")
+    }
+    let .Some(repo) = (db.get_repo(mut st.store, card.repo_id) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: ${card.repo_id}")
+    }
+
+    let c = std.json.Cursor.new(body)
+    let override_tier: Option<domain.VerifiabilityTier> = match json_opt_str(body, "verifiabilityTier") {
+        .Some(s) if !s.trim().is_empty() => .Some(domain.verifiability_tier_from_wire(s))
+        _ => .None
+    }
+    let override_mode: Option<domain.JudgeMode> = match json_opt_str(body, "mode") {
+        .Some(s) if !s.trim().is_empty() => .Some(domain.judge_mode_from_wire(s))
+        _ => .None
+    }
+    let public_cmd = json_opt_str(body, "publicCommand")
+    let holdout_cmd = json_opt_str(body, "holdoutCommand")
+    let holdout_script = json_opt_str(body, "holdoutScript")
+    let floor_cmd = json_opt_str(body, "floorCommand")
+    let metric_cmd = json_opt_str(body, "metricCommand")
+    let metric_script = json_opt_str(body, "metricScript")
+    let metric_name = json_opt_str(body, "metricName")
+    let metric_dir: Option<domain.MetricDirection> = match json_opt_str(body, "metricDirection") {
+        .Some(s) if !s.trim().is_empty() => .Some(domain.metric_direction_from_wire(s))
+        _ => .None
+    }
+    let target_score = c.opt_f64("targetScore") ?? .None
+    let fault_target_file = json_opt_str(body, "faultTargetFile")
+    let max_rounds = json_u64_or(body, "maxRounds", domain.JUDGE_DEFAULT_MAX_ROUNDS)
+    let skip_self_check = json_bool_or(body, "skipSelfCheck", false)
+
+    let eff_metric_presence: Option<str> = match metric_cmd {
+        .Some(mc) if !mc.trim().is_empty() => .Some(mc.clone())
+        _ => match metric_script {
+            .Some(ms) if !ms.trim().is_empty() => .Some("score.sh")
+            _ => .None
+        }
+    }
+
+    let meta_opt = db.get_card_human_meta(mut st.store, cid) ?? .None
+    let acs: Vec<str> = match meta_opt {
+        .Some(m) => m.acceptance_criteria.clone()
+        .None => []
+    }
+
+    let (tier, mode, rationale, floor_checks) = match domain.classify_verifiability_tier(
+        card.title,
+        card.description,
+        acs.view_of(),
+        repo.repo_kind,
+        eff_metric_presence,
+        override_tier,
+        override_mode,
+    ) {
+        .Ok(tuple) => tuple
+        .Err(te) => return json_err(422, te.code, te.message)
+    }
+
+    let contract = domain.compile_public_judge_contract(
+        cid,
+        tier,
+        mode,
+        floor_checks.view_of(),
+        max_rounds,
+        metric_name,
+        metric_dir,
+        target_score,
+        .None,
+    )
+
+    let mat = prover.materialize_judge_files(
+        st.data_dir,
+        repo.id,
+        cid,
+        contract,
+        holdout_script,
+        metric_script,
+        public_cmd,
+        holdout_cmd,
+        floor_cmd,
+        metric_cmd,
+        fault_target_file,
+    ) catch {
+        e => return json_err(500, "judge_materialize_failed", "Failed writing isolated judge files: ${e.path}")
+    }
+
+    // Verify physical isolation if card already has a worktree/sandbox
+    if card.worktree_path is .Some(wt) {
+        if prover.assert_physical_isolation(wt, mat.judge_dir) is .Err(pe) {
+            return json_err(500, "judge_isolation_violation", pe.message)
+        }
+    }
+
+    let cmds = prover.load_judge_manifest_commands(mat.judge_dir)
+    let baseline_dir = match card.worktree_path {
+        .Some(wt) => {
+            if std.sys.Fs.exists(wt) ?? false { wt.clone() } else { repo.root_path.clone() }
+        }
+        .None => repo.root_path.clone()
+    }
+    let primary_oracle: Option<str> = match cmds.holdout_command {
+        .Some(hc) if !hc.trim().is_empty() => .Some(hc.clone())
+        _ => match cmds.floor_command {
+            .Some(fc) if !fc.trim().is_empty() => .Some(fc.clone())
+            _ => match cmds.public_command {
+                .Some(pc) if !pc.trim().is_empty() => .Some(pc.clone())
+                _ => repo.test_command.clone()
+            }
+        }
+    }
+
+    let now = now_ms()
+    let sc = if skip_self_check {
+        domain.JudgeSelfCheckResult {
+            status: .Pending,
+            able_to_fail_proved: false,
+            probe_mode: "not_applicable",
+            baseline_exit_code: .None,
+            fault_exit_code: .None,
+            baseline_score: .None,
+            fault_score: .None,
+            summary: "Self-check skipped explicitly at prepare time",
+            checked_at: .Some(now),
+        }
+    } else {
+        prover.run_judge_self_check(
+            tier,
+            mode,
+            baseline_dir,
+            mat.judge_dir,
+            primary_oracle,
+            cmds.metric_command,
+            metric_dir ?? domain.MetricDirection.HigherIsBetter,
+            cmds.fault_target_file,
+            30_000u64,
+            now,
+        )
+    }
+
+    // Capture baseline score & snapshot in hill-climb mode when self-check passes
+    let baseline_score: Option<f64> = if mode == .MetricHillclimb { sc.baseline_score } else { .None }
+    let best_ref: Option<str> = .None
+    if mode == .MetricHillclimb && sc.status == .Passed && baseline_score.is_some() {
+        if card.worktree_path is .Some(wt) {
+            if (std.sys.Fs.exists(wt) ?? false) {
+                let sb_mode = match card.sandbox_mode {
+        .Some(sm) => sm.clone()
+        .None => if repo.workspace_kind == .GitRepo { "git_worktree" } else { "apfs_sandbox" }
+    }
+                if prover.capture_best_baseline(sb_mode, wt, mat.judge_dir, "baseline") is .Ok(r) {
+                    best_ref = .Some(r)
+                }
+            }
+        }
+    }
+    contract.baseline_score = baseline_score
+
+    let taste_omitted: Option<str> = match tier {
+        .FloorPlusTaste => .Some("Subjective taste is never scored with fake numbers; pass engineering floor and attach comparison evidence for human sign-off")
+        .OpenExploratory => .Some("No objective oracle exists for exploratory tasks; prototype first and stop at Needs You for direction lock")
+        .HardOracle => .None
+    }
+
+    let latest_verdict: Option<domain.JudgeVerdict> = if sc.status == .FailedFakeGreen {
+        .Some(.SelfCheckBlocked)
+    } else if tier == .OpenExploratory {
+        .Some(.AwaitingDirectionLock)
+    } else {
+        .None
+    }
+
+    let c_max_rounds = contract.max_rounds
+    let rep = domain.JudgeReport {
+        card_id: cid.clone(),
+        repo_id: repo.id.clone(),
+        factory_id: card.factory_id.clone(),
+        verifiability_tier: tier,
+        tier_rationale: rationale,
+        mode,
+        judge_dir: mat.judge_dir,
+        contract,
+        self_check: sc.clone(),
+        current_round: 0u64,
+        max_rounds: c_max_rounds,
+        latest_verdict,
+        anti_cheat_status: .Clean,
+        baseline_score,
+        best_score: baseline_score,
+        best_ref,
+        night_shift_auto_land_allowed: tier == .HardOracle,
+        ready_for_merge_train: false,
+        taste_score_omitted_reason: taste_omitted,
+        comparison_evidence_note: .None,
+        direction_locked: false,
+        chosen_direction: .None,
+        rounds: [],
+        updated_at: now,
+    }
+
+    if tier == .OpenExploratory {
+        let v2 = db.load_card_v2_meta(mut st.store, cid) ?? domain.default_card_v2_meta(cid)
+        v2.requires_user_lock = true
+        let _ = try db.save_card_v2_meta(mut st.store, v2)
+    }
+
+    let encoded = persist_and_broadcast_judge_report(mut st, rep)
+    record_audit(
+        mut st,
+        "card",
+        cid,
+        "judge_prepared",
+        "judge",
+        "tier=${domain.verifiability_tier_to_wire(tier)} mode=${domain.judge_mode_to_wire(mode)} selfCheck=${domain.judge_self_check_status_to_wire(sc.status)}",
+    )
+
+    if sc.status == .FailedFakeGreen {
+        return json_status(
+            422u16,
+            "{\"error\":\"judge_self_check_failed_fake_green\",\"message\":${j_str(sc.summary)},\"report\":$encoded}",
+        )
+    }
+    json_ok(encoded)
+}
+
+priv fn handle_judge_self_check(
+    mut st: DaemonState,
+    cid: str,
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+        return json_err(404, "not_found", "Card not found: $cid")
+    }
+    let .Some(repo) = (db.get_repo(mut st.store, card.repo_id) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: ${card.repo_id}")
+    }
+    let .Some(rep) = load_or_create_judge_report(mut st, card) else {
+        return json_err(500, "judge_init_failed", "Failed loading Judge report")
+    }
+
+    let cmds = prover.load_judge_manifest_commands(rep.judge_dir)
+    let baseline_dir = match card.worktree_path {
+        .Some(wt) => {
+            if std.sys.Fs.exists(wt) ?? false { wt.clone() } else { repo.root_path.clone() }
+        }
+        .None => repo.root_path.clone()
+    }
+    let primary_oracle: Option<str> = match cmds.holdout_command {
+        .Some(hc) if !hc.trim().is_empty() => .Some(hc.clone())
+        _ => match cmds.floor_command {
+            .Some(fc) if !fc.trim().is_empty() => .Some(fc.clone())
+            _ => match cmds.public_command {
+                .Some(pc) if !pc.trim().is_empty() => .Some(pc.clone())
+                _ => repo.test_command.clone()
+            }
+        }
+    }
+    let now = now_ms()
+    let sc = prover.run_judge_self_check(
+        rep.verifiability_tier,
+        rep.mode,
+        baseline_dir,
+        rep.judge_dir,
+        primary_oracle,
+        cmds.metric_command,
+        rep.contract.metric_direction ?? domain.MetricDirection.HigherIsBetter,
+        cmds.fault_target_file,
+        30_000u64,
+        now,
+    )
+    rep.self_check = sc.clone()
+    if sc.status == .FailedFakeGreen {
+        rep.latest_verdict = .Some(.SelfCheckBlocked)
+        rep.ready_for_merge_train = false
+    } else if rep.latest_verdict == .Some(.SelfCheckBlocked) {
+        rep.latest_verdict = .None
+    }
+    rep.updated_at = now
+
+    let encoded = persist_and_broadcast_judge_report(mut st, rep)
+    if sc.status == .FailedFakeGreen {
+        return json_status(
+            422u16,
+            "{\"error\":\"judge_self_check_failed_fake_green\",\"message\":${j_str(sc.summary)},\"report\":$encoded}",
+        )
+    }
+    json_ok(encoded)
+}
+
+priv fn handle_judge_evaluate(
+    mut st: DaemonState,
+    cid: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+        return json_err(404, "not_found", "Card not found: $cid")
+    }
+    let .Some(repo) = (db.get_repo(mut st.store, card.repo_id) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: ${card.repo_id}")
+    }
+    let .Some(rep) = load_or_create_judge_report(mut st, card) else {
+        return json_err(500, "judge_init_failed", "Failed loading Judge report")
+    }
+    let locale = resolve_locale("", body)
+
+    let cmds = prover.load_judge_manifest_commands(rep.judge_dir)
+    let public_cmd: Option<str> = match json_opt_str(body, "publicCommand") {
+        .Some(v) => .Some(v)
+        .None => cmds.public_command.clone()
+    }
+    let holdout_cmd: Option<str> = match json_opt_str(body, "holdoutCommand") {
+        .Some(v) => .Some(v)
+        .None => cmds.holdout_command.clone()
+    }
+    let floor_cmd: Option<str> = match json_opt_str(body, "floorCommand") {
+        .Some(v) => .Some(v)
+        .None => cmds.floor_command.clone()
+    }
+    let metric_cmd: Option<str> = match json_opt_str(body, "metricCommand") {
+        .Some(v) => .Some(v)
+        .None => cmds.metric_command.clone()
+    }
+    let c = std.json.Cursor.new(body)
+    let submitted_floors = decode_floor_checks_from_cursor(c, "floorChecks")
+    let comparison_note = json_opt_str(body, "comparisonEvidenceNote")
+    let finalize = json_bool_or(body, "finalize", false)
+
+    let wt_path = match card.worktree_path {
+        .Some(wt) => {
+            if std.sys.Fs.exists(wt) ?? false { wt.clone() } else { repo.root_path.clone() }
+        }
+        .None => repo.root_path.clone()
+    }
+    let sb_mode = match card.sandbox_mode {
+        .Some(sm) => sm.clone()
+        .None => if repo.workspace_kind == .GitRepo { "git_worktree" } else { "apfs_sandbox" }
+    }
+    let (changed_files, diff_text) = collect_card_changed_files_and_diff(card, repo)
+
+    let now = now_ms()
+    let eval_out = prover.evaluate_judge_round(prover.JudgeEvalInput {
+        report: rep,
+        worktree_path: wt_path,
+        sandbox_mode: sb_mode,
+        data_dir: st.data_dir.clone(),
+        changed_files,
+        diff_text,
+        public_command: public_cmd,
+        holdout_command: holdout_cmd,
+        floor_command: floor_cmd,
+        metric_command: metric_cmd,
+        submitted_floor_checks: submitted_floors,
+        comparison_evidence_note: comparison_note,
+        finalize,
+        timeout_ms: 45_000u64,
+        now_ms: now,
+    })
+
+    let next_rep = eval_out.report
+    let round = eval_out.round
+    let rep_json = persist_and_broadcast_judge_report(mut st, next_rep)
+
+    // Update card column state & Gatekeeper notes deterministically from Judge verdict
+    let prev_col = domain.column_state_to_wire(card.column_state)
+    match round.verdict {
+        .Pass => {
+            card.column_state = .NeedsYou
+            if card.risk_level == .Low {
+                card.gatekeeper_status = .Some(.Pass)
+            }
+            card.gatekeeper_notes = .Some("Judge passed (round ${round.round}, anti-cheat clean)")
+        }
+        .AwaitingTasteSignoff => {
+            card.column_state = .NeedsYou
+            card.gatekeeper_status = .Some(.Pass)
+            card.gatekeeper_notes = .Some("Engineering floor passed; awaiting 10s human taste sign-off (no fabricated score; Night Shift blocked)")
+        }
+        .AwaitingDirectionLock => {
+            card.column_state = .NeedsYou
+            card.gatekeeper_notes = .Some("Open exploratory prototype awaiting human direction lock (Night Shift blocked)")
+        }
+        .CheatBlocked => {
+            card.column_state = if round.action == .PauseForHuman { .NeedsYou } else { .Building }
+            card.retry_count += 1
+            card.gatekeeper_status = .Some(.Fail)
+            card.gatekeeper_notes = .Some("Judge anti-cheat blocked submission on round ${round.round} (${round.anti_cheat_findings.len()} finding(s))")
+        }
+        .RejectRework => {
+            card.column_state = .Building
+            card.retry_count += 1
+            card.gatekeeper_status = .Some(.Fail)
+            card.gatekeeper_notes = .Some("Judge rejected round ${round.round} with ${round.redacted_clues.len()} redacted clue(s)")
+        }
+        .MaxRoundsExhausted => {
+            card.column_state = .NeedsYou
+            card.gatekeeper_status = .Some(.Fail)
+            card.gatekeeper_notes = .Some("Judge reached max rework rounds (${next_rep.max_rounds}); paused for human review")
+        }
+        .SelfCheckBlocked => {
+            card.column_state = .NeedsYou
+            card.gatekeeper_status = .Some(.Fail)
+            card.gatekeeper_notes = .Some("Judge self-check blocked (fake-green oracle)")
+        }
+    }
+    card.updated_at = now
+    let _ = try db.upsert_card(mut st.store, card)
+
+    // Record TSV trajectory for hill-climb rounds and Night Shift factories
+    let fac_is_ns = match db.get_factory(mut st.store, card.factory_id) ?? .None {
+        .Some(f) => f.preset == .NightShift
+        .None => false
+    }
+    if next_rep.mode == .MetricHillclimb || fac_is_ns {
+        let tsv_id = next_id(mut st, "tsv")
+        let score_s = match round.score { .Some(s) => "score=$s", .None => "no_score" }
+        let best_s = match round.best_score_after { .Some(b) => "best=$b", .None => "best=n/a" }
+        let tsv_sum = "Judge #${card.seq_number} R${round.round} [${domain.verifiability_tier_to_wire(next_rep.verifiability_tier)}] ${domain.judge_outcome_action_to_wire(round.action)} ($score_s, $best_s)"
+        let discarded = match round.rolled_back_to_ref {
+            .Some(rb) => "rolled_back_to:$rb"
+            .None => if round.anti_cheat_status == .Flagged { "cheat_blocked" } else { "" }
+        }
+        let tsv_row = domain.NightShiftTsvRow {
+            id: tsv_id.clone(),
+            factory_id: card.factory_id.clone(),
+            card_id: .Some(card.id.clone()),
+            iteration: round.round,
+            summary: tsv_sum,
+            predicate_advanced: round.action == .KeepImproved || round.action == .PassRelease,
+            predicate_met: round.verdict == .Pass,
+            discarded_items: discarded,
+            ts: now,
+        }
+        let _ = try db.append_night_shift_tsv(mut st.store, tsv_row)
+        let _ = try db.upsert_tsv_judge_meta(
+            mut st.store,
+            tsv_id,
+            domain.NightShiftTsvJudgeMeta {
+                verifiability_tier: .Some(next_rep.verifiability_tier),
+                judge_verdict: .Some(round.verdict),
+                judge_score: round.score,
+                judge_best_score: round.best_score_after,
+                judge_action: .Some(round.action),
+            },
+        )
+        let tsv_extra = encode_tsv_judge_extra_fields(mut st, tsv_id)
+        let tsv_json = splice_json_fields(encode_night_shift_tsv_row(tsv_row), tsv_extra)
+        emit_ws(mut st, "night_shift.tsv_appended", tsv_json)
+    }
+
+    let card_json = encode_card_v3(mut st, card, locale)
+    let next_col = domain.column_state_to_wire(card.column_state)
+    if next_col != prev_col {
+        emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(prev_col)},\"to\":${j_str(next_col)}}")
+    } else {
+        emit_ws(mut st, "card.updated", card_json)
+    }
+    record_audit(
+        mut st,
+        "card",
+        cid,
+        "judge_evaluated",
+        "judge",
+        "round=${round.round} verdict=${domain.judge_verdict_to_wire(round.verdict)} action=${domain.judge_outcome_action_to_wire(round.action)} antiCheat=${domain.anti_cheat_status_to_wire(round.anti_cheat_status)}",
+    )
+    json_ok("{\"report\":$rep_json,\"round\":${encode_judge_round(round)},\"card\":$card_json}")
+}
+
+priv fn handle_judge_lock_direction(
+    mut st: DaemonState,
+    cid: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+        return json_err(404, "not_found", "Card not found: $cid")
+    }
+    let chosen = json_str_or(body, "chosenDirection", "").trim().clone()
+    if chosen.is_empty() {
+        return json_err(400, "invalid_request", "chosenDirection is required")
+    }
+    let locale = resolve_locale("", body)
+    let .Some(rep) = load_or_create_judge_report(mut st, card) else {
+        return json_err(500, "judge_init_failed", "Failed loading Judge report")
+    }
+
+    let now = now_ms()
+    rep.direction_locked = true
+    rep.chosen_direction = .Some(chosen.clone())
+    rep.latest_verdict = .Some(.Pass)
+    rep.updated_at = now
+    let rep_json = persist_and_broadcast_judge_report(mut st, rep)
+
+    // Unlock upstream lock & eligible downstream DAG cards
+    let v2 = db.load_card_v2_meta(mut st.store, cid) ?? domain.default_card_v2_meta(cid)
+    v2.locked_by_user_at = .Some(now)
+    let _ = try db.save_card_v2_meta(mut st.store, v2)
+
+    let (edges, states) = build_factory_dag_snapshot(mut st, card.factory_id)
+    let unlocked = domain.find_newly_unlocked_downstream(cid, edges.view_of(), states.view_of())
+    for uid in unlocked {
+        let um_res = try db.load_card_v2_meta(mut st.store, uid)
+        if um_res is .Ok(um) {
+            um.dependency_locked = false
+            let still_blocking: Vec<str> = []
+            for bid in um.blocking_upstream_ids {
+                if bid != cid {
+                    still_blocking.push(bid.clone())
+                }
+            }
+            um.blocking_upstream_ids = still_blocking
+            let _ = try db.save_card_v2_meta(mut st.store, um)
+        }
+    }
+    if !unlocked.is_empty() {
+        emit_ws(
+            mut st,
+            "card.dependencies_unlocked",
+            "{\"upstreamCardId\":${j_str(cid)},\"unlockedCardIds\":${j_str_array(unlocked.view_of())}}",
+        )
+    }
+
+    record_audit(mut st, "card", cid, "direction_locked", "human", chosen)
+    let card_json = encode_card_v3(mut st, card, locale)
+    emit_ws(mut st, "card.updated", card_json)
+    json_ok("{\"report\":$rep_json,\"card\":$card_json,\"unlockedCardIds\":${j_str_array(unlocked.view_of())}}")
+}

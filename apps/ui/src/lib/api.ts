@@ -25,12 +25,18 @@ import type {
   DashboardResponse,
   DecisionForkCard,
   EngineStatus,
+  EvaluateJudgeRequest,
   EvaluateRuleRequest,
   EvidenceLevel,
   ExternalChangeOp,
   Factory,
   FactoryDetailResponse,
   HealthResponse,
+  JudgeContract,
+  JudgeEvaluateResponse,
+  JudgeReport,
+  LockDirectionRequest,
+  LockDirectionResponse,
   LeadChatHistoryResponse,
   LeadChatQueueRequest,
   LeadChatQueueResponse,
@@ -43,6 +49,7 @@ import type {
   MemoryScope,
   MemoryWeaveBriefingSummary,
   MergeTrainBatch,
+  PrepareJudgeRequest,
   MorningBriefingResponse,
   NightShiftPredicate,
   NightShiftTsvRow,
@@ -1083,6 +1090,69 @@ export class SolFactoryApi {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  }
+
+  // AI Judge & Holdout Harness
+  getCardJudge(cardId: string, locale?: SupportedLocale): Promise<JudgeReport> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<JudgeReport>(
+      `/v1/cards/${encodeURIComponent(cardId)}/judge?locale=${encodeURIComponent(loc)}`,
+    );
+  }
+
+  getCardJudgePublicContract(cardId: string, locale?: SupportedLocale): Promise<JudgeContract> {
+    const loc = locale ?? getActiveLocale();
+    return this.request<JudgeContract>(
+      `/v1/cards/${encodeURIComponent(cardId)}/judge/public-contract?locale=${encodeURIComponent(loc)}`,
+    );
+  }
+
+  prepareCardJudge(cardId: string, body: PrepareJudgeRequest = {}): Promise<JudgeReport> {
+    const loc = body.locale ?? getActiveLocale();
+    return this.request<JudgeReport>(
+      `/v1/cards/${encodeURIComponent(cardId)}/judge/prepare`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...body, locale: loc }),
+      },
+    );
+  }
+
+  runCardJudgeSelfCheck(cardId: string): Promise<JudgeReport> {
+    return this.request<JudgeReport>(
+      `/v1/cards/${encodeURIComponent(cardId)}/judge/self-check`,
+      {
+        method: 'POST',
+      },
+    );
+  }
+
+  evaluateCardJudge(
+    cardId: string,
+    body: EvaluateJudgeRequest = {},
+  ): Promise<JudgeEvaluateResponse> {
+    const loc = body.locale ?? getActiveLocale();
+    return this.request<JudgeEvaluateResponse>(
+      `/v1/cards/${encodeURIComponent(cardId)}/judge/evaluate`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...body, locale: loc }),
+      },
+    );
+  }
+
+  lockCardDirection(
+    cardId: string,
+    body: LockDirectionRequest,
+  ): Promise<LockDirectionResponse> {
+    const loc = body.locale ?? getActiveLocale();
+    return this.request<LockDirectionResponse>(
+      `/v1/cards/${encodeURIComponent(cardId)}/judge/lock-direction`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...body, locale: loc }),
+      },
+    );
   }
 
   artifactStreamUrl(streamUrlOrArtifactId: string): string {

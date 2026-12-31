@@ -1,0 +1,203 @@
+namespace db
+
+priv fn judge_map_err(e: bsqlite.Error) -> DbError {
+    match e {
+        .Sql { at } => DbError { message: "SQL error at byte $at" }
+        .Io => DbError { message: "SQLite IO error" }
+        .Truncated => DbError { message: "SQLite file truncated" }
+        .Corrupt => DbError { message: "SQLite database corrupt" }
+        .InvalidHeader => DbError { message: "SQLite invalid header" }
+        .Unsupported => DbError { message: "SQLite unsupported feature" }
+        .NotFound => DbError { message: "SQLite row or object not found" }
+        .Usage => DbError { message: "SQLite usage error" }
+        .Ambiguous => DbError { message: "SQLite ambiguous reference" }
+        .IntegerOverflow => DbError { message: "SQLite integer overflow" }
+        .ResourceLimit => DbError { message: "SQLite resource limit" }
+        .Full => DbError { message: "SQLite database full" }
+        .BrokenPipe => DbError { message: "SQLite broken pipe" }
+        .Busy => DbError { message: "SQLite database busy" }
+        .Constraint => DbError { message: "SQLite constraint violation" }
+        .Mismatch => DbError { message: "SQLite type mismatch" }
+        .Transaction => DbError { message: "SQLite transaction error" }
+        .UnseededRandom => DbError { message: "SQLite unseeded random" }
+    }
+}
+
+priv fn val_opt_f64(o: Option<f64>) -> bsqlite.OwnedVal {
+    match o {
+        .Some(v) => .Real(v)
+        .None => .Null
+    }
+}
+
+priv fn cell_opt_f64(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<f64> {
+    if rows.cell(row, col) is .Some(v) {
+        match v {
+            .Null => .None
+            .Real(f) => .Some(f)
+            .Int(i) => .Some(i.to_f64())
+            .Text(bs) => {
+                let s = std.text.from_utf8_slice(bs.view_of()) ?? ""
+                if (try std.num.parse_f64(s)) is .Ok(f) { .Some(f) } else { .None }
+            }
+            _ => .None
+        }
+    } else {
+        .None
+    }
+}
+
+pub struct CardJudgeDbRow {
+    pub card_id: str
+    pub repo_id: str
+    pub factory_id: str
+    pub verifiability_tier: domain.VerifiabilityTier
+    pub judge_mode: domain.JudgeMode
+    pub judge_dir: str
+    pub latest_verdict: Option<domain.JudgeVerdict>
+    pub anti_cheat_status: domain.AntiCheatStatus
+    pub self_check_status: domain.JudgeSelfCheckStatus
+    pub current_round: u64
+    pub max_rounds: u64
+    pub baseline_score: Option<f64>
+    pub best_score: Option<f64>
+    pub best_ref: Option<str>
+    pub night_shift_auto_land_allowed: bool
+    pub report_json: str
+    pub updated_at: i64
+}
+
+/// Strictly idempotent Judge schema migration safe on existing V1/V2/V3/V4 databases.
+pub fn migrate_judge_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
+    let tables: [str; 2] = [
+        "CREATE TABLE IF NOT EXISTS card_judge_reports (card_id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, factory_id TEXT NOT NULL, verifiability_tier TEXT NOT NULL DEFAULT 'hard_oracle', judge_mode TEXT NOT NULL DEFAULT 'binary', judge_dir TEXT NOT NULL DEFAULT '', latest_verdict TEXT, anti_cheat_status TEXT NOT NULL DEFAULT 'clean', self_check_status TEXT NOT NULL DEFAULT 'pending', current_round INTEGER NOT NULL DEFAULT 0, max_rounds INTEGER NOT NULL DEFAULT 3, baseline_score REAL, best_score REAL, best_ref TEXT, night_shift_auto_land_allowed INTEGER NOT NULL DEFAULT 1, report_json TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS night_shift_tsv_judge_meta (tsv_id TEXT PRIMARY KEY, verifiability_tier TEXT, judge_verdict TEXT, judge_score REAL, judge_best_score REAL, judge_action TEXT)",
+    ]
+    for sql in tables {
+        let _ = store.db.exec(sql) catch { e => fail judge_map_err(e) }
+    }
+}
+
+pub fn upsert_card_judge_record(mut store: FactoryStore, rec: CardJudgeDbRow) needs { std.sys.Fs } fails { DbError } {
+    let verdict_wire: Option<str> = match rec.latest_verdict {
+        .Some(v) => .Some(domain.judge_verdict_to_wire(v))
+        .None => .None
+    }
+    let _ = store.db.exec_params(
+        "INSERT INTO card_judge_reports (card_id, repo_id, factory_id, verifiability_tier, judge_mode, judge_dir, latest_verdict, anti_cheat_status, self_check_status, current_round, max_rounds, baseline_score, best_score, best_ref, night_shift_auto_land_allowed, report_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) ON CONFLICT(card_id) DO UPDATE SET repo_id=excluded.repo_id, factory_id=excluded.factory_id, verifiability_tier=excluded.verifiability_tier, judge_mode=excluded.judge_mode, judge_dir=excluded.judge_dir, latest_verdict=excluded.latest_verdict, anti_cheat_status=excluded.anti_cheat_status, self_check_status=excluded.self_check_status, current_round=excluded.current_round, max_rounds=excluded.max_rounds, baseline_score=excluded.baseline_score, best_score=excluded.best_score, best_ref=excluded.best_ref, night_shift_auto_land_allowed=excluded.night_shift_auto_land_allowed, report_json=excluded.report_json, updated_at=excluded.updated_at",
+        [
+            val_text(rec.card_id),
+            val_text(rec.repo_id),
+            val_text(rec.factory_id),
+            val_text(domain.verifiability_tier_to_wire(rec.verifiability_tier)),
+            val_text(domain.judge_mode_to_wire(rec.judge_mode)),
+            val_text(rec.judge_dir),
+            val_opt_text(verdict_wire),
+            val_text(domain.anti_cheat_status_to_wire(rec.anti_cheat_status)),
+            val_text(domain.judge_self_check_status_to_wire(rec.self_check_status)),
+            .Int(rec.current_round.to_i64()),
+            .Int(rec.max_rounds.to_i64()),
+            val_opt_f64(rec.baseline_score),
+            val_opt_f64(rec.best_score),
+            val_opt_text(rec.best_ref),
+            val_bool(rec.night_shift_auto_land_allowed),
+            val_text(rec.report_json),
+            .Int(rec.updated_at),
+        ],
+    ) catch { e => fail judge_map_err(e) }
+}
+
+pub fn get_card_judge_record(mut store: FactoryStore, card_id: str) -> Option<CardJudgeDbRow> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT card_id, repo_id, factory_id, verifiability_tier, judge_mode, judge_dir, latest_verdict, anti_cheat_status, self_check_status, current_round, max_rounds, baseline_score, best_score, best_ref, night_shift_auto_land_allowed, report_json, updated_at FROM card_judge_reports WHERE card_id = ?1",
+        [val_text(card_id)],
+    ) catch { e => fail judge_map_err(e) }
+    if rows.is_empty() {
+        return .None
+    }
+    let verdict_opt: Option<domain.JudgeVerdict> = match cell_opt_str(rows, 0, 6) {
+        .Some(s) => if s.is_empty() { .None } else { .Some(domain.judge_verdict_from_wire(s)) }
+        .None => .None
+    }
+    .Some(CardJudgeDbRow {
+        card_id: cell_str(rows, 0, 0),
+        repo_id: cell_str(rows, 0, 1),
+        factory_id: cell_str(rows, 0, 2),
+        verifiability_tier: domain.verifiability_tier_from_wire(cell_str(rows, 0, 3)),
+        judge_mode: domain.judge_mode_from_wire(cell_str(rows, 0, 4)),
+        judge_dir: cell_str(rows, 0, 5),
+        latest_verdict: verdict_opt,
+        anti_cheat_status: domain.anti_cheat_status_from_wire(cell_str(rows, 0, 7)),
+        self_check_status: domain.judge_self_check_status_from_wire(cell_str(rows, 0, 8)),
+        current_round: cell_u64(rows, 0, 9),
+        max_rounds: cell_u64(rows, 0, 10),
+        baseline_score: cell_opt_f64(rows, 0, 11),
+        best_score: cell_opt_f64(rows, 0, 12),
+        best_ref: cell_opt_str(rows, 0, 13),
+        night_shift_auto_land_allowed: cell_bool(rows, 0, 14),
+        report_json: cell_str(rows, 0, 15),
+        updated_at: cell_i64(rows, 0, 16),
+    })
+}
+
+pub fn upsert_tsv_judge_meta(
+    mut store: FactoryStore,
+    tsv_id: str,
+    meta: domain.NightShiftTsvJudgeMeta,
+) needs { std.sys.Fs } fails { DbError } {
+    let tier_w: Option<str> = match meta.verifiability_tier {
+        .Some(t) => .Some(domain.verifiability_tier_to_wire(t))
+        .None => .None
+    }
+    let verdict_w: Option<str> = match meta.judge_verdict {
+        .Some(v) => .Some(domain.judge_verdict_to_wire(v))
+        .None => .None
+    }
+    let action_w: Option<str> = match meta.judge_action {
+        .Some(a) => .Some(domain.judge_outcome_action_to_wire(a))
+        .None => .None
+    }
+    let _ = store.db.exec_params(
+        "INSERT INTO night_shift_tsv_judge_meta (tsv_id, verifiability_tier, judge_verdict, judge_score, judge_best_score, judge_action) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(tsv_id) DO UPDATE SET verifiability_tier=excluded.verifiability_tier, judge_verdict=excluded.judge_verdict, judge_score=excluded.judge_score, judge_best_score=excluded.judge_best_score, judge_action=excluded.judge_action",
+        [
+            val_text(tsv_id),
+            val_opt_text(tier_w),
+            val_opt_text(verdict_w),
+            val_opt_f64(meta.judge_score),
+            val_opt_f64(meta.judge_best_score),
+            val_opt_text(action_w),
+        ],
+    ) catch { e => fail judge_map_err(e) }
+}
+
+pub fn get_tsv_judge_meta(
+    mut store: FactoryStore,
+    tsv_id: str,
+) -> Option<domain.NightShiftTsvJudgeMeta> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT verifiability_tier, judge_verdict, judge_score, judge_best_score, judge_action FROM night_shift_tsv_judge_meta WHERE tsv_id = ?1",
+        [val_text(tsv_id)],
+    ) catch { e => fail judge_map_err(e) }
+    if rows.is_empty() {
+        return .None
+    }
+    let tier_opt: Option<domain.VerifiabilityTier> = match cell_opt_str(rows, 0, 0) {
+        .Some(s) => if s.is_empty() { .None } else { .Some(domain.verifiability_tier_from_wire(s)) }
+        .None => .None
+    }
+    let verdict_opt: Option<domain.JudgeVerdict> = match cell_opt_str(rows, 0, 1) {
+        .Some(s) => if s.is_empty() { .None } else { .Some(domain.judge_verdict_from_wire(s)) }
+        .None => .None
+    }
+    let action_opt: Option<domain.JudgeOutcomeAction> = match cell_opt_str(rows, 0, 4) {
+        .Some(s) => if s.is_empty() { .None } else { .Some(domain.judge_outcome_action_from_wire(s)) }
+        .None => .None
+    }
+    .Some(domain.NightShiftTsvJudgeMeta {
+        verifiability_tier: tier_opt,
+        judge_verdict: verdict_opt,
+        judge_score: cell_opt_f64(rows, 0, 2),
+        judge_best_score: cell_opt_f64(rows, 0, 3),
+        judge_action: action_opt,
+    })
+}

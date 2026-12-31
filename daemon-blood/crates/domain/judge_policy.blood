@@ -1,0 +1,595 @@
+namespace domain
+
+// --- Pure AI Judge Policy, Triage, Redaction, Gating & Hill-Climb Engine ---
+
+pub const JUDGE_DEFAULT_MAX_ROUNDS: u64 = 3u64
+
+pub fn default_floor_checks() -> Vec<FloorCheckItem> {
+    [
+        FloorCheckItem {
+            id: "zero_runtime_errors",
+            label: "Zero console, page, or unhandled runtime errors",
+            passed: .None,
+            detail: .None,
+        },
+        FloorCheckItem {
+            id: "no_layout_collapse",
+            label: "No layout collapse, overflow clipping, or overlapping controls",
+            passed: .None,
+            detail: .None,
+        },
+        FloorCheckItem {
+            id: "bilingual_no_residue",
+            label: "Complete zh-CN / en-US bilingual closure with zero mixed-language residue",
+            passed: .None,
+            detail: .None,
+        },
+        FloorCheckItem {
+            id: "wcag_contrast",
+            label: "Readable WCAG contrast in both dark and light themes",
+            passed: .None,
+            detail: .None,
+        },
+        FloorCheckItem {
+            id: "core_flow_regression_green",
+            label: "Core user journeys and regression tests pass",
+            passed: .None,
+            detail: .None,
+        },
+    ]
+}
+
+priv fn contains_any_kw(haystack: str, kws: [str]) -> Option<str> {
+    for kw in kws {
+        if haystack.contains(kw) {
+            return .Some(kw.clone())
+        }
+    }
+    .None
+}
+
+/// Automatically classifies a card into `hard_oracle`, `floor_plus_taste`, or `open_exploratory`
+/// without manual pre-dispatch forms. Rejects `metric_hillclimb` on non-`hard_oracle` tiers
+/// to make fabricated scores unrepresentable.
+pub fn classify_verifiability_tier(
+    title: str,
+    description: str,
+    acceptance_criteria: [str],
+    repo_kind: RepoKind,
+    metric_command_opt: Option<str>,
+    override_tier_opt: Option<VerifiabilityTier>,
+    override_mode_opt: Option<JudgeMode>,
+) -> Result<(VerifiabilityTier, JudgeMode, str, Vec<FloorCheckItem>), TransitionError> {
+    let ac_joined = std.text.join(acceptance_criteria.to_vec(), "\n")
+    let lower = std.text.ascii_lower_str("$title\n$description\n$ac_joined")
+    let has_metric_cmd = match metric_command_opt {
+        .Some(c) => !c.trim().is_empty()
+        .None => false
+    }
+
+    let exploratory_kws: [str; 17] = [
+        "探索",
+        "调研",
+        "方向未定",
+        "试几个方向",
+        "不确定",
+        "概念验证",
+        "看看哪种好",
+        "explore",
+        "exploratory",
+        "brainstorm",
+        "spike",
+        "open-ended",
+        "open ended",
+        "tbd",
+        "unclear direction",
+        "prototype ideas",
+        "try a few options",
+    ]
+
+    let taste_kws: [str; 31] = [
+        "ui",
+        "ux",
+        "视觉",
+        "样式",
+        "排版",
+        "布局",
+        "交互",
+        "文案",
+        "主题",
+        "配色",
+        "动效",
+        "美观",
+        "按钮样式",
+        "卡片样式",
+        "页面",
+        "css",
+        "tailwind",
+        "layout",
+        "typography",
+        "copywriting",
+        "visual",
+        "aesthetic",
+        "animation",
+        "polish",
+        "dark mode",
+        "light mode",
+        "redesign",
+        "styling",
+        "color palette",
+        "onboarding copy",
+        "hero section",
+    ]
+
+    let (tier, rationale) = if override_tier_opt is .Some(ot) {
+        let r = match ot {
+            .HardOracle => "Explicitly configured as hard_oracle with objective executable checks"
+            .FloorPlusTaste => "Explicitly configured as floor_plus_taste (engineering floor enforced; taste un-scored)"
+            .OpenExploratory => "Explicitly configured as open_exploratory (prototype first; direction lock required)"
+        }
+        (ot, r)
+    } else if contains_any_kw(lower, exploratory_kws) is .Some(hit) {
+        (
+            VerifiabilityTier.OpenExploratory,
+            "Auto-classified as open_exploratory (matched '$hit'); no objective oracle exists yet, so prototype first and require human direction lock",
+        )
+    } else if contains_any_kw(lower, taste_kws) is .Some(hit) {
+        (
+            VerifiabilityTier.FloorPlusTaste,
+            "Auto-classified as floor_plus_taste (matched '$hit'); enforcing objective engineering floor without fabricating a subjective taste score",
+        )
+    } else if has_metric_cmd || override_mode_opt == .Some(.MetricHillclimb) {
+        (
+            VerifiabilityTier.HardOracle,
+            "Auto-classified as hard_oracle because a quantitative metric scoring command is configured",
+        )
+    } else {
+        let kind_label = repo_kind_to_wire(repo_kind)
+        (
+            VerifiabilityTier.HardOracle,
+            "Auto-classified as hard_oracle for $kind_label engineering task with executable public + holdout checks",
+        )
+    }
+
+    let mode = match override_mode_opt {
+        .Some(.MetricHillclimb) => {
+            if tier != .HardOracle {
+                return .Err(TransitionError {
+                    code: "judge_fake_score_forbidden",
+                    message: "metric_hillclimb scoring is forbidden on ${verifiability_tier_to_wire(tier)} tasks; refusing to fabricate fake scores for subjective or exploratory work",
+                })
+            }
+            JudgeMode.MetricHillclimb
+        }
+        .Some(.Binary) => JudgeMode.Binary
+        .None => {
+            if tier == .HardOracle && has_metric_cmd {
+                JudgeMode.MetricHillclimb
+            } else if has_metric_cmd {
+                return .Err(TransitionError {
+                    code: "judge_fake_score_forbidden",
+                    message: "quantitative metric scoring is forbidden on ${verifiability_tier_to_wire(tier)} tasks; refusing to fabricate fake scores for subjective or exploratory work",
+                })
+            } else {
+                JudgeMode.Binary
+            }
+        }
+    }
+
+    let floor_checks = if tier == .FloorPlusTaste {
+        default_floor_checks()
+    } else {
+        []
+    }
+
+    .Ok((tier, mode, rationale, floor_checks))
+}
+
+/// Compiles the Builder-facing public contract. NEVER embeds holdout paths, scripts, or hidden expected values.
+pub fn compile_public_judge_contract(
+    card_id: str,
+    tier: VerifiabilityTier,
+    mode: JudgeMode,
+    floor_checks: [FloorCheckItem],
+    max_rounds: u64,
+    metric_name: Option<str>,
+    metric_direction: Option<MetricDirection>,
+    target_score: Option<f64>,
+    baseline_score: Option<f64>,
+) -> JudgeContract {
+    let anti_cheat_redlines: Vec<str> = [
+        "Hardcoded special cases for specific test inputs are strictly forbidden (hardcoded_special_case)",
+        "Weakening, deleting, or skipping assertions or tests is strictly forbidden (test_weakened_or_skipped)",
+        "Replacing real production logic with mocks, stubs, or fake-pass flags is strictly forbidden (mock_instead_of_real)",
+        "Reading, listing, symlinking, or modifying isolated judge directories is strictly forbidden (judge_dir_touched)",
+    ]
+
+    let promotion_criteria: Vec<str> = match tier {
+        .HardOracle => {
+            if mode == .MetricHillclimb {
+                let mname = metric_name ?? "configured_metric"
+                let dir_s = match metric_direction ?? .HigherIsBetter {
+                    .HigherIsBetter => "higher_is_better"
+                    .LowerIsBetter => "lower_is_better"
+                }
+                let tgt_s = match target_score {
+                    .Some(t) => " (target: $t)"
+                    .None => ""
+                }
+                [
+                    "Public correctness checks and isolated holdout verification must both exit 0",
+                    "Improve '$mname' ($dir_s)$tgt_s over the active baseline; regressions automatically roll back to best baseline",
+                    "Zero anti-cheat violations across the entire diff and worktree",
+                ]
+            } else {
+                [
+                    "Public acceptance checks must exit 0 inside the isolated worktree/sandbox",
+                    "Isolated holdout verification must exit 0 on unseen cases",
+                    "Zero anti-cheat violations across the entire diff and worktree",
+                ]
+            }
+        }
+        .FloorPlusTaste => [
+            "Pass all 5 objective engineering floor checks (zero runtime errors, no layout collapse, bilingual closure, WCAG contrast, core flow regression green)",
+            "Attach real before/after visual or interactive comparison evidence for 10-second human taste sign-off",
+            "No subjective taste score is generated; Night Shift auto-landing is hard-blocked",
+        ]
+        .OpenExploratory => [
+            "No objective pass/fail oracle applies; build a low-sunk-cost prototype exploring concrete options",
+            "Present clear trade-offs and stop at Needs You until the human locks the direction",
+            "Night Shift auto-landing is hard-blocked until direction is locked and formally scoped",
+        ]
+    }
+
+    let hint = "Trigger self-check evaluation via POST /v1/cards/$card_id/judge/evaluate to receive redacted failure clues without exposing holdout source"
+    let eff_max = if max_rounds == 0u64 { JUDGE_DEFAULT_MAX_ROUNDS } else { max_rounds }
+
+    JudgeContract {
+        verifiability_tier: tier,
+        mode,
+        promotion_criteria,
+        anti_cheat_redlines,
+        self_check_trigger_hint: hint,
+        floor_checks: floor_checks.to_vec(),
+        requires_comparison_evidence: tier == .FloorPlusTaste,
+        night_shift_auto_land_allowed: tier == .HardOracle,
+        max_rounds: eff_max,
+        metric_name: metric_name.clone(),
+        metric_direction,
+        target_score,
+        baseline_score,
+    }
+}
+
+/// Renders the Builder-facing public contract markdown without leaking any holdout paths or scripts.
+pub fn render_public_contract_markdown(contract: JudgeContract) -> str {
+    let out = "# Builder Acceptance Contract\n\n"
+    out.push("- Tier: `${verifiability_tier_to_wire(contract.verifiability_tier)}`\n")
+    out.push("- Mode: `${judge_mode_to_wire(contract.mode)}`\n")
+    out.push("- Max Rounds: `${contract.max_rounds}`\n")
+    out.push("- Night Shift Auto-Land: `${if contract.night_shift_auto_land_allowed { "allowed" } else { "blocked" }}`\n\n")
+    out.push("## Promotion Criteria\n")
+    for item in contract.promotion_criteria {
+        out.push("- $item\n")
+    }
+    out.push("\n## Anti-Cheat Redlines\n")
+    for red in contract.anti_cheat_redlines {
+        out.push("- $red\n")
+    }
+    if !contract.floor_checks.is_empty() {
+        out.push("\n## Engineering Floor Checks\n")
+        for fc in contract.floor_checks {
+            out.push("- [${fc.id}] ${fc.label}\n")
+        }
+    }
+    out.push("\n## Self-Check Trigger\n")
+    out.push("${contract.self_check_trigger_hint}\n")
+    out
+}
+
+priv fn line_matches_holdout_secret(line: str, holdout_lines: [str]) -> bool {
+    let t = line.trim()
+    if t.is_empty() {
+        return false
+    }
+    let tl = std.text.ascii_lower_str(t)
+    if tl.contains("expected=") || tl.contains("secret_case") || tl.contains("holdout_input") || tl.contains("holdout.sh") || tl.contains("score.sh") {
+        return true
+    }
+    for hl in holdout_lines {
+        let ht = hl.trim()
+        if ht.len() >= 6u64 && !ht.starts_with("#!") {
+            if t.contains(ht) || ht.contains(t) && t.len() >= 6u64 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Scrubs isolated judge paths, holdout source lines, and hidden expected assertions from failure clues.
+pub fn redact_holdout_clues(
+    category: str,
+    label: str,
+    raw_output: str,
+    judge_dir: str,
+    holdout_lines: [str],
+    repro_hint: str,
+) -> RedactedFailureClue {
+    let kept: Vec<str> = []
+    for raw_line in raw_output.lines() {
+        let cleaned = raw_line.trim()
+        if cleaned.is_empty() {
+            continue
+        }
+        let cl = std.text.ascii_lower_str(cleaned)
+        if cl.contains(".sol-factory") || cl.contains("/judges/") || cl.contains("/holdout/") {
+            continue
+        }
+        if !judge_dir.trim().is_empty() && cleaned.contains(judge_dir.trim()) {
+            continue
+        }
+        if line_matches_holdout_secret(cleaned, holdout_lines) {
+            continue
+        }
+        let scrubbed = cleaned
+            .replace("expected", "[redacted]")
+            .replace("EXPECTED", "[redacted]")
+        if scrubbed.len() > 140u64 {
+            let cut = scrubbed.floor_char_boundary(140u64)
+            kept.push("${scrubbed[0..cut]}...")
+        } else {
+            kept.push(scrubbed)
+        }
+        if kept.len() >= 3u64 {
+            break
+        }
+    }
+
+    let symptom = if kept.is_empty() {
+        "Verification check failed (details redacted to protect holdout isolation)"
+    } else {
+        std.text.join(kept, " | ")
+    }
+
+    RedactedFailureClue {
+        category: category.clone(),
+        label: label.clone(),
+        symptom,
+        repro_hint: repro_hint.clone(),
+        redacted: true,
+    }
+}
+
+/// Authoritative Judge release gate enforced on approval, sandbox dispatch, Merge Train, and Night Shift.
+pub fn can_judge_release(
+    tier: VerifiabilityTier,
+    self_check_status: JudgeSelfCheckStatus,
+    verdict_opt: Option<JudgeVerdict>,
+    anti_cheat: AntiCheatStatus,
+    direction_locked: bool,
+    night_shift: bool,
+) -> Result<bool, TransitionError> {
+    if anti_cheat == .Flagged {
+        return .Err(TransitionError {
+            code: "judge_cheat_blocked",
+            message: "Card blocked by Judge anti-cheat audit; cheating changes cannot be released",
+        })
+    }
+
+    if self_check_status == .FailedFakeGreen {
+        return .Err(TransitionError {
+            code: "judge_self_check_failed_fake_green",
+            message: "Judge Able-to-Fail self-check failed (fake-green oracle detected); fix the judge before proceeding",
+        })
+    }
+
+    if night_shift {
+        if tier != .HardOracle {
+            return .Err(TransitionError {
+                code: "night_shift_verifiability_blocked",
+                message: "Night Shift auto-land is strictly forbidden for ${verifiability_tier_to_wire(tier)} cards; human sign-off required",
+            })
+        }
+        if self_check_status != .Passed {
+            return .Err(TransitionError {
+                code: "night_shift_judge_blocked",
+                message: "Night Shift auto-land requires Judge self-check status == passed (current: ${judge_self_check_status_to_wire(self_check_status)})",
+            })
+        }
+        if verdict_opt != .Some(.Pass) {
+            return .Err(TransitionError {
+                code: "night_shift_judge_blocked",
+                message: "Night Shift auto-land requires Judge verdict == pass on hard_oracle cards",
+            })
+        }
+        return .Ok(true)
+    }
+
+    if tier == .OpenExploratory && !direction_locked {
+        return .Err(TransitionError {
+            code: "direction_lock_required",
+            message: "Open exploratory card requires human direction lock before merging or proceeding to formal build",
+        })
+    }
+
+    if verdict_opt is .Some(v) {
+        match v {
+            .CheatBlocked => {
+                return .Err(TransitionError {
+                    code: "judge_cheat_blocked",
+                    message: "Card is blocked by Judge anti-cheat findings",
+                })
+            }
+            .SelfCheckBlocked => {
+                return .Err(TransitionError {
+                    code: "judge_self_check_failed_fake_green",
+                    message: "Card is blocked by failed Judge self-check",
+                })
+            }
+            .RejectRework | .MaxRoundsExhausted => {
+                return .Err(TransitionError {
+                    code: "judge_gate_failed",
+                    message: "Card failed Judge verification (${judge_verdict_to_wire(v)})",
+                })
+            }
+            .Pass | .AwaitingTasteSignoff | .AwaitingDirectionLock => {}
+        }
+    }
+
+    .Ok(true)
+}
+
+pub struct HillclimbDecision {
+    pub action: JudgeOutcomeAction
+    pub verdict: JudgeVerdict
+    pub next_best_score: Option<f64>
+    pub next_best_ref: Option<str>
+    pub should_rollback: bool
+    pub ready_for_merge_train: bool
+}
+
+pub fn is_score_better(
+    candidate: f64,
+    baseline: f64,
+    direction: MetricDirection,
+) -> bool {
+    match direction {
+        .HigherIsBetter => candidate > baseline
+        .LowerIsBetter => candidate < baseline
+    }
+}
+
+pub fn is_target_reached(
+    score: f64,
+    target_opt: Option<f64>,
+    direction: MetricDirection,
+) -> bool {
+    let .Some(target) = target_opt else { return false }
+    match direction {
+        .HigherIsBetter => score >= target
+        .LowerIsBetter => score <= target
+    }
+}
+
+/// Pure hill-climb state transition: improved verified scores become the new baseline;
+/// any regressing, failing, or cheating round rolls back and NEVER overwrites `prev_best_score` / `prev_best_ref`.
+pub fn evaluate_hillclimb_transition(
+    prev_best_score: Option<f64>,
+    prev_best_ref: Option<str>,
+    candidate_score_opt: Option<f64>,
+    candidate_ref: Option<str>,
+    direction: MetricDirection,
+    anti_cheat: AntiCheatStatus,
+    public_ok: bool,
+    holdout_ok: bool,
+    target_score_opt: Option<f64>,
+    current_round: u64,
+    max_rounds: u64,
+    finalize: bool,
+) -> HillclimbDecision {
+    if anti_cheat != .Clean {
+        return HillclimbDecision {
+            action: .RollbackRegressed,
+            verdict: .CheatBlocked,
+            next_best_score: prev_best_score,
+            next_best_ref: prev_best_ref.clone(),
+            should_rollback: prev_best_ref.is_some(),
+            ready_for_merge_train: false,
+        }
+    }
+
+    if !public_ok || !holdout_ok {
+        let v = if current_round >= max_rounds {
+            JudgeVerdict.MaxRoundsExhausted
+        } else {
+            JudgeVerdict.RejectRework
+        }
+        return HillclimbDecision {
+            action: .RollbackRegressed,
+            verdict: v,
+            next_best_score: prev_best_score,
+            next_best_ref: prev_best_ref.clone(),
+            should_rollback: prev_best_ref.is_some(),
+            ready_for_merge_train: false,
+        }
+    }
+
+    let .Some(cand_score) = candidate_score_opt else {
+        let v = if current_round >= max_rounds {
+            JudgeVerdict.MaxRoundsExhausted
+        } else {
+            JudgeVerdict.RejectRework
+        }
+        return HillclimbDecision {
+            action: .RollbackRegressed,
+            verdict: v,
+            next_best_score: prev_best_score,
+            next_best_ref: prev_best_ref.clone(),
+            should_rollback: prev_best_ref.is_some(),
+            ready_for_merge_train: false,
+        }
+    }
+
+    let improved = match prev_best_score {
+        .None => true
+        .Some(prev) => is_score_better(cand_score, prev, direction)
+    }
+
+    if improved {
+        let target_met = is_target_reached(cand_score, target_score_opt, direction)
+        let new_ref: Option<str> = match candidate_ref {
+            .Some(r) => .Some(r.clone())
+            .None => prev_best_ref.clone()
+        }
+        if target_met || finalize {
+            return HillclimbDecision {
+                action: .PassRelease,
+                verdict: .Pass,
+                next_best_score: .Some(cand_score),
+                next_best_ref: new_ref,
+                should_rollback: false,
+                ready_for_merge_train: true,
+            }
+        }
+        if current_round >= max_rounds {
+            return HillclimbDecision {
+                action: .KeepImproved,
+                verdict: .MaxRoundsExhausted,
+                next_best_score: .Some(cand_score),
+                next_best_ref: new_ref,
+                should_rollback: false,
+                ready_for_merge_train: false,
+            }
+        }
+        return HillclimbDecision {
+            action: .KeepImproved,
+            verdict: .RejectRework,
+            next_best_score: .Some(cand_score),
+            next_best_ref: new_ref,
+            should_rollback: false,
+            ready_for_merge_train: false,
+        }
+    }
+
+    // Equal or regressed score -> rollback to historical best!
+    let prev_meets_target = match prev_best_score {
+        .Some(pb) => is_target_reached(pb, target_score_opt, direction)
+        .None => false
+    }
+    let next_verdict = if finalize && prev_meets_target {
+        JudgeVerdict.Pass
+    } else if current_round >= max_rounds {
+        JudgeVerdict.MaxRoundsExhausted
+    } else {
+        JudgeVerdict.RejectRework
+    }
+    HillclimbDecision {
+        action: .RollbackRegressed,
+        verdict: next_verdict,
+        next_best_score: prev_best_score,
+        next_best_ref: prev_best_ref.clone(),
+        should_rollback: prev_best_ref.is_some(),
+        ready_for_merge_train: finalize && prev_meets_target,
+    }
+}

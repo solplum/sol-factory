@@ -201,6 +201,29 @@ All endpoints accept an optional `locale` (`zh-CN` | `en-US`, via query param on
 ### Additional Tauri Native IPC Command (V4)
 - `launch_cli_login` (`{ engine: "agy" | "codex" | "claude" }`) → `{ launched: boolean; command: string }` (opens Terminal.app with exact official login command)
 
+## 2.7 AI Judge & Holdout Harness (Backward-Compatible)
+
+Physical holdout isolation root: `~/.sol-factory/projects/<repo-id>/judges/<card-id>/` (never placed inside Builder worktrees or sandboxes).
+
+- `GET  /v1/cards/:id/judge?locale=<zh-CN|en-US>` → `JudgeReport`
+- `GET  /v1/cards/:id/judge/public-contract?locale=<zh-CN|en-US>` → `JudgeContract` (public contract only; never leaks holdout paths, scripts, or expected assertions)
+- `POST /v1/cards/:id/judge/prepare` (`PrepareJudgeRequest`) → `JudgeReport`
+  - Auto-classifies verifiability tier (`hard_oracle | floor_plus_taste | open_exploratory`), rejects `metric_hillclimb` on non-`hard_oracle` with `422 judge_fake_score_forbidden`, materializes isolated holdout scripts under `<data_dir>/projects/<repo-id>/judges/<card-id>/holdout/`, and runs Judge Able-to-Fail self-check (`422 judge_self_check_failed_fake_green` when a judge passes both baseline and fault-injected sandbox).
+- `POST /v1/cards/:id/judge/self-check` → `JudgeReport` (re-runs Able-to-Fail probe against baseline/fault-injected sandbox)
+- `POST /v1/cards/:id/judge/evaluate` (`EvaluateJudgeRequest`) → `JudgeEvaluateResponse`
+  - Runs public check, engineering floor checks, physically isolated holdout check, optional metric scoring script, and anti-cheat audit (`hardcoded_special_case`, `test_weakened_or_skipped`, `mock_instead_of_real`, `judge_dir_touched`).
+  - Redacts holdout paths and source lines from returned `redactedClues` (`redacted: true`).
+  - In `metric_hillclimb` mode, keeps improved rounds as the new baseline and automatically rolls back regressing/failing/cheating rounds to `bestRef`.
+  - Records hill-climb / Night Shift evaluation rounds into `night_shift_tsv` + `night_shift_tsv_judge_meta`.
+- `POST /v1/cards/:id/judge/lock-direction` (`LockDirectionRequest`) → `LockDirectionResponse` (locks direction on `open_exploratory` card and unlocks eligible downstream DAG cards)
+
+Additional hard gates:
+- `POST /v1/cards/:id/sandbox` (and `/worktree`) returns `422 judge_self_check_failed_fake_green` if the card's Judge self-check failed as fake-green.
+- `POST /v1/cards/:id/approve` and `POST /v1/merge-train/:batchId/land` enforce `403 judge_cheat_blocked`, `422 judge_self_check_failed_fake_green`, `409 direction_lock_required`, and under `nightShift: true` return `403 night_shift_verifiability_blocked` for `floor_plus_taste` / `open_exploratory` cards and `403 night_shift_judge_blocked` for unverified `hard_oracle` cards.
+
+Additional WS event:
+- `judge.updated` (`{ cardId, factoryId, report }`)
+
 ## 3. WebSocket Stream (`ws://127.0.0.1:<port>/v1/ws?token=<token>`)
 
 Server → Client envelope:

@@ -29,10 +29,12 @@ import {
   localizeApprovalMode,
   localizeColumn,
   localizeGatekeeperStatus,
+  localizeJudgeVerdict,
   localizeRigorTier,
   localizeRiskReason,
   localizeRole,
   localizeRuleReason,
+  localizeVerifiabilityTier,
   localizeWorkspaceKind,
 } from '@/i18n';
 import { localizeMergeTrainItemStatus } from '@/i18n/semantic';
@@ -144,6 +146,48 @@ function KanbanCard({
           )}
         </div>
       </div>
+
+      {(card.verifiabilityTier || card.judgeVerdict || card.judgeBestScore !== null && card.judgeBestScore !== undefined) && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1">
+          {card.verifiabilityTier && (
+            <span
+              data-testid="card-verifiability-badge"
+              className={`inline-flex items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] font-semibold ${
+                card.verifiabilityTier === 'hard_oracle'
+                  ? 'border-[var(--color-link)]/40 bg-[var(--color-link)]/12 text-[var(--color-link)]'
+                  : card.verifiabilityTier === 'floor_plus_taste'
+                    ? 'border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 text-[var(--color-warning)]'
+                    : 'border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 text-[var(--accent-primary)]'
+              }`}
+            >
+              {localizeVerifiabilityTier(locale, card.verifiabilityTier)}
+            </span>
+          )}
+          {card.judgeVerdict && (
+            <span
+              data-testid="card-judge-verdict-badge"
+              className={`whitespace-nowrap rounded-full px-1.5 py-0.5 text-[9px] font-medium ${
+                card.judgeVerdict === 'pass'
+                  ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
+                  : card.judgeVerdict === 'cheat_blocked' || card.judgeVerdict === 'self_check_blocked'
+                    ? 'bg-[var(--color-redline)]/15 text-[var(--color-redline)]'
+                    : 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
+              }`}
+            >
+              {localizeJudgeVerdict(locale, card.judgeVerdict)}
+            </span>
+          )}
+          {card.judgeBestScore !== null && card.judgeBestScore !== undefined && (
+            <span className="tabular-nums whitespace-nowrap rounded-full bg-[var(--bg-pill)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--text-secondary)]">
+              {t('judge.board.bestScore', {
+                score: Number.isInteger(card.judgeBestScore)
+                  ? String(card.judgeBestScore)
+                  : card.judgeBestScore.toFixed(1),
+              })}
+            </span>
+          )}
+        </div>
+      )}
 
       {(card.mergeBatchId || card.mergeTrainStatus) && (
         <div className="mb-1.5 flex flex-wrap items-center gap-1">

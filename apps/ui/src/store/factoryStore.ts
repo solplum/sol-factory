@@ -59,6 +59,7 @@ import type {
   Factory,
   FactoryDetailResponse,
   HealthResponse,
+  JudgeReport,
   LeadChatQueueRequest,
   LeadChatQueueResponse,
   LeadChatSendRequest,
@@ -645,6 +646,8 @@ interface FactoryStoreState {
     noProxy?: string;
   }) => Promise<ProxyConfig | null>;
   launchEngineCliLogin: (engine: 'agy' | 'codex' | 'claude') => Promise<void>;
+  runCardJudgeSelfCheck: (cardId: string) => Promise<JudgeReport | null>;
+  lockCardDirection: (cardId: string, chosenDirection: string) => Promise<void>;
 
   // Toasts
   pushToast: (toast: Omit<ToastItem, 'id' | 'ts'>) => void;
@@ -856,6 +859,46 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         onStatus: (wsStatus) => set({ wsStatus }),
         onEvent: (envelope) => {
           const state = get();
+          if (envelope.type === 'judge.updated') {
+            const payload = envelope.payload as {
+              cardId?: string;
+              factoryId?: string;
+              report?: JudgeReport;
+            };
+            const report = payload?.report;
+            if (payload?.cardId && report) {
+              set((s) => {
+                const applySummary = (c: Card): Card =>
+                  c.id !== payload.cardId
+                    ? c
+                    : {
+                        ...c,
+                        verifiabilityTier: report.verifiabilityTier,
+                        judgeVerdict: report.latestVerdict,
+                        judgeMode: report.mode,
+                        judgeAntiCheatStatus: report.antiCheatStatus,
+                        judgeBestScore: report.bestScore,
+                        judgeCurrentRound: report.currentRound,
+                        judgeMaxRounds: report.maxRounds,
+                        nightShiftAutoLandAllowed: report.nightShiftAutoLandAllowed,
+                      };
+                return {
+                  factoryDetail: s.factoryDetail
+                    ? { ...s.factoryDetail, cards: s.factoryDetail.cards.map(applySummary) }
+                    : null,
+                  cardDetail:
+                    s.cardDetail && s.cardDetail.card.id === payload.cardId
+                      ? {
+                          ...s.cardDetail,
+                          card: applySummary(s.cardDetail.card),
+                          judgeReport: report,
+                        }
+                      : s.cardDetail,
+                };
+              });
+            }
+            return;
+          }
           if (envelope.type === 'merge_train.updated') {
             const batch = envelope.payload as MergeTrainBatch;
             if (batch?.id && batch?.factoryId) {
@@ -2818,6 +2861,74 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.cliLoginFailed'),
+        detail: localizeError(get().locale, err),
+      });
+    }
+  },
+
+  runCardJudgeSelfCheck: async (cardId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const report = await api.runCardJudgeSelfCheck(cardId);
+      set((s) => ({
+        cardDetail:
+          s.cardDetail && s.cardDetail.card.id === cardId
+            ? {
+                ...s.cardDetail,
+                judgeReport: report,
+                card: {
+                  ...s.cardDetail.card,
+                  judgeVerdict: report.latestVerdict,
+                  judgeAntiCheatStatus: report.antiCheatStatus,
+                  nightShiftAutoLandAllowed: report.nightShiftAutoLandAllowed,
+                },
+              }
+            : s.cardDetail,
+      }));
+      get().pushToast({
+        tone: report.selfCheck.status === 'passed' ? 'success' : 'warning',
+        title: tCurrent('judge.toast.selfCheckPassed'),
+      });
+      return report;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('judge.toast.selfCheckFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      return null;
+    }
+  },
+
+  lockCardDirection: async (cardId, chosenDirection) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      const res = await api.lockCardDirection(cardId, { chosenDirection });
+      set((s) => ({
+        cardDetail:
+          s.cardDetail && s.cardDetail.card.id === cardId
+            ? { ...s.cardDetail, card: res.card, judgeReport: res.report }
+            : s.cardDetail,
+        factoryDetail: s.factoryDetail
+          ? {
+              ...s.factoryDetail,
+              cards: upsertCardInList(s.factoryDetail.cards, res.card),
+            }
+          : null,
+      }));
+      get().pushToast({
+        tone: 'success',
+        title: tCurrent('judge.toast.directionLocked'),
+      });
+      if (res.unlockedCardIds.length > 0 && get().selectedFactoryId) {
+        await get().refreshFactory(get().selectedFactoryId!);
+      }
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('judge.toast.directionLockFailed'),
         detail: localizeError(get().locale, err),
       });
     }

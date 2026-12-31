@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CardThreadPanel } from '@/components/CardThreadPanel';
+import { JudgeHealthPanel } from '@/components/JudgeHealthPanel';
 import { LiveSessionPanel } from '@/components/LiveSessionPanel';
 import { PlainFlowDiagram } from '@/components/PlainFlowDiagram';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
@@ -42,6 +43,7 @@ import {
   localizeRiskReason,
   localizeRole,
   localizeStageStep,
+  localizeVerifiabilityTier,
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { diffStats, parseUnifiedDiff, tokenizeCodeLine } from '@/lib/diff';
@@ -179,6 +181,8 @@ export function CardDetailView() {
   const explainCard = useFactoryStore((s) => s.explainCard);
   const toggleFactoryStatus = useFactoryStore((s) => s.toggleFactoryStatus);
   const lockUpstreamCard = useFactoryStore((s) => s.lockUpstreamCard);
+  const lockCardDirection = useFactoryStore((s) => s.lockCardDirection);
+  const runCardJudgeSelfCheck = useFactoryStore((s) => s.runCardJudgeSelfCheck);
   const translateCard = useFactoryStore((s) => s.translateCard);
   const bootstrapVerifierSkill = useFactoryStore((s) => s.bootstrapVerifierSkill);
   const auditVerifierSkill = useFactoryStore((s) => s.auditVerifierSkill);
@@ -1020,6 +1024,20 @@ export function CardDetailView() {
               <span className="rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                 {card ? localizeColumn(locale, card.columnState) : t('common.loading')}
               </span>
+              {card?.verifiabilityTier && (
+                <span
+                  data-testid="card-header-verifiability-tier"
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    card.verifiabilityTier === 'hard_oracle'
+                      ? 'border-[var(--color-link)]/40 bg-[var(--color-link)]/12 text-[var(--color-link)]'
+                      : card.verifiabilityTier === 'floor_plus_taste'
+                        ? 'border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 text-[var(--color-warning)]'
+                        : 'border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 text-[var(--accent-primary)]'
+                  }`}
+                >
+                  {localizeVerifiabilityTier(locale, card.verifiabilityTier)}
+                </span>
+              )}
               {isRedline && (
                 <span
                   className="inline-flex items-center gap-1 rounded-full border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/15 px-2 py-0.5 text-[10px] font-semibold"
@@ -1131,6 +1149,19 @@ export function CardDetailView() {
             data-testid="card-layout-planned"
             className="mx-auto max-w-3xl space-y-4"
           >
+            {cardDetail.judgeReport && (
+              <JudgeHealthPanel
+                report={cardDetail.judgeReport}
+                canLockDirection={false}
+                onReRunSelfCheck={async () => {
+                  await runCardJudgeSelfCheck(card.id);
+                }}
+                onLockDirection={async (dir) => {
+                  await lockCardDirection(card.id, dir);
+                }}
+              />
+            )}
+
             {renderTaskContext()}
 
             {blockedBy.length > 0 && (
@@ -1210,6 +1241,19 @@ export function CardDetailView() {
               </section>
 
               {liveRuns.length > 0 && <LiveSessionPanel runs={liveRuns} />}
+
+              {cardDetail.judgeReport && (
+                <JudgeHealthPanel
+                  report={cardDetail.judgeReport}
+                  canLockDirection={false}
+                  onReRunSelfCheck={async () => {
+                    await runCardJudgeSelfCheck(card.id);
+                  }}
+                  onLockDirection={async (dir) => {
+                    await lockCardDirection(card.id, dir);
+                  }}
+                />
+              )}
 
               {renderAbleToFailDiagram()}
               {renderTaskContext()}
@@ -1309,6 +1353,19 @@ export function CardDetailView() {
               )}
 
               {liveRuns.length > 0 && <LiveSessionPanel runs={liveRuns} />}
+
+              {cardDetail.judgeReport && (
+                <JudgeHealthPanel
+                  report={cardDetail.judgeReport}
+                  canLockDirection={card.columnState === 'needs_you'}
+                  onReRunSelfCheck={async () => {
+                    await runCardJudgeSelfCheck(card.id);
+                  }}
+                  onLockDirection={async (dir) => {
+                    await lockCardDirection(card.id, dir);
+                  }}
+                />
+              )}
 
               {renderAbleToFailDiagram()}
 

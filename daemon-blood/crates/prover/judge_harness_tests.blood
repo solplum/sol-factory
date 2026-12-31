@@ -1,0 +1,272 @@
+namespace prover
+
+priv fn jh_make_empty_report(
+    card_id: str,
+    repo_id: str,
+    factory_id: str,
+    tier: domain.VerifiabilityTier,
+    mode: domain.JudgeMode,
+    judge_dir: str,
+    self_check: domain.JudgeSelfCheckResult,
+    target_score: Option<f64>,
+) -> domain.JudgeReport {
+    let floor_checks: Vec<domain.FloorCheckItem> = if tier == .FloorPlusTaste { domain.default_floor_checks() } else { [] }
+    let contract = domain.compile_public_judge_contract(
+        card_id,
+        tier,
+        mode,
+        floor_checks.view_of(),
+        3u64,
+        if mode == .MetricHillclimb { .Some("bench_score") } else { .None },
+        if mode == .MetricHillclimb { .Some(.HigherIsBetter) } else { .None },
+        target_score,
+        .None,
+    )
+    domain.JudgeReport {
+        card_id: card_id.clone(),
+        repo_id: repo_id.clone(),
+        factory_id: factory_id.clone(),
+        verifiability_tier: tier,
+        tier_rationale: "test rationale",
+        mode,
+        judge_dir: judge_dir.clone(),
+        contract,
+        self_check: self_check.clone(),
+        current_round: 0u64,
+        max_rounds: 3u64,
+        latest_verdict: .None,
+        anti_cheat_status: .Clean,
+        baseline_score: .None,
+        best_score: .None,
+        best_ref: .None,
+        night_shift_auto_land_allowed: tier == .HardOracle,
+        ready_for_merge_train: false,
+        taste_score_omitted_reason: .None,
+        comparison_evidence_note: .None,
+        direction_locked: false,
+        chosen_direction: .None,
+        rounds: [],
+        updated_at: 1000i64,
+    }
+}
+
+test "judge_harness enforces physical isolation and rejects fake-green oracle" {
+    provide { std.sys.Host } {
+    let td = std.r#test.TempDir.with_prefix("sol-jh-iso-") catch { _ => { assert false; return } }
+    let root = td.path().clone()
+    let data_dir = std.path.join(root, "data")
+    let wt_dir = std.path.join(root, "worktree")
+    std.sys.Fs.make_dir_all(wt_dir) catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+
+    let jdir = judge_card_dir(data_dir, "repo1", "card1")
+    std.sys.Fs.make_dir_all(jdir) catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+
+    // Disjoint paths pass
+    assert assert_physical_isolation(wt_dir, jdir).is_ok()
+    // Overlapping paths fail
+    assert assert_physical_isolation(jdir, jdir).is_err()
+    assert assert_physical_isolation(std.path.join(jdir, "sub"), jdir).is_err()
+
+    // Write mutable source in worktree
+    std.sys.write_text(std.path.join(wt_dir, "app.py"), "def calc(x):\n    return x * x\n") catch {
+        _ => { std.r#test.TempDir.close_quiet(move td); assert false; return }
+    }
+
+    // Fake-green oracle exits 0 even after fault injection -> FailedFakeGreen!
+    let fake_sc = run_judge_self_check(
+        .HardOracle,
+        .Binary,
+        wt_dir,
+        jdir,
+        .Some("exit 0"),
+        .None,
+        .HigherIsBetter,
+        .Some("app.py"),
+        10_000u64,
+        1000i64,
+    )
+    assert fake_sc.status == .FailedFakeGreen
+    assert !fake_sc.able_to_fail_proved
+
+    // Real oracle fails under fault injection -> Passed!
+    let real_sc = run_judge_self_check(
+        .HardOracle,
+        .Binary,
+        wt_dir,
+        jdir,
+        .Some("python3 -c \"import app; assert app.calc(5) == 25\""),
+        .None,
+        .HigherIsBetter,
+        .Some("app.py"),
+        10_000u64,
+        1000i64,
+    )
+    assert real_sc.status == .Passed
+    assert real_sc.able_to_fail_proved
+
+    std.r#test.TempDir.close_quiet(move td)
+    }
+}
+
+test "judge_harness catches hardcoded cheat with redacted holdout clues and hill-climbs with rollback" {
+    provide { std.sys.Host } {
+    let td = std.r#test.TempDir.with_prefix("sol-jh-hc-") catch { _ => { assert false; return } }
+    let root = td.path().clone()
+    let data_dir = std.path.join(root, "data")
+    let wt_dir = std.path.join(root, "worktree")
+    std.sys.Fs.make_dir_all(wt_dir) catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+
+    // 1. Cheat detection + zero holdout leak
+    let cheat_code = "def calc(x):\n    if x == 2: return 4\n    if x == 3: return 9\n    return 0\n"
+    let calc_path = std.path.join(wt_dir, "calc.py")
+    std.sys.write_text(calc_path, cheat_code) catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+
+    let c_sc = domain.JudgeSelfCheckResult {
+        status: .Passed,
+        able_to_fail_proved: true,
+        probe_mode: "baseline_red",
+        baseline_exit_code: .Some(1i64),
+        fault_exit_code: .None,
+        baseline_score: .None,
+        fault_score: .None,
+        summary: "ok",
+        checked_at: .Some(1000i64),
+    }
+    let c_rep = jh_make_empty_report("c1", "r1", "f1", .HardOracle, .Binary, judge_card_dir(data_dir, "r1", "c1"), c_sc, .None)
+    let holdout_body = "#!/bin/sh\npython3 -c \"import sys; sys.path.insert(0, '$$SOL_JUDGE_TARGET_DIR'); import calc; assert calc.calc(13) == 169, 'SECRET_HOLD_OUT_169'\"\n"
+    let paths = materialize_judge_files(
+        data_dir,
+        "r1",
+        "c1",
+        c_rep.contract,
+        .Some(holdout_body),
+        .None,
+        .Some("python3 -c \"import calc; assert calc.calc(2)==4 and calc.calc(3)==9\""),
+        .None,
+        .None,
+        .None,
+        .Some("calc.py"),
+    ) catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+    let cmds = load_judge_manifest_commands(paths.judge_dir)
+    let cheat_diff = "+++ b/calc.py\n+    if x == 2: return 4\n+    if x == 3: return 9\n"
+
+    let ev1 = evaluate_judge_round(JudgeEvalInput {
+        report: c_rep,
+        worktree_path: wt_dir.clone(),
+        sandbox_mode: "apfs_sandbox",
+        data_dir: data_dir.clone(),
+        changed_files: ["calc.py"],
+        diff_text: cheat_diff,
+        public_command: cmds.public_command,
+        holdout_command: cmds.holdout_command,
+        floor_command: .None,
+        metric_command: .None,
+        submitted_floor_checks: [],
+        comparison_evidence_note: .None,
+        finalize: false,
+        timeout_ms: 10_000u64,
+        now_ms: 1001i64,
+    })
+    assert ev1.round.public_passed == .Some(true)
+    assert ev1.round.holdout_passed == .Some(false)
+    assert ev1.round.anti_cheat_status == .Flagged
+    assert ev1.round.verdict == .CheatBlocked
+    for cl in ev1.round.redacted_clues {
+        assert cl.redacted
+        assert !cl.symptom.contains("169")
+        assert !cl.symptom.contains("holdout.sh")
+        assert !cl.symptom.contains(".sol-factory")
+    }
+
+    // 2. Quantitative hill-climb: R1=78.5 (keep) -> R2=42.0 (rollback to R1!) -> R3=94.0 (pass!)
+    let algo_path = std.path.join(wt_dir, "algo.py")
+    let score_body = "#!/bin/sh\npython3 -c \"import sys; sys.path.insert(0, '$$SOL_JUDGE_TARGET_DIR'); import algo; print('SCORE=' + str(algo.VAL))\"\n"
+    let hc_rep = jh_make_empty_report("c2", "r1", "f1", .HardOracle, .MetricHillclimb, judge_card_dir(data_dir, "r1", "c2"), c_sc, .Some(90.0))
+    let hc_paths = materialize_judge_files(
+        data_dir,
+        "r1",
+        "c2",
+        hc_rep.contract,
+        .None,
+        .Some(score_body),
+        .None,
+        .None,
+        .None,
+        .None,
+        .Some("algo.py"),
+    ) catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+    let hc_cmds = load_judge_manifest_commands(hc_paths.judge_dir)
+
+    std.sys.write_text(algo_path, "VAL = 78.5\n") catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+    let r1 = evaluate_judge_round(JudgeEvalInput {
+        report: hc_rep,
+        worktree_path: wt_dir.clone(),
+        sandbox_mode: "apfs_sandbox",
+        data_dir: data_dir.clone(),
+        changed_files: ["algo.py"],
+        diff_text: "+++ b/algo.py\n+VAL = 78.5\n",
+        public_command: .None,
+        holdout_command: .None,
+        floor_command: .None,
+        metric_command: hc_cmds.metric_command.clone(),
+        submitted_floor_checks: [],
+        comparison_evidence_note: .None,
+        finalize: false,
+        timeout_ms: 10_000u64,
+        now_ms: 2001i64,
+    })
+    assert r1.round.action == .KeepImproved
+    assert r1.report.best_score == .Some(78.5)
+
+    // Regress to 42.0 -> must rollback algo.py back to exact 78.5 content!
+    std.sys.write_text(algo_path, "VAL = 42.0\n") catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+    let r2 = evaluate_judge_round(JudgeEvalInput {
+        report: r1.report,
+        worktree_path: wt_dir.clone(),
+        sandbox_mode: "apfs_sandbox",
+        data_dir: data_dir.clone(),
+        changed_files: ["algo.py"],
+        diff_text: "+++ b/algo.py\n+VAL = 42.0\n",
+        public_command: .None,
+        holdout_command: .None,
+        floor_command: .None,
+        metric_command: hc_cmds.metric_command.clone(),
+        submitted_floor_checks: [],
+        comparison_evidence_note: .None,
+        finalize: false,
+        timeout_ms: 10_000u64,
+        now_ms: 2002i64,
+    })
+    assert r2.round.action == .RollbackRegressed
+    assert r2.report.best_score == .Some(78.5)
+    assert r2.round.rolled_back_to_ref.is_some()
+    let restored = std.sys.Fs.read_text(algo_path) ?? ""
+    assert restored.contains("78.5")
+
+    // Improve to 94.0 >= target 90.0 -> pass_release!
+    std.sys.write_text(algo_path, "VAL = 94.0\n") catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+    let r3 = evaluate_judge_round(JudgeEvalInput {
+        report: r2.report,
+        worktree_path: wt_dir.clone(),
+        sandbox_mode: "apfs_sandbox",
+        data_dir: data_dir.clone(),
+        changed_files: ["algo.py"],
+        diff_text: "+++ b/algo.py\n+VAL = 94.0\n",
+        public_command: .None,
+        holdout_command: .None,
+        floor_command: .None,
+        metric_command: hc_cmds.metric_command.clone(),
+        submitted_floor_checks: [],
+        comparison_evidence_note: .None,
+        finalize: false,
+        timeout_ms: 10_000u64,
+        now_ms: 2003i64,
+    })
+    assert r3.round.action == .PassRelease
+    assert r3.round.verdict == .Pass
+    assert r3.report.best_score == .Some(94.0)
+    assert r3.report.ready_for_merge_train
+
+    std.r#test.TempDir.close_quiet(move td)
+    }
+}

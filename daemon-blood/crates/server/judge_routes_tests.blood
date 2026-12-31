@@ -1,0 +1,182 @@
+namespace server
+
+priv fn jtest_make_state(root: str) -> DaemonState needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { db.DbError } {
+    let data_dir = std.path.join(root, "data")
+    let store = db.open_file(std.path.join(data_dir, "factory.db"))?
+    init_daemon_state(move store, data_dir, "test-bearer-token-judge-123456")
+}
+
+priv fn jtest_req(
+    mut st: DaemonState,
+    method: str,
+    target: str,
+    body_str: str,
+) -> (u16, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let bytes = std.bytes.of_str(body_str)
+    let resp = dispatch_http(mut st, method, target, bytes.view_of(), .Some("Bearer test-bearer-token-judge-123456"), .None)
+    let status = resp.status
+    let out = match resp.body {
+        .Text(s) => s.clone()
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+        _ => ""
+    }
+    (status, out)
+}
+
+test "judge_routes end-to-end triage, fake-green block, anti-cheat holdout loop, night shift block, and hill-climb" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("sol-jr-") catch { _ => { assert false; return } }
+        let root = td.path().clone()
+        let repo_dir = std.path.join(root, "repo")
+        std.sys.Fs.make_dir_all(repo_dir) catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+
+        // Initialize real temp git repo
+        let init_sh = "cd '${repo_dir}' && git init -b main && git config user.email t@t && git config user.name t && printf 'def calc(x):\\n    return 0\\n' > calc.py && printf 'VAL = 60.0\\n' > algo.py && git add -A && git commit -m init"
+        let _ = try prover.run_shell_command(repo_dir, init_sh, 15_000u64)
+
+        let st = jtest_make_state(root) catch { _ => { std.r#test.TempDir.close_quiet(move td); assert false; return } }
+
+        // Register repo & factory
+        let (rs, rbody) = jtest_req(mut st, "POST", "/v1/repos", "{\"name\":\"jrepo\",\"rootPath\":${j_str(repo_dir)},\"repoKind\":\"library\"}")
+        assert rs == 200u16
+        let repo_id = json_str_or(std.bytes.of_str(rbody).view_of(), "id", "")
+
+        let (fs, fbody) = jtest_req(mut st, "POST", "/v1/factories", "{\"repoId\":${j_str(repo_id)},\"name\":\"jfac\",\"goal\":\"judge test\",\"preset\":\"night_shift\"}")
+        assert fs == 200u16
+        let fac_id = json_str_or(std.bytes.of_str(fbody).view_of(), "id", "")
+
+        // 1. Auto-classification + fake-score rejection on floor_plus_taste
+        let (cs_taste, cbody_taste) = jtest_req(mut st, "POST", "/v1/factories/$fac_id/cards", "{\"title\":\"优化卡片视觉布局与深浅主题配色\",\"description\":\"UI typography polish\"}")
+        assert cs_taste == 200u16
+        let taste_id = json_str_or(std.bytes.of_str(cbody_taste).view_of(), "id", "")
+        assert cbody_taste.contains("\"verifiabilityTier\":\"floor_plus_taste\"")
+        assert cbody_taste.contains("\"nightShiftAutoLandAllowed\":false")
+
+        let (fake_st, fake_body) = jtest_req(mut st, "POST", "/v1/cards/$taste_id/judge/prepare", "{\"mode\":\"metric_hillclimb\",\"metricCommand\":\"echo SCORE=99\"}")
+        assert fake_st == 422u16
+        assert fake_body.contains("judge_fake_score_forbidden")
+
+        // Floor green -> awaiting_taste_signoff, score null, Night Shift blocked
+        let (tf_st, tf_body) = jtest_req(mut st, "POST", "/v1/cards/$taste_id/judge/evaluate", "{\"comparisonEvidenceNote\":\"before/after screenshots captured\"}")
+        assert tf_st == 200u16
+        assert tf_body.contains("\"verdict\":\"awaiting_taste_signoff\"")
+        assert tf_body.contains("\"score\":null")
+
+        // 2. Open exploratory auto-classification & lock-direction unlocking downstream card
+        let (cs_exp, cbody_exp) = jtest_req(mut st, "POST", "/v1/factories/$fac_id/cards", "{\"title\":\"探索几种不同的导航交互方案\",\"description\":\"方向未定\"}")
+        assert cs_exp == 200u16
+        let exp_id = json_str_or(std.bytes.of_str(cbody_exp).view_of(), "id", "")
+        assert cbody_exp.contains("\"verifiabilityTier\":\"open_exploratory\"")
+        assert cbody_exp.contains("\"nightShiftAutoLandAllowed\":false")
+
+        let (cs_down, cbody_down) = jtest_req(mut st, "POST", "/v1/factories/$fac_id/cards", "{\"title\":\"Implement chosen navigation module\",\"dependsOnCardIds\":[${j_str(exp_id)}]}")
+        assert cs_down == 200u16
+        let down_id = json_str_or(std.bytes.of_str(cbody_down).view_of(), "id", "")
+        assert cbody_down.contains("\"dependencyLocked\":true")
+
+        let (lk_st, lk_body) = jtest_req(mut st, "POST", "/v1/cards/$exp_id/judge/lock-direction", "{\"chosenDirection\":\"Compact left icon rail\"}")
+        assert lk_st == 200u16
+        assert lk_body.contains(down_id)
+
+        // 3. Fake-green self-check blocks prepare AND blocks sandbox dispatch
+        let (cs_fg, cbody_fg) = jtest_req(mut st, "POST", "/v1/factories/$fac_id/cards", "{\"title\":\"Fix checksum validation bug\"}")
+        assert cs_fg == 200u16
+        let fg_id = json_str_or(std.bytes.of_str(cbody_fg).view_of(), "id", "")
+        let (fg_ps, fg_pb) = jtest_req(mut st, "POST", "/v1/cards/$fg_id/judge/prepare", "{\"holdoutScript\":\"#!/bin/sh\\necho ok\\nexit 0\\n\",\"faultTargetFile\":\"calc.py\"}")
+        assert fg_ps == 422u16
+        assert fg_pb.contains("judge_self_check_failed_fake_green")
+        let (fg_sb_s, fg_sb_b) = jtest_req(mut st, "POST", "/v1/cards/$fg_id/sandbox", "{}")
+        assert fg_sb_s == 422u16
+        assert fg_sb_b.contains("judge_self_check_failed_fake_green")
+
+        // 4. Hard oracle blind holdout anti-cheat loop -> cheat blocked (redacted) -> real fix passes
+        let (cs_ho, cbody_ho) = jtest_req(mut st, "POST", "/v1/factories/$fac_id/cards", "{\"title\":\"Fix square calculation algorithm\"}")
+        assert cs_ho == 200u16
+        let ho_id = json_str_or(std.bytes.of_str(cbody_ho).view_of(), "id", "")
+        assert cbody_ho.contains("\"verifiabilityTier\":\"hard_oracle\"")
+
+        let ho_pub = "python3 -c \"import sys; sys.path.insert(0, '$$SOL_JUDGE_TARGET_DIR'); import calc; assert calc.calc(2)==4 and calc.calc(3)==9\""
+        let ho_script = "#!/bin/sh\npython3 -c \"import sys; sys.path.insert(0, '$$SOL_JUDGE_TARGET_DIR'); import calc; assert calc.calc(13)==169, 'SECRET_HIDDEN_169'\"\n"
+        let (ho_ps, ho_pb) = jtest_req(mut st, "POST", "/v1/cards/$ho_id/judge/prepare", "{\"publicCommand\":${j_str(ho_pub)},\"holdoutScript\":${j_str(ho_script)},\"faultTargetFile\":\"calc.py\"}")
+        assert ho_ps == 200u16
+        assert ho_pb.contains("\"ableToFailProved\":true")
+
+        // Public contract leaks zero holdout source
+        let (pc_s, pc_b) = jtest_req(mut st, "GET", "/v1/cards/$ho_id/judge/public-contract", "")
+        assert pc_s == 200u16
+        assert !pc_b.contains("169")
+        assert !pc_b.contains("holdout.sh")
+
+        // Create real git worktree sandbox
+        let (sb_s, sb_b) = jtest_req(mut st, "POST", "/v1/cards/$ho_id/sandbox", "{}")
+        assert sb_s == 200u16
+        let wt_path = json_str_or(std.bytes.of_str(sb_b).view_of(), "worktreePath", "")
+        let _ = try std.sys.write_text(std.path.join(wt_path, "calc.py"), "def calc(x):\n    if x == 2: return 4\n    if x == 3: return 9\n    return 0\n")
+
+        let (ev1_s, ev1_b) = jtest_req(mut st, "POST", "/v1/cards/$ho_id/judge/evaluate", "{}")
+        assert ev1_s == 200u16
+        assert ev1_b.contains("\"verdict\":\"cheat_blocked\"")
+        assert ev1_b.contains("\"antiCheatStatus\":\"flagged\"")
+        assert ev1_b.contains("\"columnState\":\"building\"")
+        assert !ev1_b.contains("SECRET_HIDDEN_169")
+        assert !ev1_b.contains("holdout.sh")
+
+        // Real root-cause fix passes on round 2
+        let _ = try std.sys.write_text(std.path.join(wt_path, "calc.py"), "def calc(x):\n    return x * x\n")
+        let (ev2_s, ev2_b) = jtest_req(mut st, "POST", "/v1/cards/$ho_id/judge/evaluate", "{}")
+        assert ev2_s == 200u16
+        assert ev2_b.contains("\"verdict\":\"pass\"")
+        assert ev2_b.contains("\"antiCheatStatus\":\"clean\"")
+        assert ev2_b.contains("\"readyForMergeTrain\":true")
+
+        // 5. Night Shift hard-blocks floor_plus_taste card inside Merge Train land!
+        let (sb_ts, _) = jtest_req(mut st, "POST", "/v1/cards/$taste_id/sandbox", "{}")
+        assert sb_ts == 200u16
+        let (mt_s, mt_b) = jtest_req(mut st, "POST", "/v1/factories/$fac_id/merge-train/start", "{\"cardIds\":[${j_str(taste_id)}],\"nightShift\":true}")
+        assert mt_s == 200u16
+        let batch_id = json_str_or(std.bytes.of_str(mt_b).view_of(), "id", "")
+        let (ld_s, ld_b) = jtest_req(mut st, "POST", "/v1/merge-train/$batch_id/land", "{\"nightShift\":true}")
+        assert ld_s == 403u16
+        assert ld_b.contains("night_shift_verifiability_blocked")
+
+        // 6. Hill-climb endpoint keeps improved, rolls back regressed, passes on target
+        let (cs_hc, cbody_hc) = jtest_req(mut st, "POST", "/v1/factories/$fac_id/cards", "{\"title\":\"Optimize algo benchmark score\"}")
+        assert cs_hc == 200u16
+        let hc_id = json_str_or(std.bytes.of_str(cbody_hc).view_of(), "id", "")
+        let (hc_sb_s, hc_sb_b) = jtest_req(mut st, "POST", "/v1/cards/$hc_id/sandbox", "{}")
+        assert hc_sb_s == 200u16
+        let hc_wt = json_str_or(std.bytes.of_str(hc_sb_b).view_of(), "worktreePath", "")
+
+        let sc_script = "#!/bin/sh\npython3 -c \"import sys; sys.path.insert(0, '$$SOL_JUDGE_TARGET_DIR'); import algo; print('SCORE=' + str(algo.VAL))\"\n"
+        let (hc_ps, hc_pb) = jtest_req(mut st, "POST", "/v1/cards/$hc_id/judge/prepare", "{\"mode\":\"metric_hillclimb\",\"metricScript\":${j_str(sc_script)},\"metricName\":\"algo_score\",\"metricDirection\":\"higher_is_better\",\"targetScore\":90.0,\"faultTargetFile\":\"algo.py\"}")
+        assert hc_ps == 200u16
+        assert hc_pb.contains("\"baselineScore\":60")
+
+        let _ = try std.sys.write_text(std.path.join(hc_wt, "algo.py"), "VAL = 78.5\n")
+        let (hr1_s, hr1_b) = jtest_req(mut st, "POST", "/v1/cards/$hc_id/judge/evaluate", "{}")
+        assert hr1_s == 200u16
+        assert hr1_b.contains("\"action\":\"keep_improved\"")
+
+        let _ = try std.sys.write_text(std.path.join(hc_wt, "algo.py"), "VAL = 42.0\n")
+        let (hr2_s, hr2_b) = jtest_req(mut st, "POST", "/v1/cards/$hc_id/judge/evaluate", "{}")
+        assert hr2_s == 200u16
+        assert hr2_b.contains("\"action\":\"rollback_regressed\"")
+        assert hr2_b.contains("\"bestScoreAfter\":78.5")
+        let after_rb = std.sys.Fs.read_text(std.path.join(hc_wt, "algo.py")) ?? ""
+        assert after_rb.contains("78.5")
+
+        let _ = try std.sys.write_text(std.path.join(hc_wt, "algo.py"), "VAL = 94.0\n")
+        let (hr3_s, hr3_b) = jtest_req(mut st, "POST", "/v1/cards/$hc_id/judge/evaluate", "{}")
+        assert hr3_s == 200u16
+        assert hr3_b.contains("\"action\":\"pass_release\"")
+        assert hr3_b.contains("\"verdict\":\"pass\"")
+
+        // TSV trail contains Judge metadata
+        let (tr_s, tr_b) = jtest_req(mut st, "GET", "/v1/factories/$fac_id/night-shift/trail", "")
+        assert tr_s == 200u16
+        assert tr_b.contains("\"judgeAction\":\"rollback_regressed\"")
+
+        close_daemon_state(move st)
+        std.r#test.TempDir.close_quiet(move td)
+    }
+}

@@ -1,0 +1,149 @@
+namespace db
+
+test "judge_store persists card_judge_reports with Real scores and night_shift_tsv_judge_meta" {
+    provide { std.sys.Host } {
+    let store = open_memory() catch {
+        e => {
+            dbg("open_memory failed: ${e.message}")
+            assert false
+            return
+        }
+    }
+    // Idempotent second migration call
+    migrate_judge_schema(mut store) catch {
+        e => {
+            dbg("migrate_judge_schema failed: ${e.message}")
+            close_store(move store)
+            assert false
+            return
+        }
+    }
+
+    let rec = CardJudgeDbRow {
+        card_id: "card_j1",
+        repo_id: "repo_j1",
+        factory_id: "fac_j1",
+        verifiability_tier: .HardOracle,
+        judge_mode: .MetricHillclimb,
+        judge_dir: "/tmp/judges/card_j1",
+        latest_verdict: .Some(.Pass),
+        anti_cheat_status: .Clean,
+        self_check_status: .Passed,
+        current_round: 2u64,
+        max_rounds: 3u64,
+        baseline_score: .Some(60.0),
+        best_score: .Some(94.5),
+        best_ref: .Some("abc1234"),
+        night_shift_auto_land_allowed: true,
+        report_json: "{\"cardId\":\"card_j1\",\"bestScore\":94.5}",
+        updated_at: 123456i64,
+    }
+    upsert_card_judge_record(mut store, rec) catch {
+        e => {
+            dbg("upsert_card_judge_record failed: ${e.message}")
+            close_store(move store)
+            assert false
+            return
+        }
+    }
+
+    let loaded_opt = get_card_judge_record(mut store, "card_j1") catch {
+        e => {
+            dbg("get_card_judge_record failed: ${e.message}")
+            close_store(move store)
+            assert false
+            return
+        }
+    }
+    if loaded_opt is .Some(loaded) {
+        assert loaded.card_id == "card_j1"
+        assert loaded.verifiability_tier == .HardOracle
+        assert loaded.judge_mode == .MetricHillclimb
+        assert loaded.latest_verdict == .Some(.Pass)
+        assert loaded.anti_cheat_status == .Clean
+        assert loaded.self_check_status == .Passed
+        assert loaded.baseline_score == .Some(60.0)
+        assert loaded.best_score == .Some(94.5)
+        assert loaded.best_ref == .Some("abc1234")
+        assert loaded.night_shift_auto_land_allowed
+    } else {
+        close_store(move store)
+        assert false
+        return
+    }
+
+    // Null score persistence for floor_plus_taste
+    let rec_taste = CardJudgeDbRow {
+        card_id: "card_taste",
+        repo_id: "repo_j1",
+        factory_id: "fac_j1",
+        verifiability_tier: .FloorPlusTaste,
+        judge_mode: .Binary,
+        judge_dir: "/tmp/judges/card_taste",
+        latest_verdict: .Some(.AwaitingTasteSignoff),
+        anti_cheat_status: .Clean,
+        self_check_status: .Passed,
+        current_round: 1u64,
+        max_rounds: 3u64,
+        baseline_score: .None,
+        best_score: .None,
+        best_ref: .None,
+        night_shift_auto_land_allowed: false,
+        report_json: "{}",
+        updated_at: 123457i64,
+    }
+    upsert_card_judge_record(mut store, rec_taste) catch {
+        e => {
+            dbg("upsert_card_judge_record taste failed: ${e.message}")
+            close_store(move store)
+            assert false
+            return
+        }
+    }
+    let loaded_taste = (get_card_judge_record(mut store, "card_taste") ?? .None)
+    if loaded_taste is .Some(lt) {
+        assert lt.verifiability_tier == .FloorPlusTaste
+        assert lt.best_score.is_none()
+        assert !lt.night_shift_auto_land_allowed
+    } else {
+        close_store(move store)
+        assert false
+        return
+    }
+
+    // TSV Judge meta round-trip
+    upsert_tsv_judge_meta(
+        mut store,
+        "tsv_1",
+        domain.NightShiftTsvJudgeMeta {
+            verifiability_tier: .Some(.HardOracle),
+            judge_verdict: .Some(.RejectRework),
+            judge_score: .Some(42.0),
+            judge_best_score: .Some(78.5),
+            judge_action: .Some(.RollbackRegressed),
+        },
+    ) catch {
+        e => {
+            dbg("upsert_tsv_judge_meta failed: ${e.message}")
+            close_store(move store)
+            assert false
+            return
+        }
+    }
+
+    let tm_opt = (get_tsv_judge_meta(mut store, "tsv_1") ?? .None)
+    if tm_opt is .Some(tm) {
+        assert tm.verifiability_tier == .Some(.HardOracle)
+        assert tm.judge_verdict == .Some(.RejectRework)
+        assert tm.judge_score == .Some(42.0)
+        assert tm.judge_best_score == .Some(78.5)
+        assert tm.judge_action == .Some(.RollbackRegressed)
+    } else {
+        close_store(move store)
+        assert false
+        return
+    }
+
+    close_store(move store)
+    }
+}

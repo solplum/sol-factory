@@ -60,7 +60,7 @@ fi
 
 ## Drive
 
-Execute both `control-cli` (PTY stdin handshake + authenticated `/v1/*` API & WebSocket flows) and `control-ui` (`ego-browser` visual inspection across `zh-CN` / `en-US` and `dark` / `light` themes) mapped in `features/merge-train.md`, `features/memory-weave.md`, and `features/engine-scheduler.md`.
+Execute both `control-cli` (PTY stdin handshake + authenticated `/v1/*` API & WebSocket flows) and `control-ui` (`ego-browser` visual inspection across `zh-CN` / `en-US` and `dark` / `light` themes) mapped in `features/merge-train.md`, `features/memory-weave.md`, `features/engine-scheduler.md`, and `features/ai-judge.md`.
 
 ### 1. `control-cli` (PTY Handshake & Three-Pillar Runtime Probe)
 
