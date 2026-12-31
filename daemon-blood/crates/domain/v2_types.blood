@@ -1,0 +1,494 @@
+namespace domain
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RigorTier {
+    Fast
+    Standard
+    Rigorous
+}
+
+pub fn rigor_tier_to_wire(t: RigorTier) -> str {
+    match t {
+        .Fast => "fast"
+        .Standard => "standard"
+        .Rigorous => "rigorous"
+    }
+}
+
+pub fn rigor_tier_from_wire(s: str) -> RigorTier {
+    match s {
+        "fast" => .Fast
+        "rigorous" => .Rigorous
+        _ => .Standard
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum EvidenceLevel {
+    L1
+    L2
+    L3
+    L4
+    L5
+}
+
+pub fn evidence_level_to_wire(l: EvidenceLevel) -> str {
+    match l {
+        .L1 => "L1"
+        .L2 => "L2"
+        .L3 => "L3"
+        .L4 => "L4"
+        .L5 => "L5"
+    }
+}
+
+pub fn evidence_level_from_wire(s: str) -> EvidenceLevel {
+    match s {
+        "L2" => .L2
+        "L3" => .L3
+        "L4" => .L4
+        "L5" => .L5
+        _ => .L1
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ReproStatus {
+    NotRequired
+    PendingBefore
+    BeforeFailed
+    AfterPassed
+    HypothesisRolledBack
+}
+
+pub fn repro_status_to_wire(r: ReproStatus) -> str {
+    match r {
+        .NotRequired => "not_required"
+        .PendingBefore => "pending_before"
+        .BeforeFailed => "before_failed"
+        .AfterPassed => "after_passed"
+        .HypothesisRolledBack => "hypothesis_rolled_back"
+    }
+}
+
+pub fn repro_status_from_wire(s: str) -> ReproStatus {
+    match s {
+        "pending_before" => .PendingBefore
+        "before_failed" => .BeforeFailed
+        "after_passed" => .AfterPassed
+        "hypothesis_rolled_back" => .HypothesisRolledBack
+        _ => .NotRequired
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SelfCleanGateStatus {
+    Pending
+    Passed
+    Failed
+    Skipped
+}
+
+pub fn self_clean_status_to_wire(s: SelfCleanGateStatus) -> str {
+    match s {
+        .Pending => "pending"
+        .Passed => "passed"
+        .Failed => "failed"
+        .Skipped => "skipped"
+    }
+}
+
+pub fn self_clean_status_from_wire(s: str) -> SelfCleanGateStatus {
+    match s {
+        "passed" => .Passed
+        "failed" => .Failed
+        "skipped" => .Skipped
+        _ => .Pending
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RuleSourceKind {
+    HumanReject
+    PostMergeRollback
+    RepeatedBreakerFail
+    ConsecutiveRework
+    Manual
+}
+
+pub fn rule_source_kind_to_wire(k: RuleSourceKind) -> str {
+    match k {
+        .HumanReject => "human_reject"
+        .PostMergeRollback => "post_merge_rollback"
+        .RepeatedBreakerFail => "repeated_breaker_fail"
+        .ConsecutiveRework => "consecutive_rework"
+        .Manual => "manual"
+    }
+}
+
+pub fn rule_source_kind_from_wire(s: str) -> RuleSourceKind {
+    match s {
+        "human_reject" => .HumanReject
+        "post_merge_rollback" => .PostMergeRollback
+        "repeated_breaker_fail" => .RepeatedBreakerFail
+        "consecutive_rework" => .ConsecutiveRework
+        _ => .Manual
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum CodificationLevel {
+    TypeConstraint
+    LintRule
+    UnitTest
+    RedlinePattern
+    ProseAgentsMd
+}
+
+pub fn codification_level_to_wire(c: CodificationLevel) -> str {
+    match c {
+        .TypeConstraint => "type_constraint"
+        .LintRule => "lint_rule"
+        .UnitTest => "unit_test"
+        .RedlinePattern => "redline_pattern"
+        .ProseAgentsMd => "prose_agents_md"
+    }
+}
+
+pub fn codification_level_from_wire(s: str) -> CodificationLevel {
+    match s {
+        "type_constraint" => .TypeConstraint
+        "lint_rule" => .LintRule
+        "unit_test" => .UnitTest
+        "redline_pattern" => .RedlinePattern
+        _ => .ProseAgentsMd
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum StagingMode {
+    ShipComplete
+    UnvalidatedHypothesis
+    ExternalHardBlocker
+}
+
+pub fn staging_mode_to_wire(m: StagingMode) -> str {
+    match m {
+        .ShipComplete => "ship_complete"
+        .UnvalidatedHypothesis => "unvalidated_hypothesis"
+        .ExternalHardBlocker => "external_hard_blocker"
+    }
+}
+
+pub fn staging_mode_from_wire(s: str) -> StagingMode {
+    match s {
+        "unvalidated_hypothesis" => .UnvalidatedHypothesis
+        "external_hard_blocker" => .ExternalHardBlocker
+        _ => .ShipComplete
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum DecisionForkKind {
+    BoundaryBreach
+    UnvalidatedSunkCostHypothesis
+}
+
+pub fn decision_fork_kind_to_wire(k: DecisionForkKind) -> str {
+    match k {
+        .BoundaryBreach => "boundary_breach"
+        .UnvalidatedSunkCostHypothesis => "unvalidated_sunk_cost_hypothesis"
+    }
+}
+
+pub fn decision_fork_kind_from_wire(s: str) -> DecisionForkKind {
+    match s {
+        "unvalidated_sunk_cost_hypothesis" => .UnvalidatedSunkCostHypothesis
+        _ => .BoundaryBreach
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum DecisionForkStatus {
+    Pending
+    Resolved
+}
+
+pub fn decision_fork_status_to_wire(s: DecisionForkStatus) -> str {
+    match s {
+        .Pending => "pending"
+        .Resolved => "resolved"
+    }
+}
+
+pub fn decision_fork_status_from_wire(s: str) -> DecisionForkStatus {
+    match s {
+        "resolved" => .Resolved
+        _ => .Pending
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum TranslationStatus {
+    None
+    Pending
+    Ready
+    Failed
+}
+
+pub fn translation_status_to_wire(s: TranslationStatus) -> str {
+    match s {
+        .None => "none"
+        .Pending => "pending"
+        .Ready => "ready"
+        .Failed => "failed"
+    }
+}
+
+pub fn translation_status_from_wire(s: str) -> TranslationStatus {
+    match s {
+        "pending" => .Pending
+        "ready" => .Ready
+        "failed" => .Failed
+        _ => .None
+    }
+}
+
+@derive(Eq, Show)
+pub struct ProtectedBoundaryConfig {
+    pub protected_paths: Vec<str>
+    pub online_compat_required: bool
+}
+
+pub fn default_protected_boundary() -> ProtectedBoundaryConfig {
+    ProtectedBoundaryConfig {
+        protected_paths: [],
+        online_compat_required: false,
+    }
+}
+
+@derive(Eq, Show)
+pub struct ConfirmedDefect {
+    pub id: str
+    pub title: str
+    pub command: str
+    pub output_snippet: str
+    pub severity: str
+    pub breaks_intent: bool
+}
+
+@derive(Eq, Show)
+pub struct GatekeeperEvidenceReport {
+    pub one_safety_fact: str
+    pub proof_level: EvidenceLevel
+    pub confirmed_defects: Vec<ConfirmedDefect>
+    pub filtered_nitpick_count: u64
+    pub repro_before_command: Option<str>
+    pub repro_before_exit_code: Option<i64>
+    pub repro_after_exit_code: Option<i64>
+    pub rolled_back_hypotheses: Vec<str>
+    pub deslop_status: SelfCleanGateStatus
+    pub no_comments_status: SelfCleanGateStatus
+    pub architect_sketch: Option<str>
+    pub blast_radius_summary: Option<str>
+    pub generated_at: i64
+}
+
+@derive(Eq, Show)
+pub struct NightShiftPredicate {
+    pub id: str
+    pub description: str
+    pub check_command: str
+    pub target_condition: str
+    pub met: bool
+    pub last_checked_at: Option<i64>
+}
+
+@derive(Eq, Show)
+pub struct NightShiftTsvRow {
+    pub id: str
+    pub factory_id: str
+    pub card_id: Option<str>
+    pub iteration: u64
+    pub summary: str
+    pub predicate_advanced: bool
+    pub predicate_met: bool
+    pub discarded_items: str
+    pub ts: i64
+}
+
+@derive(Eq, Show)
+pub struct VerifierSkillStatus {
+    pub repo_id: str
+    pub app_name: str
+    pub skill_dir: str
+    pub exists: bool
+    pub has_launch: bool
+    pub has_doctor: bool
+    pub has_drive: bool
+    pub has_evidence: bool
+    pub has_cleanup: bool
+    pub feature_map_files: Vec<str>
+    pub missing_sections: Vec<str>
+    pub last_audited_at: Option<i64>
+}
+
+@derive(Eq, Show)
+pub struct HardeningCardProposal {
+    pub title: str
+    pub description: str
+    pub codification_level: CodificationLevel
+    pub created_card_id: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct ProseFatAuditItem {
+    pub rule_line: str
+    pub target_file: str
+    pub covered_by: str
+    pub reason: str
+    pub removable: bool
+}
+
+@derive(Eq, Show)
+pub struct ProseFatAuditResponse {
+    pub repo_id: str
+    pub target_file: str
+    pub items: Vec<ProseFatAuditItem>
+    pub scanned_lines: u64
+    pub audited_at: i64
+}
+
+@derive(Eq, Show)
+pub struct StagingEvidence {
+    pub mode: StagingMode
+    pub hypothesis_statement: Option<str>
+    pub sunk_cost_assets_at_risk: Vec<str>
+    pub external_blocker_ref: Option<str>
+    pub rationale: str
+}
+
+@derive(Eq, Show)
+pub struct DecisionForkOption {
+    pub id: str
+    pub label: str
+    pub label_zh: Option<str>
+    pub summary: str
+    pub summary_zh: Option<str>
+    pub blast_radius: str
+    pub sunk_cost_impact: str
+    pub action_kind: str
+}
+
+@derive(Eq, Show)
+pub struct DecisionForkCard {
+    pub id: str
+    pub factory_id: str
+    pub card_id: Option<str>
+    pub kind: DecisionForkKind
+    pub title: str
+    pub title_zh: Option<str>
+    pub summary: str
+    pub summary_zh: Option<str>
+    pub blast_radius: str
+    pub sunk_cost_risk: str
+    pub option_a: DecisionForkOption
+    pub option_b: DecisionForkOption
+    pub status: DecisionForkStatus
+    pub chosen_option_id: Option<str>
+    pub resolved_at: Option<i64>
+    pub created_at: i64
+}
+
+@derive(Eq, Show)
+pub struct FactoryV2Meta {
+    pub factory_id: str
+    pub default_rigor_tier: RigorTier
+    pub night_shift_predicate: Option<NightShiftPredicate>
+}
+
+pub fn default_factory_v2_meta(factory_id: str) -> FactoryV2Meta {
+    FactoryV2Meta {
+        factory_id: factory_id.clone(),
+        default_rigor_tier: .Standard,
+        night_shift_predicate: .None,
+    }
+}
+
+@derive(Eq, Show)
+pub struct CardV2Meta {
+    pub card_id: str
+    pub rigor_tier: RigorTier
+    pub effective_rigor_tier: RigorTier
+    pub rigor_auto_escalated: bool
+    pub rigor_escalation_reason: Option<str>
+    pub is_bug_fix: bool
+    pub repro_status: ReproStatus
+    pub arena_enabled: bool
+    pub formal_verify_enabled: bool
+    pub title_zh: Option<str>
+    pub description_zh: Option<str>
+    pub translation_status: TranslationStatus
+    pub depends_on_card_ids: Vec<str>
+    pub dependency_locked: bool
+    pub blocking_upstream_ids: Vec<str>
+    pub requires_user_lock: bool
+    pub locked_by_user_at: Option<i64>
+    pub staging_mode: StagingMode
+    pub staging_evidence: Option<StagingEvidence>
+    pub evidence_report: Option<GatekeeperEvidenceReport>
+}
+
+pub fn default_card_v2_meta(card_id: str) -> CardV2Meta {
+    CardV2Meta {
+        card_id: card_id.clone(),
+        rigor_tier: .Standard,
+        effective_rigor_tier: .Standard,
+        rigor_auto_escalated: false,
+        rigor_escalation_reason: .None,
+        is_bug_fix: false,
+        repro_status: .NotRequired,
+        arena_enabled: false,
+        formal_verify_enabled: false,
+        title_zh: .None,
+        description_zh: .None,
+        translation_status: .None,
+        depends_on_card_ids: [],
+        dependency_locked: false,
+        blocking_upstream_ids: [],
+        requires_user_lock: false,
+        locked_by_user_at: .None,
+        staging_mode: .ShipComplete,
+        staging_evidence: .None,
+        evidence_report: .None,
+    }
+}
+
+@derive(Eq, Show)
+pub struct RuleV2Meta {
+    pub rule_id: str
+    pub canonical_en: Option<str>
+    pub display_zh: Option<str>
+    pub source_kind: RuleSourceKind
+    pub codification_level: Option<CodificationLevel>
+    pub conflict_with_rule_id: Option<str>
+    pub conflict_summary: Option<str>
+    pub duplicate_of_rule_id: Option<str>
+    pub hardening_proposal: Option<HardeningCardProposal>
+    pub llm_engine: Option<str>
+}
+
+pub fn default_rule_v2_meta(rule_id: str) -> RuleV2Meta {
+    RuleV2Meta {
+        rule_id: rule_id.clone(),
+        canonical_en: .None,
+        display_zh: .None,
+        source_kind: .Manual,
+        codification_level: .None,
+        conflict_with_rule_id: .None,
+        conflict_summary: .None,
+        duplicate_of_rule_id: .None,
+        hardening_proposal: .None,
+        llm_engine: .None,
+    }
+}

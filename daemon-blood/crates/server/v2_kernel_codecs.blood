@@ -1,0 +1,418 @@
+namespace server
+
+// Pure V2 Kernel JSON encoders & decoders matching contracts/types.ts camelCase keys exactly.
+// Kept independent of v2_store.blood and v2_steward_codecs.blood for zero cross-worker coupling.
+
+priv fn push_comma_if_needed(mut out: str) {
+    if !out.is_empty() && !out.ends_with("{") && !out.ends_with(",") {
+        out.push(",")
+    }
+}
+
+pub fn encode_protected_boundary(c: domain.ProtectedBoundaryConfig) -> str {
+    "{\"protectedPaths\":${j_str_array(c.protected_paths.view_of())},\"onlineCompatRequired\":${j_bool(c.online_compat_required)}}"
+}
+
+pub fn encode_confirmed_defect(d: domain.ConfirmedDefect) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(d.id)},")
+    out.push("\"title\":${j_str(d.title)},")
+    out.push("\"command\":${j_str(d.command)},")
+    out.push("\"outputSnippet\":${j_str(d.output_snippet)},")
+    out.push("\"severity\":${j_str(d.severity)},")
+    out.push("\"breaksIntent\":${j_bool(d.breaks_intent)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_evidence_report(r: domain.GatekeeperEvidenceReport) -> str {
+    let defs = "["
+    let first = true
+    for d in r.confirmed_defects {
+        if !first { defs.push(",") }
+        defs.push(encode_confirmed_defect(d))
+        first = false
+    }
+    defs.push("]")
+
+    let out = "{"
+    out.push("\"oneSafetyFact\":${j_str(r.one_safety_fact)},")
+    out.push("\"proofLevel\":${j_str(domain.evidence_level_to_wire(r.proof_level))},")
+    out.push("\"confirmedDefects\":$defs,")
+    out.push("\"filteredNitpickCount\":${r.filtered_nitpick_count},")
+    out.push("\"reproBeforeCommand\":${j_opt_str(r.repro_before_command)},")
+    out.push("\"reproBeforeExitCode\":${j_opt_i64(r.repro_before_exit_code)},")
+    out.push("\"reproAfterExitCode\":${j_opt_i64(r.repro_after_exit_code)},")
+    out.push("\"rolledBackHypotheses\":${j_str_array(r.rolled_back_hypotheses.view_of())},")
+    out.push("\"deslopStatus\":${j_str(domain.self_clean_status_to_wire(r.deslop_status))},")
+    out.push("\"noCommentsStatus\":${j_str(domain.self_clean_status_to_wire(r.no_comments_status))},")
+    out.push("\"architectSketch\":${j_opt_str(r.architect_sketch)},")
+    out.push("\"blastRadiusSummary\":${j_opt_str(r.blast_radius_summary)},")
+    out.push("\"generatedAt\":${r.generated_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_night_shift_predicate(p: domain.NightShiftPredicate) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(p.id)},")
+    out.push("\"description\":${j_str(p.description)},")
+    out.push("\"checkCommand\":${j_str(p.check_command)},")
+    out.push("\"targetCondition\":${j_str(p.target_condition)},")
+    out.push("\"met\":${j_bool(p.met)},")
+    out.push("\"lastCheckedAt\":${j_opt_i64(p.last_checked_at)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_night_shift_tsv_row(r: domain.NightShiftTsvRow) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(r.id)},")
+    out.push("\"factoryId\":${j_str(r.factory_id)},")
+    out.push("\"cardId\":${j_opt_str(r.card_id)},")
+    out.push("\"iteration\":${r.iteration},")
+    out.push("\"summary\":${j_str(r.summary)},")
+    out.push("\"predicateAdvanced\":${j_bool(r.predicate_advanced)},")
+    out.push("\"predicateMet\":${j_bool(r.predicate_met)},")
+    out.push("\"discardedItems\":${j_str(r.discarded_items)},")
+    out.push("\"ts\":${r.ts}")
+    out.push("}")
+    out
+}
+
+pub fn encode_verifier_skill_status(v: domain.VerifierSkillStatus) -> str {
+    let out = "{"
+    out.push("\"repoId\":${j_str(v.repo_id)},")
+    out.push("\"appName\":${j_str(v.app_name)},")
+    out.push("\"skillDir\":${j_str(v.skill_dir)},")
+    out.push("\"exists\":${j_bool(v.exists)},")
+    out.push("\"hasLaunch\":${j_bool(v.has_launch)},")
+    out.push("\"hasDoctor\":${j_bool(v.has_doctor)},")
+    out.push("\"hasDrive\":${j_bool(v.has_drive)},")
+    out.push("\"hasEvidence\":${j_bool(v.has_evidence)},")
+    out.push("\"hasCleanup\":${j_bool(v.has_cleanup)},")
+    out.push("\"featureMapFiles\":${j_str_array(v.feature_map_files.view_of())},")
+    out.push("\"missingSections\":${j_str_array(v.missing_sections.view_of())},")
+    out.push("\"lastAuditedAt\":${j_opt_i64(v.last_audited_at)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_staging_evidence(e: domain.StagingEvidence) -> str {
+    let out = "{"
+    out.push("\"mode\":${j_str(domain.staging_mode_to_wire(e.mode))},")
+    out.push("\"hypothesisStatement\":${j_opt_str(e.hypothesis_statement)},")
+    out.push("\"sunkCostAssetsAtRisk\":${j_str_array(e.sunk_cost_assets_at_risk.view_of())},")
+    out.push("\"externalBlockerRef\":${j_opt_str(e.external_blocker_ref)},")
+    out.push("\"rationale\":${j_str(e.rationale)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_decision_fork_option(o: domain.DecisionForkOption) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(o.id)},")
+    out.push("\"label\":${j_str(o.label)},")
+    out.push("\"labelZh\":${j_opt_str(o.label_zh)},")
+    out.push("\"summary\":${j_str(o.summary)},")
+    out.push("\"summaryZh\":${j_opt_str(o.summary_zh)},")
+    out.push("\"blastRadius\":${j_str(o.blast_radius)},")
+    out.push("\"sunkCostImpact\":${j_str(o.sunk_cost_impact)},")
+    out.push("\"actionKind\":${j_str(o.action_kind)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_decision_fork_card(c: domain.DecisionForkCard) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(c.id)},")
+    out.push("\"factoryId\":${j_str(c.factory_id)},")
+    out.push("\"cardId\":${j_opt_str(c.card_id)},")
+    out.push("\"kind\":${j_str(domain.decision_fork_kind_to_wire(c.kind))},")
+    out.push("\"title\":${j_str(c.title)},")
+    out.push("\"titleZh\":${j_opt_str(c.title_zh)},")
+    out.push("\"summary\":${j_str(c.summary)},")
+    out.push("\"summaryZh\":${j_opt_str(c.summary_zh)},")
+    out.push("\"blastRadius\":${j_str(c.blast_radius)},")
+    out.push("\"sunkCostRisk\":${j_str(c.sunk_cost_risk)},")
+    out.push("\"options\":[${encode_decision_fork_option(c.option_a)},${encode_decision_fork_option(c.option_b)}],")
+    out.push("\"status\":${j_str(domain.decision_fork_status_to_wire(c.status))},")
+    out.push("\"chosenOptionId\":${j_opt_str(c.chosen_option_id)},")
+    out.push("\"resolvedAt\":${j_opt_i64(c.resolved_at)},")
+    out.push("\"createdAt\":${c.created_at}")
+    out.push("}")
+    out
+}
+
+/// Appends flat Card V2 fields (matching contracts/types.ts Card interface) into an open JSON object buffer.
+pub fn push_card_v2_fields(mut out: str, m: domain.CardV2Meta) {
+    let staging_ev_json = match m.staging_evidence {
+        .Some(ev) => encode_staging_evidence(ev)
+        .None => "null"
+    }
+    let report_json = match m.evidence_report {
+        .Some(rep) => encode_evidence_report(rep)
+        .None => "null"
+    }
+    push_comma_if_needed(mut out)
+    out.push("\"rigorTier\":${j_str(domain.rigor_tier_to_wire(m.rigor_tier))},")
+    out.push("\"effectiveRigorTier\":${j_str(domain.rigor_tier_to_wire(m.effective_rigor_tier))},")
+    out.push("\"rigorAutoEscalated\":${j_bool(m.rigor_auto_escalated)},")
+    out.push("\"rigorEscalationReason\":${j_opt_str(m.rigor_escalation_reason)},")
+    out.push("\"isBugFix\":${j_bool(m.is_bug_fix)},")
+    out.push("\"reproStatus\":${j_str(domain.repro_status_to_wire(m.repro_status))},")
+    out.push("\"arenaEnabled\":${j_bool(m.arena_enabled)},")
+    out.push("\"formalVerifyEnabled\":${j_bool(m.formal_verify_enabled)},")
+    out.push("\"titleZh\":${j_opt_str(m.title_zh)},")
+    out.push("\"descriptionZh\":${j_opt_str(m.description_zh)},")
+    out.push("\"translationStatus\":${j_str(domain.translation_status_to_wire(m.translation_status))},")
+    out.push("\"dependsOnCardIds\":${j_str_array(m.depends_on_card_ids.view_of())},")
+    out.push("\"dependencyLocked\":${j_bool(m.dependency_locked)},")
+    out.push("\"blockingUpstreamIds\":${j_str_array(m.blocking_upstream_ids.view_of())},")
+    out.push("\"requiresUserLock\":${j_bool(m.requires_user_lock)},")
+    out.push("\"lockedByUserAt\":${j_opt_i64(m.locked_by_user_at)},")
+    out.push("\"stagingMode\":${j_str(domain.staging_mode_to_wire(m.staging_mode))},")
+    out.push("\"stagingEvidence\":$staging_ev_json,")
+    out.push("\"evidenceReport\":$report_json")
+}
+
+/// Appends flat Factory V2 fields (matching contracts/types.ts Factory interface) into an open JSON object buffer.
+pub fn push_factory_v2_fields(mut out: str, m: domain.FactoryV2Meta) {
+    let pred_json = match m.night_shift_predicate {
+        .Some(p) => encode_night_shift_predicate(p)
+        .None => "null"
+    }
+    push_comma_if_needed(mut out)
+    out.push("\"defaultRigorTier\":${j_str(domain.rigor_tier_to_wire(m.default_rigor_tier))},")
+    out.push("\"nightShiftPredicate\":$pred_json")
+}
+
+/// Appends flat Repo V2 protectedBoundary field into an open JSON object buffer.
+pub fn push_repo_v2_fields(mut out: str, boundary: domain.ProtectedBoundaryConfig) {
+    push_comma_if_needed(mut out)
+    out.push("\"protectedBoundary\":${encode_protected_boundary(boundary)}")
+}
+
+// --- JSON Decoders ---
+
+priv fn parse_str_array_from_cursor(arr_c: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = arr_c
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            if (try el.as_str()) is .Ok(s) {
+                out.push(s)
+            }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn parse_str_array_field(body: [u8], key: str) -> Vec<str> {
+    let c = std.json.Cursor.new(body)
+    let opt = c.opt_field(key) ?? .None
+    if opt is .Some(arr_c) {
+        parse_str_array_from_cursor(arr_c)
+    } else {
+        []
+    }
+}
+
+priv fn parse_protected_boundary_cursor(cur: std.json.Cursor) -> domain.ProtectedBoundaryConfig {
+    let paths: Vec<str> = if (cur.opt_field("protectedPaths") ?? .None) is .Some(arr_c) {
+        parse_str_array_from_cursor(arr_c)
+    } else {
+        []
+    }
+    let online_compat = cur.bool_or("onlineCompatRequired", false) ?? false
+    domain.ProtectedBoundaryConfig {
+        protected_paths: paths,
+        online_compat_required: online_compat,
+    }
+}
+
+/// Parses ProtectedBoundaryConfig from either a top-level object or a nested `"protectedBoundary"` field.
+pub fn parse_protected_boundary(body: [u8]) -> domain.ProtectedBoundaryConfig {
+    let root = std.json.Cursor.new(body)
+    if (root.opt_field("protectedBoundary") ?? .None) is .Some(sub) {
+        return parse_protected_boundary_cursor(sub)
+    }
+    parse_protected_boundary_cursor(root)
+}
+
+priv fn parse_staging_evidence_cursor(
+    cur: std.json.Cursor,
+    outer_mode_wire: Option<str>,
+) -> domain.StagingEvidence {
+    let mode_str = cur.opt_str("mode") ?? .None
+    let mode: domain.StagingMode = match mode_str {
+        .Some(s) => domain.staging_mode_from_wire(s)
+        .None => match outer_mode_wire {
+            .Some(s) => domain.staging_mode_from_wire(s)
+            .None => .ShipComplete
+        }
+    }
+    let hyp = cur.opt_str("hypothesisStatement") ?? .None
+    let assets: Vec<str> = if (cur.opt_field("sunkCostAssetsAtRisk") ?? .None) is .Some(arr_c) {
+        parse_str_array_from_cursor(arr_c)
+    } else {
+        []
+    }
+    let blocker = cur.opt_str("externalBlockerRef") ?? .None
+    let rationale = cur.str_or("rationale", "") ?? ""
+    domain.StagingEvidence {
+        mode,
+        hypothesis_statement: hyp,
+        sunk_cost_assets_at_risk: assets,
+        external_blocker_ref: blocker,
+        rationale,
+    }
+}
+
+/// Parses StagingEvidence from either a nested `"stagingEvidence"` object or a top-level payload.
+pub fn parse_staging_evidence(body: [u8]) -> Option<domain.StagingEvidence> {
+    let root = std.json.Cursor.new(body)
+    let outer_mode = root.opt_str("stagingMode") ?? .None
+    let field_opt = root.get_field("stagingEvidence") ?? .None
+    if field_opt is .Some(sub) {
+        if (try sub.kind()) is .Ok(.Null) {
+            return .None
+        }
+        return .Some(parse_staging_evidence_cursor(sub, outer_mode))
+    }
+
+    let has_top = (root.opt_str("rationale") ?? .None).is_some()
+        || (root.opt_str("hypothesisStatement") ?? .None).is_some()
+        || (root.opt_str("externalBlockerRef") ?? .None).is_some()
+        || (root.opt_field("sunkCostAssetsAtRisk") ?? .None).is_some()
+    if has_top {
+        return .Some(parse_staging_evidence_cursor(root, outer_mode))
+    }
+    .None
+}
+
+priv fn parse_night_shift_predicate_cursor(cur: std.json.Cursor) -> domain.NightShiftPredicate {
+    let id = cur.str_or("id", "") ?? ""
+    let description = cur.str_or("description", "") ?? ""
+    let check_command = cur.str_or("checkCommand", "") ?? ""
+    let target_condition = cur.str_or("targetCondition", "") ?? ""
+    let met = cur.bool_or("met", false) ?? false
+    let last_checked_at = cur.opt_i64("lastCheckedAt") ?? .None
+    domain.NightShiftPredicate {
+        id,
+        description,
+        check_command,
+        target_condition,
+        met,
+        last_checked_at,
+    }
+}
+
+/// Parses NightShiftPredicate from either a nested `"nightShiftPredicate"` object or a top-level payload.
+pub fn parse_night_shift_predicate(body: [u8]) -> Option<domain.NightShiftPredicate> {
+    let root = std.json.Cursor.new(body)
+    let field_opt = root.get_field("nightShiftPredicate") ?? .None
+    if field_opt is .Some(sub) {
+        if (try sub.kind()) is .Ok(.Null) {
+            return .None
+        }
+        return .Some(parse_night_shift_predicate_cursor(sub))
+    }
+
+    let has_top = (root.opt_str("description") ?? .None).is_some()
+        || (root.opt_str("checkCommand") ?? .None).is_some()
+        || (root.opt_str("targetCondition") ?? .None).is_some()
+    if has_top {
+        return .Some(parse_night_shift_predicate_cursor(root))
+    }
+    .None
+}
+
+priv fn parse_confirmed_defects_array(arr_c: std.json.Cursor) -> Vec<domain.ConfirmedDefect> {
+    let out: Vec<domain.ConfirmedDefect> = []
+    let cur = arr_c
+    let idx: u64 = 1u64
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            let id = el.str_or("id", "def_$idx") ?? "def_$idx"
+            let title = el.str_or("title", "") ?? ""
+            let command = el.str_or("command", "") ?? ""
+            let output_snippet = el.str_or("outputSnippet", "") ?? ""
+            let severity = el.str_or("severity", "medium") ?? "medium"
+            let breaks_intent = el.bool_or("breaksIntent", false) ?? false
+            out.push(domain.ConfirmedDefect {
+                id,
+                title,
+                command,
+                output_snippet,
+                severity,
+                breaks_intent,
+            })
+            idx += 1u64
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// Parses ConfirmedDefect list from either a `"confirmedDefects"` field or a top-level JSON array.
+pub fn parse_confirmed_defects(body: [u8]) -> Vec<domain.ConfirmedDefect> {
+    let root = std.json.Cursor.new(body)
+    if (try root.kind()) is .Ok(.Array) {
+        return parse_confirmed_defects_array(root)
+    }
+    if (root.opt_field("confirmedDefects") ?? .None) is .Some(arr_c) {
+        return parse_confirmed_defects_array(arr_c)
+    }
+    []
+}
+
+pub fn parse_decision_fork_options(body: [u8]) -> Option<(domain.DecisionForkOption, domain.DecisionForkOption)> {
+    let root = std.json.Cursor.new(body)
+    let opt = root.opt_field("options") ?? .None
+    let .Some(arr_c) = opt else {
+        return .None
+    }
+    let cur = arr_c
+    let parsed: Vec<domain.DecisionForkOption> = []
+    let idx: u64 = 0u64
+    while idx < 2u64 {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            let default_id = if idx == 0u64 { "option_a" } else { "option_b" }
+            let id = el.str_or("id", default_id) ?? default_id
+            let label = el.str_or("label", "") ?? ""
+            let label_zh = el.opt_str("labelZh") ?? .None
+            let summary = el.str_or("summary", "") ?? ""
+            let summary_zh = el.opt_str("summaryZh") ?? .None
+            let blast_radius = el.str_or("blastRadius", "") ?? ""
+            let sunk_cost_impact = el.str_or("sunkCostImpact", "") ?? ""
+            let action_kind = el.str_or("actionKind", "refactor_within_boundary") ?? "refactor_within_boundary"
+            parsed.push(domain.DecisionForkOption {
+                id,
+                label,
+                label_zh,
+                summary,
+                summary_zh,
+                blast_radius,
+                sunk_cost_impact,
+                action_kind,
+            })
+            idx += 1u64
+        } else {
+            break
+        }
+    }
+    if parsed.len() == 2u64 {
+        let a = parsed[0].clone()
+        let b = parsed[1].clone()
+        .Some((a, b))
+    } else {
+        .None
+    }
+}

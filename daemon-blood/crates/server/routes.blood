@@ -639,12 +639,12 @@ fn encode_card_detail(mut st: DaemonState, card: domain.Card) -> str needs { std
         af = false
     }
     aud_json.push("]")
-    "{\"card\":${encode_card(card)},\"artifacts\":$arts_json,\"breakerReport\":$breaker_json,\"diffPatch\":${j_str(diff_patch)},\"runs\":$runs_json,\"auditEvents\":$aud_json}"
+    "{\"card\":${encode_card_v2(mut st, card)},\"artifacts\":$arts_json,\"breakerReport\":$breaker_json,\"diffPatch\":${j_str(diff_patch)},\"runs\":$runs_json,\"auditEvents\":$aud_json}"
 }
 
 fn encode_factory_detail(mut st: DaemonState, f: domain.Factory) -> str needs { std.sys.Fs } {
     let repo_json = if (db.get_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo) {
-        encode_repo(repo)
+        encode_repo_v2(mut st, repo)
     } else {
         "null"
     }
@@ -653,7 +653,7 @@ fn encode_factory_detail(mut st: DaemonState, f: domain.Factory) -> str needs { 
     let cf = true
     for c in cards {
         if !cf { cj.push(",") }
-        cj.push(encode_card(c))
+        cj.push(encode_card_v2(mut st, c))
         cf = false
     }
     cj.push("]")
@@ -671,7 +671,7 @@ fn encode_factory_detail(mut st: DaemonState, f: domain.Factory) -> str needs { 
     let ruf = true
     for ru in rules {
         if !ruf { rule_j.push(",") }
-        rule_j.push(encode_rule(ru))
+        rule_j.push(encode_rule_v2(mut st, ru))
         ruf = false
     }
     rule_j.push("]")
@@ -684,7 +684,8 @@ fn encode_factory_detail(mut st: DaemonState, f: domain.Factory) -> str needs { 
         mf = false
     }
     mj.push("]")
-    "{\"factory\":${encode_factory(f)},\"repo\":$repo_json,\"cards\":$cj,\"activeRuns\":$rj,\"memoryRules\":$rule_j,\"leadMessages\":$mj}"
+    let v2_extra = factory_detail_v2_extra_fields(mut st, f)
+    "{\"factory\":${encode_factory_v2(mut st, f)},\"repo\":$repo_json,\"cards\":$cj,\"activeRuns\":$rj,\"memoryRules\":$rule_j,\"leadMessages\":$mj$v2_extra}"
 }
 
 fn handle_approve_all(mut st: DaemonState, factory_id: Option<str>) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -734,6 +735,10 @@ pub fn dispatch_http(
         return json_err(404, "not_found", "Unknown route: $path")
     }
     let s1 = segs[1]
+
+    if dispatch_v2_http(mut st, method, segs.view_of(), body) is .Some(v2_resp) {
+        return v2_resp
+    }
 
     // GET /v1/health
     if method == "GET" && segs.len() == 2 && s1 == "health" {
@@ -834,7 +839,7 @@ pub fn dispatch_http(
                 fj.push(",")
                 lj.push(",")
             }
-            fj.push(encode_factory(f_out))
+            fj.push(encode_factory_v2(mut st, f_out))
             let color = lead_avatar_color(norm_av)
             let ac = f_out.spec.roles.len()
             total_agents += ac
@@ -850,7 +855,7 @@ pub fn dispatch_http(
         let rf = true
         for r in repos {
             if !rf { rj.push(",") }
-            rj.push(encode_repo(r))
+            rj.push(encode_repo_v2(mut st, r))
             rf = false
         }
         rj.push("]")
@@ -886,7 +891,7 @@ pub fn dispatch_http(
             let first = true
             for r in repos {
                 if !first { out.push(",") }
-                out.push(encode_repo(r))
+                out.push(encode_repo_v2(mut st, r))
                 first = false
             }
             out.push("]")
@@ -962,8 +967,9 @@ pub fn dispatch_http(
             }
             let save_res = try db.upsert_repo(mut st.store, repo)
             if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
+            persist_repo_boundary_from_body(mut st, repo.id, body)
             record_audit(mut st, "repo", repo.id, "created", "human", "Registered repo ${repo.name} (${repo.root_path})")
-            return json_ok(encode_repo(repo))
+            return json_ok(encode_repo_v2(mut st, repo))
         }
         if method == "PATCH" && segs.len() == 3 {
             let rid = segs[2]
@@ -1009,7 +1015,8 @@ pub fn dispatch_http(
                 }
                 let save_res = try db.upsert_repo(mut st.store, updated)
                 if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
-                return json_ok(encode_repo(updated))
+                persist_repo_boundary_from_body(mut st, updated.id, body)
+                return json_ok(encode_repo_v2(mut st, updated))
             }
             return json_err(404, "not_found", "Repo not found: $rid")
         }
@@ -1030,7 +1037,7 @@ pub fn dispatch_http(
             let first = true
             for f in facs {
                 if !first { out.push(",") }
-                out.push(encode_factory(f))
+                out.push(encode_factory_v2(mut st, f))
                 first = false
             }
             out.push("]")
@@ -1088,8 +1095,9 @@ pub fn dispatch_http(
             }
             let save_res = try db.upsert_factory(mut st.store, f)
             if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
+            persist_factory_v2_from_body(mut st, f.id, body)
             emit_ws(mut st, "factory.metrics", "{\"factoryId\":${j_str(f.id)},\"status\":\"idle\"}")
-            return json_ok(encode_factory(f))
+            return json_ok(encode_factory_v2(mut st, f))
         }
         if segs.len() == 3 {
             let fid = segs[2]
@@ -1131,7 +1139,8 @@ pub fn dispatch_http(
                         created_at: f.created_at,
                     }
                     let _ = try db.upsert_factory(mut st.store, updated)
-                    return json_ok(encode_factory(updated))
+                    persist_factory_v2_from_body(mut st, updated.id, body)
+                    return json_ok(encode_factory_v2(mut st, updated))
                 }
                 return json_err(404, "not_found", "Factory not found: $fid")
             }
@@ -1141,13 +1150,20 @@ pub fn dispatch_http(
             let sub = segs[3]
             if method == "POST" && (sub == "start" || sub == "pause" || sub == "resume") {
                 if (db.get_factory(mut st.store, fid) ?? .None) is .Some(f) {
+                    if sub != "pause" && f.preset == .NightShift {
+                        let f_meta = db.load_factory_v2_meta(mut st.store, fid) ?? domain.default_factory_v2_meta(fid)
+                        match domain.validate_night_shift_entry(f_meta.night_shift_predicate) {
+                            .Ok(_) => ()
+                            .Err(te) => return json_err(422, te.code, te.message)
+                        }
+                    }
                     let new_status = if sub == "pause" { domain.FactoryStatus.Paused } else { domain.FactoryStatus.Running }
                     let activity = if sub == "pause" { "Paused by operator" } else { "Monitoring worktrees & proof queue" }
                     f.status = new_status
                     f.active_activity = activity
                     let _ = try db.upsert_factory(mut st.store, f)
                     emit_ws(mut st, "factory.metrics", "{\"factoryId\":${j_str(fid)},\"status\":${j_str(domain.factory_status_to_wire(new_status))}}")
-                    return json_ok(encode_factory(f))
+                    return json_ok(encode_factory_v2(mut st, f))
                 }
                 return json_err(404, "not_found", "Factory not found: $fid")
             }
@@ -1175,7 +1191,7 @@ pub fn dispatch_http(
                     let first = true
                     for c in cards {
                         if !first { out.push(",") }
-                        out.push(encode_card(c))
+                        out.push(encode_card_v2(mut st, c))
                         first = false
                     }
                     out.push("]")
@@ -1186,15 +1202,20 @@ pub fn dispatch_http(
                     if f_opt is .Some(f) {
                         let title = json_str_or(body, "title", "").trim().clone()
                         if title.is_empty() { return json_err(400, "invalid_request", "title is required") }
+                        let desc = json_str_or(body, "description", "")
+                        let card_id = next_id(mut st, "card")
+                        if check_card_create_v2_guards(mut st, fid, card_id, title, desc, body) is .Some(err_resp) {
+                            return err_resp
+                        }
                         let seq = db.next_card_seq(mut st.store, fid) ?? 1
                         let now = now_ms()
                         let card = domain.Card {
-                            id: next_id(mut st, "card"),
+                            id: card_id,
                             factory_id: fid.clone(),
                             repo_id: f.repo_id.clone(),
                             seq_number: seq,
                             title: title.clone(),
-                            description: json_str_or(body, "description", ""),
+                            description: desc,
                             column_state: .Planned,
                             assigned_role: json_opt_str(body, "assignedRole"),
                             worktree_path: .None,
@@ -1217,9 +1238,11 @@ pub fn dispatch_http(
                             updated_at: now,
                         }
                         let _ = try db.upsert_card(mut st.store, card)
+                        persist_new_card_v2_meta(mut st, fid, card, body)
                         record_audit(mut st, "card", card.id, "created", "human", title)
-                        emit_ws(mut st, "card.created", encode_card(card))
-                        return json_ok(encode_card(card))
+                        let card_json = encode_card_v2(mut st, card)
+                        emit_ws(mut st, "card.created", card_json)
+                        return json_ok(card_json)
                     }
                     return json_err(404, "not_found", "Factory not found: $fid")
                 }
@@ -1244,6 +1267,11 @@ pub fn dispatch_http(
         if method == "PATCH" && segs.len() == 3 {
             if (db.get_card(mut st.store, cid) ?? .None) is .Some(c) {
                 let new_col = domain.column_state_from_wire(json_str_or(body, "columnState", domain.column_state_to_wire(c.column_state)))
+                if new_col == .Building || new_col == .Proving || new_col == .NeedsYou || new_col == .Merged {
+                    if check_card_start_lock(mut st, cid) is .Some(lock_resp) {
+                        return lock_resp
+                    }
+                }
                 let new_risk = domain.risk_level_from_wire(json_str_or(body, "riskLevel", domain.risk_level_to_wire(c.risk_level)))
                 let new_reasons = json_str_vec(body, "riskReasons") ?? c.risk_reasons
                 let wt_opt: Option<str> = if json_opt_str(body, "worktreePath") is .Some(v) { .Some(v) } else { c.worktree_path }
@@ -1304,15 +1332,18 @@ pub fn dispatch_http(
                     updated.gatekeeper_notes = .Some(gk_notes)
                 }
                 let _ = try db.upsert_card(mut st.store, updated)
+                if update_card_v2_from_body(mut st, updated, body) is .Some(v2_err) {
+                    return v2_err
+                }
                 if new_col != c.column_state {
                     emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(domain.column_state_to_wire(c.column_state))},\"to\":${j_str(domain.column_state_to_wire(new_col))}}")
                     if new_col == .NeedsYou {
                         emit_ws(mut st, "approval.requested", "{\"cardId\":${j_str(cid)},\"factoryId\":${j_str(updated.factory_id)},\"title\":${j_str(updated.title)},\"riskLevel\":${j_str(domain.risk_level_to_wire(updated.risk_level))},\"riskReasons\":${j_str_array(updated.risk_reasons.view_of())}}")
                     }
                 } else {
-                    emit_ws(mut st, "card.updated", encode_card(updated))
+                    emit_ws(mut st, "card.updated", encode_card_v2(mut st, updated))
                 }
-                return json_ok(encode_card(updated))
+                return json_ok(encode_card_v2(mut st, updated))
             }
             return json_err(404, "not_found", "Card not found: $cid")
         }
@@ -1324,7 +1355,7 @@ pub fn dispatch_http(
                     let explicit = json_bool_or(body, "explicitRedlineConfirm", false)
                     let (merged_opt, err_opt) = merge_single_card(mut st, card, "human", explicit, false)
                     if merged_opt is .Some(updated) {
-                        return json_ok(encode_card(updated))
+                        return json_ok(encode_card_v2(mut st, updated))
                     }
                     if err_opt is .Some((status, code, msg)) {
                         return json_err(status, code, msg)
@@ -1365,17 +1396,19 @@ pub fn dispatch_http(
                     record_audit(mut st, "card", cid, "rejected", "human", feedback)
                     emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(domain.column_state_to_wire(card.column_state))},\"to\":\"building\"}")
                     if !feedback.is_empty() {
-                        let _ = try evaluate_and_persist_rule(
+                        let sk = if card.retry_count + 1 >= 2 { domain.RuleSourceKind.ConsecutiveRework } else { domain.RuleSourceKind.HumanReject }
+                        let _ = evaluate_rule_v2(
                             mut st,
                             .Some(card.repo_id),
                             .Some(card.factory_id),
                             .Some(card.id),
                             feedback,
                             .Some("AGENTS.md"),
-                            "human_reject",
+                            if sk == .ConsecutiveRework { "consecutive_rework" } else { "human_reject" },
+                            sk,
                         )
                     }
-                    return json_ok(encode_card(updated))
+                    return json_ok(encode_card_v2(mut st, updated))
                 }
                 if action == "rollback" {
                     if card.reverted {
@@ -1418,10 +1451,18 @@ pub fn dispatch_http(
                     card.updated_at = now_ms()
                     let _ = try db.upsert_card(mut st.store, card)
                     record_audit(mut st, "card", cid, "rollback", "human", details)
-                    emit_ws(mut st, "card.updated", encode_card(card))
-                    return json_ok(encode_card(card))
+                    let rb_reason = json_str_or(body, "reason", "").trim().clone()
+                    if !rb_reason.is_empty() {
+                        let _ = evaluate_rule_v2(mut st, .Some(card.repo_id.clone()), .Some(card.factory_id.clone()), .Some(card.id.clone()), rb_reason, .Some("AGENTS.md"), "post_merge_rollback", .PostMergeRollback)
+                    }
+                    let card_json = encode_card_v2(mut st, card)
+                    emit_ws(mut st, "card.updated", card_json)
+                    return json_ok(card_json)
                 }
                 if action == "sandbox" || action == "worktree" {
+                    if check_card_start_lock(mut st, cid) is .Some(lock_resp) {
+                        return lock_resp
+                    }
                     if (db.get_repo(mut st.store, card.repo_id) ?? .None) is .Some(repo) {
                         if repo.workspace_kind == .GitRepo {
                             let wt_path = std.path.join(st.data_dir, "worktrees/${card.id}")
@@ -1440,7 +1481,7 @@ pub fn dispatch_http(
                             let _ = try db.upsert_card(mut st.store, card)
                             record_audit(mut st, "card", cid, "worktree_created", "daemon", "Created git worktree at ${card.worktree_path ?? ""}")
                             emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":\"planned\",\"to\":\"building\"}")
-                            return json_ok(encode_card(card))
+                            return json_ok(encode_card_v2(mut st, card))
                         } else {
                             let sb_path = std.path.join(st.data_dir, "sandboxes/${card.id}")
                             let sb_res = try git_ops.create_apfs_sandbox(repo.root_path, sb_path)
@@ -1456,7 +1497,7 @@ pub fn dispatch_http(
                             let _ = try db.upsert_card(mut st.store, card)
                             record_audit(mut st, "card", cid, "sandbox_created", "daemon", "Created APFS CoW sandbox at ${card.worktree_path ?? ""}")
                             emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":\"planned\",\"to\":\"building\"}")
-                            return json_ok(encode_card(card))
+                            return json_ok(encode_card_v2(mut st, card))
                         }
                     }
                     return json_err(404, "not_found", "Repo not found")
@@ -1503,8 +1544,9 @@ pub fn dispatch_http(
                     card.updated_at = now_ms()
                     let _ = try db.upsert_card(mut st.store, card)
                     record_audit(mut st, "card", cid, "external_staged", "daemon", "Staged external $op for ${staged.target_path}")
-                    emit_ws(mut st, "card.updated", encode_card(card))
-                    return json_ok(encode_card(card))
+                    let card_json = encode_card_v2(mut st, card)
+                    emit_ws(mut st, "card.updated", card_json)
+                    return json_ok(card_json)
                 }
                 if action == "scan-redlines" {
                     let .Some(repo) = (db.get_repo(mut st.store, card.repo_id) ?? .None) else {
@@ -1557,6 +1599,8 @@ pub fn dispatch_http(
                         return json_err(400, "no_worktree", "Card has no worktree or sandbox attached")
                     }
                     let (gk_st, gk_notes, _eng) = run_gatekeeper_audit(st, card, "codex", .None)
+                    let diff_for_compat = load_diff_patch_for_card(mut st, card)
+                    let (_compat_scan, _fork_opt) = apply_compat_scan_and_fork(mut st, repo, mut card, [], diff_for_compat)
                     card.gatekeeper_status = .Some(gk_st)
                     card.gatekeeper_notes = .Some(gk_notes)
                     card.column_state = .NeedsYou
@@ -1564,7 +1608,7 @@ pub fn dispatch_http(
                     let _ = try db.upsert_card(mut st.store, card)
                     emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"to\":\"needs_you\"}")
                     emit_ws(mut st, "approval.requested", "{\"cardId\":${j_str(cid)},\"factoryId\":${j_str(card.factory_id)},\"title\":${j_str(card.title)},\"riskLevel\":${j_str(domain.risk_level_to_wire(card.risk_level))},\"riskReasons\":${j_str_array(card.risk_reasons.view_of())}}")
-                    return json_ok(encode_card(card))
+                    return json_ok(encode_card_v2(mut st, card))
                 }
                 if action == "artifacts" {
                     let file_path = json_str_or(body, "filePath", "")
@@ -1661,9 +1705,10 @@ pub fn dispatch_http(
                 updated_at: now,
             }
             let _ = try db.upsert_card(mut st.store, card)
-            emit_ws(mut st, "card.created", encode_card(card))
+            let card_json = encode_card_v2(mut st, card)
+            emit_ws(mut st, "card.created", card_json)
             if !first { created_json.push(",") }
-            created_json.push(encode_card(card))
+            created_json.push(card_json)
             first = false
             count += 1
         }
@@ -1762,11 +1807,11 @@ pub fn dispatch_http(
                     }
                 }
                 if !af { auto_merged.push(",") }
-                auto_merged.push("{\"card\":${encode_card(c)},\"proofArtifactId\":${j_opt_str(pid_opt)},\"proofStreamUrl\":${j_opt_str(purl_opt)}}")
+                auto_merged.push("{\"card\":${encode_card_v2(mut st, c)},\"proofArtifactId\":${j_opt_str(pid_opt)},\"proofStreamUrl\":${j_opt_str(purl_opt)}}")
                 af = false
             } else if c.column_state == .NeedsYou && c.risk_level == .HighRedline {
                 if !pf { pending_redlines.push(",") }
-                pending_redlines.push(encode_card(c))
+                pending_redlines.push(encode_card_v2(mut st, c))
                 pf = false
             }
         }
@@ -1778,14 +1823,15 @@ pub fn dispatch_http(
         for ru in all_rules {
             if ru.status == .Pending && ru.verdict == .NeedsYou {
                 if !rf { pending_rules.push(",") }
-                pending_rules.push(encode_rule(ru))
+                pending_rules.push(encode_rule_v2(mut st, ru))
                 rf = false
             } else if ru.verdict == .Reject {
                 rejected_noise += 1
             }
         }
         pending_rules.push("]")
-        return json_ok("{\"autoMerged\":$auto_merged,\"pendingRedlines\":$pending_redlines,\"pendingRules\":$pending_rules,\"rejectedNoiseCount\":$rejected_noise,\"generatedAt\":${now_ms()}}")
+        let v2_briefing = morning_briefing_v2_extra_fields(mut st)
+        return json_ok("{\"autoMerged\":$auto_merged,\"pendingRedlines\":$pending_redlines,\"pendingRules\":$pending_rules,\"rejectedNoiseCount\":$rejected_noise$v2_briefing,\"generatedAt\":${now_ms()}}")
     }
 
     // --- Rule Steward ---
@@ -1798,7 +1844,7 @@ pub fn dispatch_http(
             let first = true
             for ru in rules {
                 if !first { out.push(",") }
-                out.push(encode_rule(ru))
+                out.push(encode_rule_v2(mut st, ru))
                 first = false
             }
             out.push("]")
@@ -1811,10 +1857,11 @@ pub fn dispatch_http(
             let source_card = json_opt_str(body, "sourceCardId")
             let target_file = json_opt_str(body, "targetFile")
             let ctx = json_str_or(body, "context", "")
-            let res = try evaluate_and_persist_rule(mut st, repo_id, fid, source_card, rule_text, target_file, ctx)
+            let sk = decode_rule_source_kind(body, .Manual)
+            let res = evaluate_rule_v2(mut st, repo_id, fid, source_card, rule_text, target_file, ctx, sk)
             match res {
-                .Ok(rule) => return json_ok(encode_rule(rule))
-                .Err(e) => return json_err(500, "db_error", e.message)
+                .Ok((rule, meta)) => return json_ok(encode_rule_with_v2(rule, meta))
+                .Err((status, code, msg)) => return json_err(status, code, msg)
             }
         }
         if method == "POST" && segs.len() == 4 {
@@ -1822,10 +1869,18 @@ pub fn dispatch_http(
             let action = segs[3]
             if (db.get_rule(mut st.store, rule_id) ?? .None) is .Some(ru) {
                 if action == "approve" {
+                    let r_meta = db.load_rule_v2_meta(mut st.store, rule_id) ?? domain.default_rule_v2_meta(rule_id)
+                    let text_en = match r_meta.canonical_en {
+                        .Some(ce) => if !ce.trim().is_empty() { ce.trim().clone() } else { ru.rule_text.clone() }
+                        .None => ru.rule_text.clone()
+                    }
+                    if domain.check_rule_safety_floor(text_en, text_en) is .Some(safety_reason) {
+                        return json_err(422, "rule_safety_rejected", safety_reason)
+                    }
                     if ru.target_file is .Some(tf) {
                         if ru.repo_id is .Some(rid) {
                             if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
-                                if (try git_ops.apply_rule_to_file(repo.root_path, tf, ru.id, ru.rule_text)) is .Ok(patch) {
+                                if (try runners.apply_canonical_rule_en(repo.root_path, tf, ru.id, text_en)) is .Ok(patch) {
                                     ru.applied_patch = .Some(patch)
                                 }
                             }
@@ -1833,21 +1888,21 @@ pub fn dispatch_http(
                     }
                     ru.status = .Active
                     let _ = try db.upsert_rule(mut st.store, ru)
-                    record_audit(mut st, "rule", rule_id, "approved", "human", "Rule approved and applied")
-                    return json_ok(encode_rule(ru))
+                    record_audit(mut st, "rule", rule_id, "approved", "human", "Rule approved and applied (canonicalEn only)")
+                    return json_ok(encode_rule_v2(mut st, ru))
                 }
                 if action == "ignore" {
                     ru.status = .Rejected
                     let _ = try db.upsert_rule(mut st.store, ru)
                     record_audit(mut st, "rule", rule_id, "ignored", "human", "Rule ignored")
-                    return json_ok(encode_rule(ru))
+                    return json_ok(encode_rule_v2(mut st, ru))
                 }
                 if action == "undo" {
                     if ru.applied_patch is .Some(patch) {
                         if ru.target_file is .Some(tf) {
                             if ru.repo_id is .Some(rid) {
                                 if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
-                                    let _ = try git_ops.undo_rule_from_file(repo.root_path, tf, patch)
+                                    let _ = try runners.undo_canonical_rule_en(repo.root_path, tf, ru.id, patch)
                                 }
                             }
                         }
@@ -1855,7 +1910,7 @@ pub fn dispatch_http(
                     ru.status = .Reverted
                     let _ = try db.upsert_rule(mut st.store, ru)
                     record_audit(mut st, "rule", rule_id, "undo", "human", "Rule reverted from target file")
-                    return json_ok(encode_rule(ru))
+                    return json_ok(encode_rule_v2(mut st, ru))
                 }
             }
             return json_err(404, "not_found", "Rule not found: $rule_id")

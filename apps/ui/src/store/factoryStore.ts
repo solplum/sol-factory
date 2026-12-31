@@ -34,12 +34,15 @@ import type {
   BrowserFrameEvent,
   Card,
   CardDetailResponse,
+  CardTranslationReadyPayload,
   ColumnState,
   CreateCardRequest,
   CreateFactoryRequest,
   CreateRepoRequest,
   DaemonConnection,
   DashboardResponse,
+  DecisionForkCard,
+  DependenciesUnlockedPayload,
   EvaluateRuleRequest,
   Factory,
   FactoryDetailResponse,
@@ -49,12 +52,20 @@ import type {
   MemoryRule,
   MemoryRuleVerdictPayload,
   MorningBriefingResponse,
+  NightShiftPredicate,
+  NightShiftTsvRow,
   ProofReadyPayload,
+  ProseFatAuditResponse,
+  ProtectedBoundaryConfig,
   RedlineConfig,
+  Repo,
   RoleRoutingConfig,
+  StagingEvidence,
+  StagingMode,
   TerminalChunkPayload,
   ThemeSummary,
   ToastItem,
+  VerifierSkillStatus,
   WsEnvelope,
 } from '@/types';
 
@@ -216,6 +227,80 @@ export function applyWsEnvelopeToFactoryDetail(
         memoryRules: [nextRule, ...detail.memoryRules],
       };
     }
+    case 'card.dependencies_unlocked': {
+      const payload = envelope.payload as DependenciesUnlockedPayload;
+      if (!payload) return detail;
+      const unlockedSet = new Set(payload.unlockedCardIds ?? []);
+      let changed = false;
+      const cards = detail.cards.map((card) => {
+        const isUnlocked = unlockedSet.has(card.id);
+        const hasUpstream = card.blockingUpstreamIds?.includes(payload.upstreamCardId) ?? false;
+        if (!isUnlocked && !hasUpstream) return card;
+        changed = true;
+        const nextBlockers = (card.blockingUpstreamIds ?? []).filter(
+          (id) => id !== payload.upstreamCardId,
+        );
+        return {
+          ...card,
+          blockingUpstreamIds: nextBlockers,
+          dependencyLocked: isUnlocked ? false : nextBlockers.length > 0,
+        };
+      });
+      return changed ? { ...detail, cards } : detail;
+    }
+    case 'decision.created': {
+      const decision = envelope.payload as DecisionForkCard;
+      if (!decision || decision.factoryId !== detail.factory.id) return detail;
+      const existing = detail.decisionCards ?? [];
+      if (existing.some((d) => d.id === decision.id)) {
+        return {
+          ...detail,
+          decisionCards: existing.map((d) => (d.id === decision.id ? decision : d)),
+        };
+      }
+      return {
+        ...detail,
+        decisionCards: [decision, ...existing],
+      };
+    }
+    case 'decision.resolved': {
+      const decision = envelope.payload as DecisionForkCard;
+      if (!decision || decision.factoryId !== detail.factory.id) return detail;
+      const existing = detail.decisionCards ?? [];
+      const found = existing.some((d) => d.id === decision.id);
+      return {
+        ...detail,
+        decisionCards: found
+          ? existing.map((d) => (d.id === decision.id ? decision : d))
+          : [decision, ...existing],
+      };
+    }
+    case 'night_shift.tsv_appended': {
+      const row = envelope.payload as NightShiftTsvRow;
+      if (!row || row.factoryId !== detail.factory.id) return detail;
+      const existing = detail.nightShiftTrail ?? [];
+      if (existing.some((r) => r.id === row.id)) return detail;
+      return {
+        ...detail,
+        nightShiftTrail: [...existing, row],
+      };
+    }
+    case 'card.translation_ready': {
+      const payload = envelope.payload as CardTranslationReadyPayload;
+      if (!payload?.cardId) return detail;
+      let changed = false;
+      const cards = detail.cards.map((card) => {
+        if (card.id !== payload.cardId) return card;
+        changed = true;
+        return {
+          ...card,
+          titleZh: payload.titleZh,
+          descriptionZh: payload.descriptionZh,
+          translationStatus: payload.translationStatus,
+        };
+      });
+      return changed ? { ...detail, cards } : detail;
+    }
     default:
       return detail;
   }
@@ -309,6 +394,8 @@ interface FactoryStoreState {
   rules: MemoryRule[];
   redlines: RedlineConfig | null;
   routing: RoleRoutingConfig | null;
+  verifierSkillByRepo: Record<string, VerifierSkillStatus>;
+  proseFatAudit: ProseFatAuditResponse | null;
   dataError: string | null;
 
   // Live transient WS state
@@ -364,6 +451,46 @@ interface FactoryStoreState {
   saveRedlines: (cfg: RedlineConfig) => Promise<void>;
   saveRouting: (cfg: RoleRoutingConfig) => Promise<void>;
   toggleNightShift: () => Promise<void>;
+
+  // V2 Intelligent Core Mutations
+  loadVerifierSkill: (repoId: string) => Promise<VerifierSkillStatus | null>;
+  updateProtectedBoundary: (repoId: string, config: ProtectedBoundaryConfig) => Promise<Repo | null>;
+  bootstrapVerifierSkill: (repoId: string, appName?: string) => Promise<VerifierSkillStatus | null>;
+  auditVerifierSkill: (repoId: string) => Promise<VerifierSkillStatus | null>;
+  lockUpstreamCard: (cardId: string) => Promise<{ card: Card; unlockedCardIds: string[] } | null>;
+  resolveDecisionFork: (
+    decisionId: string,
+    optionId: 'option_a' | 'option_b',
+  ) => Promise<DecisionForkCard | null>;
+  translateCard: (cardId: string, force?: boolean) => Promise<Card | null>;
+  createHardeningCard: (
+    ruleId: string,
+    factoryId: string,
+  ) => Promise<{ rule: MemoryRule; card: Card } | null>;
+  resolveRuleConflict: (
+    ruleId: string,
+    resolution: 'keep_new' | 'keep_existing' | 'merge',
+    merged?: { mergedCanonicalEn?: string; mergedDisplayZh?: string },
+  ) => Promise<MemoryRule | null>;
+  auditProseFat: (repoId: string, targetFile?: string) => Promise<ProseFatAuditResponse | null>;
+  trimProseFat: (
+    repoId: string,
+    linesToRemove: string[],
+    targetFile?: string,
+  ) => Promise<{ ok: boolean; removedCount: number; targetFile: string } | null>;
+  saveNightShiftPredicate: (
+    factoryId: string,
+    predicate: NightShiftPredicate,
+  ) => Promise<Factory | null>;
+  validateStaging: (
+    factoryId: string,
+    body: {
+      title: string;
+      description?: string;
+      stagingMode: StagingMode;
+      stagingEvidence?: StagingEvidence;
+    },
+  ) => Promise<{ allowed: boolean; code?: string; message?: string }>;
 
   // Toasts
   pushToast: (toast: Omit<ToastItem, 'id' | 'ts'>) => void;
@@ -449,6 +576,8 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   rules: [],
   redlines: null,
   routing: null,
+  verifierSkillByRepo: {},
+  proseFatAudit: null,
   dataError: null,
 
   browserFrames: {},
@@ -606,6 +735,74 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
           const nextFactoryDetail = applyWsEnvelopeToFactoryDetail(state.factoryDetail, envelope);
           if (nextDashboard !== state.dashboard || nextFactoryDetail !== state.factoryDetail) {
             set({ dashboard: nextDashboard, factoryDetail: nextFactoryDetail });
+          }
+
+          if (envelope.type === 'card.translation_ready') {
+            const payload = envelope.payload as CardTranslationReadyPayload;
+            if (state.cardDetail && state.cardDetail.card.id === payload.cardId) {
+              set({
+                cardDetail: {
+                  ...state.cardDetail,
+                  card: {
+                    ...state.cardDetail.card,
+                    titleZh: payload.titleZh,
+                    descriptionZh: payload.descriptionZh,
+                    translationStatus: payload.translationStatus,
+                  },
+                },
+              });
+            }
+          }
+
+          if (envelope.type === 'card.dependencies_unlocked') {
+            const payload = envelope.payload as DependenciesUnlockedPayload;
+            if (state.cardDetail && payload.unlockedCardIds?.includes(state.cardDetail.card.id)) {
+              const nextBlockers = (state.cardDetail.card.blockingUpstreamIds ?? []).filter(
+                (id) => id !== payload.upstreamCardId,
+              );
+              set({
+                cardDetail: {
+                  ...state.cardDetail,
+                  card: {
+                    ...state.cardDetail.card,
+                    blockingUpstreamIds: nextBlockers,
+                    dependencyLocked: false,
+                  },
+                },
+              });
+            }
+          }
+
+          if (envelope.type === 'decision.created' || envelope.type === 'decision.resolved') {
+            const decision = envelope.payload as DecisionForkCard;
+            if (state.briefing) {
+              const prev = state.briefing.pendingDecisions ?? [];
+              const nextDecisions =
+                decision.status === 'pending'
+                  ? [decision, ...prev.filter((d) => d.id !== decision.id)]
+                  : prev.filter((d) => d.id !== decision.id);
+              set({
+                briefing: {
+                  ...state.briefing,
+                  pendingDecisions: nextDecisions,
+                },
+              });
+            }
+          }
+
+          if (envelope.type === 'night_shift.tsv_appended') {
+            const row = envelope.payload as NightShiftTsvRow;
+            if (state.briefing) {
+              const prev = state.briefing.nightShiftTrail ?? [];
+              if (!prev.some((r) => r.id === row.id)) {
+                set({
+                  briefing: {
+                    ...state.briefing,
+                    nightShiftTrail: [...prev, row],
+                  },
+                });
+              }
+            }
           }
 
           if (
@@ -1189,5 +1386,297 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         detail: localizeError(get().locale, err),
       });
     }
+  },
+
+  loadVerifierSkill: async (repoId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const status = await api.getVerifierSkill(repoId);
+      set((s) => ({
+        verifierSkillByRepo: { ...s.verifierSkillByRepo, [repoId]: status },
+      }));
+      return status;
+    } catch {
+      return null;
+    }
+  },
+
+  updateProtectedBoundary: async (repoId, config) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const updated = await api.updateProtectedBoundary(repoId, config);
+      get().pushToast({ tone: 'success', title: tCurrent('toast.boundarySaved') });
+      await get().refreshDashboard();
+      if (get().selectedFactoryId) {
+        await get().refreshFactory(get().selectedFactoryId!);
+      }
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.boundarySaveFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  bootstrapVerifierSkill: async (repoId, appName) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const status = await api.bootstrapVerifierSkill(repoId, appName ? { appName } : {});
+      set((s) => ({
+        verifierSkillByRepo: { ...s.verifierSkillByRepo, [repoId]: status },
+        factoryDetail:
+          s.factoryDetail && s.factoryDetail.repo.id === repoId
+            ? { ...s.factoryDetail, verifierSkill: status }
+            : s.factoryDetail,
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.verifierBootstrapped') });
+      return status;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.verifierFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  auditVerifierSkill: async (repoId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const status = await api.auditVerifierSkill(repoId);
+      set((s) => ({
+        verifierSkillByRepo: { ...s.verifierSkillByRepo, [repoId]: status },
+        factoryDetail:
+          s.factoryDetail && s.factoryDetail.repo.id === repoId
+            ? { ...s.factoryDetail, verifierSkill: status }
+            : s.factoryDetail,
+      }));
+      get().pushToast({ tone: 'info', title: tCurrent('toast.verifierAudited') });
+      return status;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.verifierFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  lockUpstreamCard: async (cardId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const res = await api.lockUpstreamCard(cardId);
+      get().pushToast({
+        tone: 'success',
+        title: tCurrent('toast.upstreamLocked', { count: res.unlockedCardIds.length }),
+      });
+      await Promise.all([
+        get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+        get().selectedCardId === cardId ? get().openCard(cardId) : Promise.resolve(),
+      ]);
+      return res;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.upstreamLockFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  resolveDecisionFork: async (decisionId, optionId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const resolved = await api.resolveDecisionFork(decisionId, { optionId });
+      set((s) => ({
+        factoryDetail: s.factoryDetail
+          ? {
+              ...s.factoryDetail,
+              decisionCards: (s.factoryDetail.decisionCards ?? []).map((d) =>
+                d.id === decisionId ? resolved : d,
+              ),
+            }
+          : s.factoryDetail,
+        briefing: s.briefing
+          ? {
+              ...s.briefing,
+              pendingDecisions: (s.briefing.pendingDecisions ?? []).filter(
+                (d) => d.id !== decisionId,
+              ),
+            }
+          : s.briefing,
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.decisionResolved') });
+      return resolved;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.decisionResolveFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  translateCard: async (cardId, force = false) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const updated = await api.translateCard(cardId, { force });
+      set((s) => ({
+        factoryDetail: s.factoryDetail
+          ? {
+              ...s.factoryDetail,
+              cards: upsertCardInList(s.factoryDetail.cards, updated),
+            }
+          : s.factoryDetail,
+        cardDetail:
+          s.cardDetail && s.cardDetail.card.id === cardId
+            ? { ...s.cardDetail, card: updated }
+            : s.cardDetail,
+      }));
+      get().pushToast({ tone: 'success', title: tCurrent('toast.cardTranslated') });
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.cardTranslateFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  createHardeningCard: async (ruleId, factoryId) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const res = await api.createHardeningCard(ruleId, { factoryId });
+      get().pushToast({
+        tone: 'success',
+        title: tCurrent('toast.hardeningCardCreated', { title: res.card.title }),
+      });
+      await Promise.all([
+        get().refreshRules(),
+        get().selectedFactoryId === factoryId ? get().refreshFactory(factoryId) : Promise.resolve(),
+      ]);
+      return res;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.hardeningCardFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  resolveRuleConflict: async (ruleId, resolution, merged) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const updated = await api.resolveRuleConflict(ruleId, {
+        resolution,
+        ...merged,
+      });
+      get().pushToast({ tone: 'success', title: tCurrent('toast.ruleConflictResolved') });
+      await get().refreshRules();
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.ruleConflictFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  auditProseFat: async (repoId, targetFile) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const res = await api.auditProseFat(repoId, targetFile ? { targetFile } : {});
+      set({ proseFatAudit: res });
+      get().pushToast({
+        tone: 'info',
+        title: tCurrent('toast.fatAuditDone', { count: res.items.length }),
+      });
+      return res;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.fatAuditFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  trimProseFat: async (repoId, linesToRemove, targetFile) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const res = await api.trimProseFat(repoId, { targetFile, linesToRemove });
+      set((s) => ({
+        proseFatAudit: s.proseFatAudit
+          ? {
+              ...s.proseFatAudit,
+              items: s.proseFatAudit.items.filter((i) => !linesToRemove.includes(i.ruleLine)),
+            }
+          : null,
+      }));
+      get().pushToast({
+        tone: 'success',
+        title: tCurrent('toast.fatTrimDone', { count: res.removedCount }),
+      });
+      return res;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.fatTrimFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  saveNightShiftPredicate: async (factoryId, predicate) => {
+    const api = get().api;
+    if (!api) return null;
+    try {
+      const updated = await api.putNightShiftPredicate(factoryId, predicate);
+      get().pushToast({ tone: 'success', title: tCurrent('toast.predicateSaved') });
+      await Promise.all([
+        get().refreshFactory(factoryId),
+        get().refreshDashboard(),
+      ]);
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.predicateSaveFailed'),
+        detail: localizeError(get().locale, err),
+      });
+      throw err;
+    }
+  },
+
+  validateStaging: async (factoryId, body) => {
+    const api = get().api;
+    if (!api) throw new Error(tCurrent('error.notConnected'));
+    return api.validateStaging(factoryId, body);
   },
 }));

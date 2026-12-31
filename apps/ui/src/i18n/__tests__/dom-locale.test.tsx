@@ -302,6 +302,30 @@ const SAMPLE_CARD: Card = {
     "Independent Gatekeeper (claude): High-Redline detected (path 'src/auth.ts' matches redline pattern 'auth'). Explicit single-card human approval required.",
   explicitHumanApproved: false,
   reverted: false,
+  rigorTier: 'standard',
+  effectiveRigorTier: 'rigorous',
+  rigorAutoEscalated: true,
+  rigorEscalationReason: '涉及认证路径',
+  reproStatus: 'after_passed',
+  arenaEnabled: false,
+  formalVerifyEnabled: false,
+  requiresUserLock: true,
+  lockedByUserAt: null,
+  evidenceReport: {
+    oneSafetyFact: '全部认证跳转测试与安全扫描均已通过',
+    proofLevel: 'L4',
+    confirmedDefects: [],
+    filteredNitpickCount: 3,
+    reproBeforeCommand: 'pnpm test',
+    reproBeforeExitCode: 1,
+    reproAfterExitCode: 0,
+    rolledBackHypotheses: [],
+    deslopStatus: 'passed',
+    noCommentsStatus: 'passed',
+    architectSketch: null,
+    blastRadiusSummary: '仅影响登录跳转流程',
+    generatedAt: Date.now() - 15_000,
+  },
   createdAt: Date.now() - 60_000,
   updatedAt: Date.now() - 30_000,
 };
@@ -500,6 +524,69 @@ const SAMPLE_BRIEFING: MorningBriefingResponse = {
   pendingRedlines: [SAMPLE_CARD],
   pendingRules: [SAMPLE_RULE],
   rejectedNoiseCount: 2,
+  nightShiftPredicates: [
+    {
+      id: 'pred-1',
+      description: '全部单元测试与检查通过',
+      checkCommand: 'pnpm test',
+      targetCondition: '0',
+      met: false,
+      lastCheckedAt: Date.now() - 10_000,
+    },
+  ],
+  nightShiftTrail: [
+    {
+      id: 'tsv-1',
+      factoryId: 'fac-1',
+      cardId: 'card-1',
+      iteration: 1,
+      summary: '修复登录跳转边界问题',
+      predicateAdvanced: true,
+      predicateMet: false,
+      discardedItems: '丢弃无效重试改动',
+      ts: Date.now() - 10_000,
+    },
+  ],
+  pendingDecisions: [
+    {
+      id: 'dec-1',
+      factoryId: 'fac-1',
+      cardId: 'card-1',
+      kind: 'boundary_breach',
+      title: 'Protected contract signature change',
+      titleZh: '受保护契约签名变更确认',
+      summary: 'Changing exported API field affects callers.',
+      summaryZh: '修改对外 API 字段会影响已有调用方。',
+      blastRadius: '影响 2 个外部接口',
+      sunkCostRisk: '直接破坏将导致返工',
+      options: [
+        {
+          id: 'option_a',
+          label: 'Keep backward compatible alias',
+          labelZh: '保留向后兼容别名',
+          summary: 'Refactor internals without breaking callers.',
+          summaryZh: '内部重构保持兼容。',
+          blastRadius: '零外部破坏',
+          sunkCostImpact: '低',
+          actionKind: 'refactor_within_boundary',
+        },
+        {
+          id: 'option_b',
+          label: 'Approve contract override',
+          labelZh: '批准契约变更',
+          summary: 'Proceed with coordinated upgrade.',
+          summaryZh: '协调调用方同步升级。',
+          blastRadius: '影响 2 个外部接口',
+          sunkCostImpact: '高',
+          actionKind: 'approve_boundary_override',
+        },
+      ],
+      status: 'pending',
+      chosenOptionId: null,
+      resolvedAt: null,
+      createdAt: Date.now() - 5_000,
+    },
+  ],
   generatedAt: Date.now(),
 };
 
@@ -519,9 +606,37 @@ function seedStore(locale: Locale) {
       ? { ...SAMPLE_FACTORY, name: 'Main Build Factory', goal: 'Fix checkout layout bugs' }
       : SAMPLE_FACTORY;
   const localizedCard: Card =
-    locale === 'en-US' ? { ...SAMPLE_CARD, title: 'Fix auth redirect' } : SAMPLE_CARD;
+    locale === 'en-US'
+      ? {
+          ...SAMPLE_CARD,
+          title: 'Fix auth redirect',
+          rigorEscalationReason: 'Touches auth path',
+          evidenceReport: SAMPLE_CARD.evidenceReport
+            ? {
+                ...SAMPLE_CARD.evidenceReport,
+                oneSafetyFact: 'All auth redirect tests and static scans passed.',
+                blastRadiusSummary: 'Scoped to login redirect flow',
+              }
+            : null,
+        }
+      : SAMPLE_CARD;
   const localizedRule: MemoryRule =
-    locale === 'en-US' ? { ...SAMPLE_RULE, ruleText: 'Run typecheck before merge' } : SAMPLE_RULE;
+    locale === 'en-US'
+      ? {
+          ...SAMPLE_RULE,
+          ruleText: 'Run typecheck before merge',
+          canonicalEn: 'Run typecheck before merge',
+          displayZh: '提交前执行类型检查',
+          sourceKind: 'human_reject',
+          codificationLevel: 'unit_test',
+        }
+      : {
+          ...SAMPLE_RULE,
+          canonicalEn: 'Run typecheck before merge',
+          displayZh: '提交前执行类型检查',
+          sourceKind: 'human_reject',
+          codificationLevel: 'unit_test',
+        };
 
   useFactoryStore.setState({
     locale,
@@ -587,6 +702,55 @@ function seedStore(locale: Locale) {
       ...SAMPLE_BRIEFING,
       pendingRedlines: [localizedCard],
       pendingRules: [localizedRule],
+      nightShiftPredicates:
+        locale === 'en-US'
+          ? [
+              {
+                id: 'pred-1',
+                description: 'All unit tests and lint checks pass',
+                checkCommand: 'pnpm test',
+                targetCondition: '0',
+                met: false,
+                lastCheckedAt: Date.now() - 10_000,
+              },
+            ]
+          : SAMPLE_BRIEFING.nightShiftPredicates,
+      nightShiftTrail:
+        locale === 'en-US'
+          ? [
+              {
+                id: 'tsv-1',
+                factoryId: 'fac-1',
+                cardId: 'card-1',
+                iteration: 1,
+                summary: 'Fixed login redirect edge case',
+                predicateAdvanced: true,
+                predicateMet: false,
+                discardedItems: 'Discarded brittle retry patch',
+                ts: Date.now() - 10_000,
+              },
+            ]
+          : SAMPLE_BRIEFING.nightShiftTrail,
+      pendingDecisions:
+        locale === 'en-US'
+          ? SAMPLE_BRIEFING.pendingDecisions?.map((d) => ({
+              ...d,
+              blastRadius: '2 external callers',
+              sunkCostRisk: 'Breaking change requires rollback',
+              options: [
+                {
+                  ...d.options[0],
+                  blastRadius: 'Zero breaking change',
+                  sunkCostImpact: 'Low',
+                },
+                {
+                  ...d.options[1],
+                  blastRadius: '2 external callers',
+                  sunkCostImpact: 'High',
+                },
+              ],
+            }))
+          : SAMPLE_BRIEFING.pendingDecisions,
     },
     rules: [localizedRule],
     redlines: {
@@ -676,6 +840,9 @@ describe('runtime DOM locale closure guard', () => {
 
     await act(async () => {
       fireEvent.click(getByTestId('factory-info-toggle'));
+      fireEvent.click(getByTestId('add-repo-advanced-toggle'));
+      fireEvent.click(getByTestId('board-card-v2-options-toggle'));
+      fireEvent.click(getByTestId('night-shift-trail-toggle'));
     });
     const tabGeneralText = extractLeafText(container);
 
@@ -718,6 +885,9 @@ describe('runtime DOM locale closure guard', () => {
 
     await act(async () => {
       fireEvent.click(getByTestId('factory-info-toggle'));
+      fireEvent.click(getByTestId('add-repo-advanced-toggle'));
+      fireEvent.click(getByTestId('board-card-v2-options-toggle'));
+      fireEvent.click(getByTestId('night-shift-trail-toggle'));
     });
     const tabGeneralText = extractLeafText(container);
 

@@ -1,0 +1,130 @@
+namespace git_ops
+
+test "scan_protected_boundary catches protected paths case-insensitively and triggers redline + fork" {
+    let boundary = domain.ProtectedBoundaryConfig {
+        protected_paths: ["contracts/", "migrations/schema.sql", "Auth/"],
+        online_compat_required: false,
+    }
+
+    let ok_res = scan_protected_boundary(
+        ["src/internal/helper.ts", "apps/ui/Button.tsx"],
+        "-fn old_helper() {}\n+fn new_helper() {}\n",
+        boundary,
+    )
+    assert ok_res.boundary_breaches.is_empty()
+    assert ok_res.online_compat_violations.is_empty()
+    assert !ok_res.requires_redline
+    assert !ok_res.requires_decision_fork
+
+    let breach_res = scan_protected_boundary(
+        ["./Contracts/types.ts", "src/auth/token.blood"],
+        "+export type X = string\n",
+        boundary,
+    )
+    assert breach_res.boundary_breaches.len() == 2u64
+    assert breach_res.online_compat_violations.is_empty()
+    assert breach_res.requires_redline
+    assert breach_res.requires_decision_fork
+}
+
+test "scan_protected_boundary allows internal refactors, optional fields, and new endpoints under online_compat_required" {
+    let boundary = domain.ProtectedBoundaryConfig {
+        protected_paths: [],
+        online_compat_required: true,
+    }
+
+    let safe_diff = """
+diff --git a/src/service.blood b/src/service.blood
+--- a/src/service.blood
++++ b/src/service.blood
+@@ -1,10 +1,12 @@
+-priv fn helper_sum(a: u64, b: u64) -> u64 {
+-    a + b
+-}
++priv fn helper_sum(a: u64, b: u64) -> u64 {
++    let total = a + b
++    total
++}
+ pub fn handle_get_orders() -> str {
+-    let x = helper_sum(1, 2)
++    let x = helper_sum(2, 3)
+     "ok:done"
+ }
++POST /v1/orders/preview
+diff --git a/contracts/types.ts b/contracts/types.ts
+--- a/contracts/types.ts
++++ b/contracts/types.ts
+@@ -10,4 +10,5 @@ export interface Order {
+   id: string;
+   total: number;
++  optionalTag?: string;
+ }
+"""
+    let res = scan_protected_boundary(["src/service.blood", "contracts/types.ts"], safe_diff, boundary)
+    assert res.boundary_breaches.is_empty()
+    assert res.online_compat_violations.is_empty()
+    assert !res.requires_redline
+    assert !res.requires_decision_fork
+}
+
+test "scan_protected_boundary catches breaking HTTP routes, public contract removals, and destructive SQL DDL" {
+    let boundary = domain.ProtectedBoundaryConfig {
+        protected_paths: [],
+        online_compat_required: true,
+    }
+
+    // 1. Deleted HTTP route + removed pub fn handler
+    let api_diff = """
+diff --git a/crates/server/routes.blood b/crates/server/routes.blood
+--- a/crates/server/routes.blood
++++ b/crates/server/routes.blood
+@@ -40,6 +40,2 @@
+-GET /v1/orders
+-pub fn handle_list_orders(st: DaemonState) -> str {
+     "ok"
+ }
+"""
+    let api_res = scan_protected_boundary(["crates/server/routes.blood"], api_diff, boundary)
+    assert api_res.online_compat_violations.len() >= 2u64
+    assert api_res.requires_redline
+    assert api_res.requires_decision_fork
+
+    // 2. Deleted field inside export interface + deleted pub struct field
+    let type_diff = """
+diff --git a/contracts/types.ts b/contracts/types.ts
+--- a/contracts/types.ts
++++ b/contracts/types.ts
+@@ -10,5 +10,4 @@ export interface User {
+   id: string;
+-  email: string;
+   name: string;
+ }
+diff --git a/crates/domain/types.blood b/crates/domain/types.blood
+--- a/crates/domain/types.blood
++++ b/crates/domain/types.blood
+@@ -20,4 +20,3 @@ pub struct Account {
+     pub id: str
+-    pub legacy_code: str
+ }
+"""
+    let type_res = scan_protected_boundary(["contracts/types.ts", "crates/domain/types.blood"], type_diff, boundary)
+    assert type_res.online_compat_violations.len() >= 2u64
+    assert type_res.requires_redline
+    assert type_res.requires_decision_fork
+
+    // 3. Destructive SQL DDL (DROP COLUMN / DROP TABLE / ALTER COLUMN TYPE / RENAME COLUMN)
+    let sql_diff = """
+diff --git a/migrations/004.sql b/migrations/004.sql
+--- a/migrations/004.sql
++++ b/migrations/004.sql
+@@ -1,2 +1,5 @@
++ALTER TABLE users DROP COLUMN legacy_token;
++ALTER TABLE sessions ALTER COLUMN expires_at TYPE TEXT;
++ALTER TABLE orders RENAME COLUMN amount TO total_amount;
+-DROP TABLE old_audit_logs;
+"""
+    let sql_res = scan_protected_boundary(["migrations/004.sql"], sql_diff, boundary)
+    assert sql_res.online_compat_violations.len() >= 4u64
+    assert sql_res.requires_redline
+    assert sql_res.requires_decision_fork
+}

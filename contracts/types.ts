@@ -96,6 +96,188 @@ export interface ApiErrorEnvelope {
   params?: Record<string, string | number>;
 }
 
+export interface ProtectedBoundaryConfig {
+  protectedPaths: string[];
+  onlineCompatRequired: boolean;
+}
+
+export type RigorTier = 'fast' | 'standard' | 'rigorous';
+export type EvidenceLevel = 'L1' | 'L2' | 'L3' | 'L4' | 'L5';
+export type ReproStatus =
+  | 'not_required'
+  | 'pending_before'
+  | 'before_failed'
+  | 'after_passed'
+  | 'hypothesis_rolled_back';
+export type SelfCleanGateStatus = 'pending' | 'passed' | 'failed' | 'skipped';
+export type RuleSourceKind =
+  | 'human_reject'
+  | 'post_merge_rollback'
+  | 'repeated_breaker_fail'
+  | 'consecutive_rework'
+  | 'manual';
+export type CodificationLevel =
+  | 'type_constraint'
+  | 'lint_rule'
+  | 'unit_test'
+  | 'redline_pattern'
+  | 'prose_agents_md';
+export type StagingMode =
+  | 'ship_complete'
+  | 'unvalidated_hypothesis'
+  | 'external_hard_blocker';
+export type DecisionForkKind =
+  | 'boundary_breach'
+  | 'unvalidated_sunk_cost_hypothesis';
+export type DecisionForkStatus = 'pending' | 'resolved';
+export type TranslationStatus = 'none' | 'pending' | 'ready' | 'failed';
+
+export interface ConfirmedDefect {
+  id: string;
+  title: string;
+  command: string;
+  outputSnippet: string;
+  severity: 'critical' | 'high' | 'medium';
+  breaksIntent: boolean;
+}
+
+export interface GatekeeperEvidenceReport {
+  oneSafetyFact: string;
+  proofLevel: EvidenceLevel;
+  confirmedDefects: ConfirmedDefect[];
+  filteredNitpickCount: number;
+  reproBeforeCommand: string | null;
+  reproBeforeExitCode: number | null;
+  reproAfterExitCode: number | null;
+  rolledBackHypotheses: string[];
+  deslopStatus: SelfCleanGateStatus;
+  noCommentsStatus: SelfCleanGateStatus;
+  architectSketch: string | null;
+  blastRadiusSummary: string | null;
+  generatedAt: number;
+}
+
+export interface NightShiftPredicate {
+  id: string;
+  description: string;
+  checkCommand: string;
+  targetCondition: string;
+  met: boolean;
+  lastCheckedAt: number | null;
+}
+
+export interface NightShiftTsvRow {
+  id: string;
+  factoryId: string;
+  cardId: string | null;
+  iteration: number;
+  summary: string;
+  predicateAdvanced: boolean;
+  predicateMet: boolean;
+  discardedItems: string;
+  ts: number;
+}
+
+export interface VerifierSkillStatus {
+  repoId: string;
+  appName: string;
+  skillDir: string;
+  exists: boolean;
+  hasLaunch: boolean;
+  hasDoctor: boolean;
+  hasDrive: boolean;
+  hasEvidence: boolean;
+  hasCleanup: boolean;
+  featureMapFiles: string[];
+  missingSections: string[];
+  lastAuditedAt: number | null;
+}
+
+export interface HardeningCardProposal {
+  title: string;
+  description: string;
+  codificationLevel: CodificationLevel;
+  createdCardId: string | null;
+}
+
+export interface ProseFatAuditItem {
+  ruleLine: string;
+  targetFile: string;
+  coveredBy: string;
+  reason: string;
+  removable: boolean;
+}
+
+export interface ProseFatAuditResponse {
+  repoId: string;
+  targetFile: string;
+  items: ProseFatAuditItem[];
+  scannedLines: number;
+  auditedAt: number;
+}
+
+export interface StagingEvidence {
+  mode: StagingMode;
+  hypothesisStatement?: string | null;
+  sunkCostAssetsAtRisk?: string[];
+  externalBlockerRef?: string | null;
+  rationale: string;
+}
+
+export interface DecisionForkOption {
+  id: 'option_a' | 'option_b';
+  label: string;
+  labelZh?: string | null;
+  summary: string;
+  summaryZh?: string | null;
+  blastRadius: string;
+  sunkCostImpact: string;
+  actionKind:
+    | 'refactor_within_boundary'
+    | 'approve_boundary_override'
+    | 'prototype_and_lock_first'
+    | 'ship_complete_directly';
+}
+
+export interface DecisionForkCard {
+  id: string;
+  factoryId: string;
+  cardId: string | null;
+  kind: DecisionForkKind;
+  title: string;
+  titleZh?: string | null;
+  summary: string;
+  summaryZh?: string | null;
+  blastRadius: string;
+  sunkCostRisk: string;
+  options: [DecisionForkOption, DecisionForkOption];
+  status: DecisionForkStatus;
+  chosenOptionId: 'option_a' | 'option_b' | null;
+  resolvedAt: number | null;
+  createdAt: number;
+}
+
+export interface CreateDecisionForkRequest {
+  cardId?: string | null;
+  kind: DecisionForkKind;
+  title: string;
+  titleZh?: string | null;
+  summary: string;
+  summaryZh?: string | null;
+  blastRadius: string;
+  sunkCostRisk: string;
+  options: [DecisionForkOption, DecisionForkOption];
+}
+
+export interface AppendNightShiftTsvRequest {
+  cardId?: string | null;
+  iteration: number;
+  summary: string;
+  predicateAdvanced: boolean;
+  predicateMet: boolean;
+  discardedItems: string;
+}
+
 export interface Repo {
   id: string;
   name: string;
@@ -109,6 +291,7 @@ export interface Repo {
   testCommand: string | null;
   lintCommand: string | null;
   deliveryPolicy: DeliveryPolicy;
+  protectedBoundary?: ProtectedBoundaryConfig;
   createdAt: number;
 }
 
@@ -124,6 +307,7 @@ export interface CreateRepoRequest {
   testCommand?: string | null;
   lintCommand?: string | null;
   deliveryPolicy?: Partial<DeliveryPolicy>;
+  protectedBoundary?: ProtectedBoundaryConfig;
 }
 
 export interface CompiledRole {
@@ -162,6 +346,10 @@ export interface Factory {
   redlineCount: number;
   mergedToday: number;
   activeActivity: string;
+  defaultRigorTier?: RigorTier;
+  nightShiftPredicate?: NightShiftPredicate | null;
+  stagePromptSummaryZh?: string | null;
+  rawStagePromptEn?: string | null;
   createdAt: number;
 }
 
@@ -175,6 +363,8 @@ export interface CreateFactoryRequest {
   goal: string;
   approvalMode?: ApprovalMode;
   maxConcurrency?: number;
+  defaultRigorTier?: RigorTier;
+  nightShiftPredicate?: NightShiftPredicate | null;
   spec?: CompiledFactorySpec;
 }
 
@@ -203,6 +393,25 @@ export interface Card {
   gatekeeperNotes: string | null;
   explicitHumanApproved: boolean;
   reverted: boolean;
+  rigorTier?: RigorTier;
+  effectiveRigorTier?: RigorTier;
+  rigorAutoEscalated?: boolean;
+  rigorEscalationReason?: string | null;
+  isBugFix?: boolean;
+  reproStatus?: ReproStatus;
+  arenaEnabled?: boolean;
+  formalVerifyEnabled?: boolean;
+  titleZh?: string | null;
+  descriptionZh?: string | null;
+  translationStatus?: TranslationStatus;
+  dependsOnCardIds?: string[];
+  dependencyLocked?: boolean;
+  blockingUpstreamIds?: string[];
+  requiresUserLock?: boolean;
+  lockedByUserAt?: number | null;
+  stagingMode?: StagingMode;
+  stagingEvidence?: StagingEvidence | null;
+  evidenceReport?: GatekeeperEvidenceReport | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -211,6 +420,14 @@ export interface CreateCardRequest {
   title: string;
   description?: string;
   assignedRole?: string;
+  rigorTier?: RigorTier;
+  isBugFix?: boolean;
+  arenaEnabled?: boolean;
+  formalVerifyEnabled?: boolean;
+  dependsOnCardIds?: string[];
+  requiresUserLock?: boolean;
+  stagingMode?: StagingMode;
+  stagingEvidence?: StagingEvidence | null;
 }
 
 export interface AgentRun {
@@ -271,6 +488,15 @@ export interface MemoryRule {
   reason: string;
   status: RuleStatus;
   appliedPatch: string | null;
+  canonicalEn?: string | null;
+  displayZh?: string | null;
+  sourceKind?: RuleSourceKind;
+  codificationLevel?: CodificationLevel | null;
+  conflictWithRuleId?: string | null;
+  conflictSummary?: string | null;
+  duplicateOfRuleId?: string | null;
+  hardeningProposal?: HardeningCardProposal | null;
+  llmEngine?: string | null;
   createdAt: number;
 }
 
@@ -308,6 +534,9 @@ export interface FactoryDetailResponse {
   activeRuns: AgentRun[];
   memoryRules: MemoryRule[];
   leadMessages: LeadMessage[];
+  decisionCards?: DecisionForkCard[];
+  verifierSkill?: VerifierSkillStatus | null;
+  nightShiftTrail?: NightShiftTsvRow[];
 }
 
 export interface DailyThroughput {
@@ -365,6 +594,9 @@ export interface MorningBriefingResponse {
   pendingRedlines: Card[];
   pendingRules: MemoryRule[];
   rejectedNoiseCount: number;
+  nightShiftTrail?: NightShiftTsvRow[];
+  nightShiftPredicates?: NightShiftPredicate[];
+  pendingDecisions?: DecisionForkCard[];
   generatedAt: number;
 }
 
@@ -400,7 +632,12 @@ export interface WsEnvelope<T = unknown> {
     | 'computer.lead_message'
     | 'approval.requested'
     | 'approval.resolved'
-    | 'memory.rule_verdict';
+    | 'memory.rule_verdict'
+    | 'card.dependencies_unlocked'
+    | 'decision.created'
+    | 'decision.resolved'
+    | 'night_shift.tsv_appended'
+    | 'card.translation_ready';
   payload: T;
 }
 

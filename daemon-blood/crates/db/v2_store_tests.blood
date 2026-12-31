@@ -1,0 +1,573 @@
+namespace db
+
+test "v2 migration is strictly idempotent on genuine V1 database with zero data loss" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v2-mig-")?
+        let db_path = std.path.join(dir.path(), "factory-v1.db")
+
+        // Create a genuine V1 SQLite schema with existing rows (zero V2 columns or V2 tables).
+        let raw_db_res = try bsqlite.Database.open_rw(db_path)
+        let raw_db = match raw_db_res {
+            .Ok(d) => d
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let v1_setup = try {
+            let _ = raw_db.exec("CREATE TABLE repos (id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL, default_branch TEXT NOT NULL, repo_kind TEXT NOT NULL, workspace_kind TEXT NOT NULL DEFAULT 'git_repo', extra_dirs TEXT NOT NULL DEFAULT '', dev_command TEXT, dev_url TEXT, test_command TEXT, lint_command TEXT, target_branch TEXT NOT NULL, auto_commit INTEGER NOT NULL, auto_push INTEGER NOT NULL, open_pr INTEGER NOT NULL, created_at INTEGER NOT NULL)")?
+            let _ = raw_db.exec("CREATE TABLE factories (id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, name TEXT NOT NULL, preset TEXT NOT NULL, lead_name TEXT NOT NULL, lead_avatar TEXT NOT NULL, lead_role TEXT NOT NULL, goal TEXT NOT NULL, status TEXT NOT NULL, approval_mode TEXT NOT NULL, max_concurrency INTEGER NOT NULL, spec_data TEXT NOT NULL, active_activity TEXT NOT NULL, created_at INTEGER NOT NULL)")?
+            let _ = raw_db.exec("CREATE TABLE cards (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, repo_id TEXT NOT NULL, seq_number INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, column_state TEXT NOT NULL, assigned_role TEXT, worktree_path TEXT, branch_name TEXT, sandbox_mode TEXT, snapshot_path TEXT, external_changes TEXT NOT NULL DEFAULT '[]', sub_repo_commits TEXT NOT NULL DEFAULT '[]', risk_level TEXT NOT NULL, risk_reasons TEXT NOT NULL, retry_count INTEGER NOT NULL, base_sha TEXT, merge_sha TEXT, pr_url TEXT, gatekeeper_status TEXT, gatekeeper_notes TEXT, explicit_human_approved INTEGER NOT NULL, reverted INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")?
+            let _ = raw_db.exec("CREATE TABLE memory_rules (id TEXT PRIMARY KEY, repo_id TEXT, factory_id TEXT, source_card_id TEXT, rule_text TEXT NOT NULL, target_file TEXT, verdict TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL, applied_patch TEXT, created_at INTEGER NOT NULL)")?
+            let _ = raw_db.exec("INSERT INTO repos VALUES ('repo_v1', 'v1-web', '/tmp/v1-web', 'main', 'web', 'git_repo', '', 'npm run dev', 'http://127.0.0.1:4173', 'npm test', 'npm run lint', 'main', 1, 0, 0, 1000)")?
+            let _ = raw_db.exec("INSERT INTO factories VALUES ('fac_v1', 'repo_v1', 'V1 Factory', 'build_loop', 'Daifuku', 'daifuku', 'Lead', 'Ship features safely', 'idle', 'human_gate', 2, 'Ship features safely', 'Idle', 1001)")?
+            let _ = raw_db.exec("INSERT INTO cards VALUES ('card_v1', 'fac_v1', 'repo_v1', 1, 'Persist draft state', 'Save editor draft to localStorage', 'planned', 'Builder', NULL, NULL, NULL, NULL, '[]', '[]', 'low', '', 0, NULL, NULL, NULL, NULL, NULL, 0, 0, 1002, 1003)")?
+            let _ = raw_db.exec("INSERT INTO memory_rules VALUES ('rule_v1', 'repo_v1', 'fac_v1', 'card_v1', 'Always persist form drafts', 'AGENTS.md', 'AUTO_APPLY', 'Low-risk convention', 'active', '- [sol-rule:rule_v1] Always persist form drafts', 1004)")?
+            true
+        }
+        bsqlite.Database.close(move raw_db)
+        if v1_setup is .Err(_) {
+            let _ = try dir.close()
+            assert false
+            return
+        }
+
+        // Open with V1 init_schema, then run migrate_v2_schema TWICE for strict idempotency.
+        let s1_res = try open_file(db_path)
+        let s1 = match s1_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_file failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let check = try {
+            migrate_v2_schema(mut s1)?
+            migrate_v2_schema(mut s1)?
+
+            // Verify existing V1 rows survived with zero data loss.
+            let .Some(r) = get_repo(mut s1, "repo_v1")? else { fail DbError { message: "v1 repo lost" } }
+            assert r.name == "v1-web"
+            assert r.root_path == "/tmp/v1-web"
+
+            let .Some(f) = get_factory(mut s1, "fac_v1")? else { fail DbError { message: "v1 factory lost" } }
+            assert f.name == "V1 Factory"
+            assert f.lead_name == "Daifuku"
+
+            let .Some(c) = get_card(mut s1, "card_v1")? else { fail DbError { message: "v1 card lost" } }
+            assert c.title == "Persist draft state"
+            assert c.description == "Save editor draft to localStorage"
+
+            let .Some(ru) = get_rule(mut s1, "rule_v1")? else { fail DbError { message: "v1 rule lost" } }
+            assert ru.rule_text == "Always persist form drafts"
+            assert ru.verdict == .AutoApply
+
+            // Verify sensible V2 defaults on migrated V1 rows.
+            let pb = load_repo_protected_boundary(mut s1, "repo_v1")?
+            assert pb.protected_paths.is_empty()
+            assert !pb.online_compat_required
+
+            let fm = load_factory_v2_meta(mut s1, "fac_v1")?
+            assert fm.default_rigor_tier == .Standard
+            assert fm.night_shift_predicate.is_none()
+
+            let cm = load_card_v2_meta(mut s1, "card_v1")?
+            assert cm.rigor_tier == .Standard
+            assert cm.effective_rigor_tier == .Standard
+            assert !cm.rigor_auto_escalated
+            assert cm.repro_status == .NotRequired
+            assert cm.translation_status == .None
+            assert cm.staging_mode == .ShipComplete
+            assert cm.depends_on_card_ids.is_empty()
+            assert !cm.dependency_locked
+
+            let rm = load_rule_v2_meta(mut s1, "rule_v1")?
+            assert rm.source_kind == .Manual
+            assert rm.canonical_en.is_none()
+            assert rm.hardening_proposal.is_none()
+            true
+        }
+        close_store(move s1)
+        let _ = try dir.close()
+        match check {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("v2 migration check failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "v2 store full roundtrip across all V2 tables, columns, translation cache, and reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v2-crud-")?
+        let db_path = std.path.join(dir.path(), "factory-v2.db")
+
+        let s1_res = try open_file(db_path)
+        let s1 = match s1_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_file failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let step1 = try {
+            migrate_v2_schema(mut s1)?
+
+            // Seed base V1 entities.
+            let repo = domain.Repo {
+                id: "repo_2",
+                name: "sol-core",
+                root_path: "/tmp/sol-core",
+                default_branch: "main",
+                repo_kind: .Fullstack,
+                workspace_kind: .GitRepo,
+                extra_dirs: [],
+                dev_command: .Some("npm run dev"),
+                dev_url: .Some("http://127.0.0.1:4173"),
+                test_command: .Some("npm test"),
+                lint_command: .Some("npm run lint"),
+                delivery_policy: domain.DeliveryPolicy {
+                    target_branch: "main",
+                    auto_commit: true,
+                    auto_push: false,
+                    open_pr: false,
+                },
+                created_at: 2000,
+            }
+            upsert_repo(mut s1, repo)?
+
+            let routing = domain.default_role_routing_config()
+            let spec = domain.compile_spec_from_prompt("Build V2 intelligent core", .Fullstack, routing)
+            let factory = domain.Factory {
+                id: "fac_2",
+                repo_id: "repo_2",
+                name: "V2 Core Factory",
+                preset: .NightShift,
+                lead_name: "Daifuku",
+                lead_avatar: "daifuku",
+                lead_role: "Lead",
+                goal: "Build V2 intelligent core",
+                status: .Running,
+                approval_mode: .HumanGate,
+                max_concurrency: 2,
+                spec,
+                working_count: 0,
+                needs_you_count: 0,
+                redline_count: 0,
+                merged_today: 0,
+                active_activity: "Night shift running",
+                created_at: 2001,
+            }
+            upsert_factory(mut s1, factory)?
+
+            let card = domain.Card {
+                id: "card_2",
+                factory_id: "fac_2",
+                repo_id: "repo_2",
+                seq_number: 1,
+                title: "Fix SQLite WAL locking on concurrent proof uploads",
+                description: "Reproduce lock error first, then serialize writes cleanly.",
+                column_state: .Proving,
+                assigned_role: .Some("Builder"),
+                worktree_path: .Some("/tmp/wt/card_2"),
+                branch_name: .Some("sol/card-2"),
+                sandbox_mode: .Some("git_worktree"),
+                snapshot_path: .None,
+                external_changes: [],
+                sub_repo_commits: [],
+                risk_level: .Low,
+                risk_reasons: [],
+                retry_count: 0,
+                base_sha: .Some("abc123"),
+                merge_sha: .None,
+                pr_url: .None,
+                gatekeeper_status: .Some(.Pass),
+                gatekeeper_notes: .Some("All checks green"),
+                explicit_human_approved: false,
+                reverted: false,
+                created_at: 2002,
+                updated_at: 2003,
+            }
+            upsert_card(mut s1, card)?
+
+            let rule = domain.MemoryRule {
+                id: "rule_2",
+                repo_id: .Some("repo_2"),
+                factory_id: .Some("fac_2"),
+                source_card_id: .Some("card_2"),
+                rule_text: "始终使用参数化 SQL 查询",
+                target_file: .Some("AGENTS.md"),
+                verdict: .NeedsYou,
+                reason: "Security rule requires approval",
+                status: .Pending,
+                applied_patch: .None,
+                created_at: 2004,
+            }
+            upsert_rule(mut s1, rule)?
+
+            // 1. Repo Protected Boundary
+            save_repo_protected_boundary(
+                mut s1,
+                "repo_2",
+                domain.ProtectedBoundaryConfig {
+                    protected_paths: ["contracts/", "migrations/", "auth/"],
+                    online_compat_required: true,
+                },
+            )?
+
+            // 2. Factory V2 Meta + NightShiftPredicate
+            save_factory_v2_meta(
+                mut s1,
+                domain.FactoryV2Meta {
+                    factory_id: "fac_2",
+                    default_rigor_tier: .Rigorous,
+                    night_shift_predicate: .Some(domain.NightShiftPredicate {
+                        id: "pred_1",
+                        description: "Zero failing Blood tests",
+                        check_command: "blood test",
+                        target_condition: "exit_code == 0",
+                        met: false,
+                        last_checked_at: .Some(2050),
+                    }),
+                },
+            )?
+
+            // 3. Card V2 Meta (full structured EvidenceReport + StagingEvidence + DAG)
+            let evidence = domain.GatekeeperEvidenceReport {
+                one_safety_fact: "All 42 regression tests pass after WAL serialization fix",
+                proof_level: .L4,
+                confirmed_defects: [
+                    domain.ConfirmedDefect {
+                        id: "def_1",
+                        title: "Concurrent write busy timeout",
+                        command: "blood test -k wal_busy",
+                        output_snippet: "FAIL: SQLite database busy",
+                        severity: "high",
+                        breaks_intent: true,
+                    },
+                ],
+                filtered_nitpick_count: 3,
+                repro_before_command: .Some("blood test -k wal_busy"),
+                repro_before_exit_code: .Some(1),
+                repro_after_exit_code: .Some(0),
+                rolled_back_hypotheses: ["Tried raw mutex wrapper; reverted"],
+                deslop_status: .Passed,
+                no_comments_status: .Passed,
+                architect_sketch: .Some("Serialize writes through actor queue"),
+                blast_radius_summary: .Some("db crate only (2 files)"),
+                generated_at: 2100,
+            }
+            let staging = domain.StagingEvidence {
+                mode: .UnvalidatedHypothesis,
+                hypothesis_statement: .Some("Queue serialization removes WAL contention without throughput drop"),
+                sunk_cost_assets_at_risk: ["db/store.blood", "server/routes.blood"],
+                external_blocker_ref: .None,
+                rationale: "Benchmark prototype before full migration",
+            }
+            save_card_v2_meta(
+                mut s1,
+                domain.CardV2Meta {
+                    card_id: "card_2",
+                    rigor_tier: .Standard,
+                    effective_rigor_tier: .Rigorous,
+                    rigor_auto_escalated: true,
+                    rigor_escalation_reason: .Some("Touches protected db persistence layer"),
+                    is_bug_fix: true,
+                    repro_status: .AfterPassed,
+                    arena_enabled: true,
+                    formal_verify_enabled: true,
+                    title_zh: .None,
+                    description_zh: .None,
+                    translation_status: .Pending,
+                    depends_on_card_ids: ["card_upstream_1"],
+                    dependency_locked: true,
+                    blocking_upstream_ids: ["card_upstream_1"],
+                    requires_user_lock: true,
+                    locked_by_user_at: .Some(2110),
+                    staging_mode: .UnvalidatedHypothesis,
+                    staging_evidence: .Some(staging),
+                    evidence_report: .Some(evidence),
+                },
+            )?
+
+            // Update ONLY translation cache and verify canonical title/description & other V2 fields remain untouched.
+            save_card_translation_cache(
+                mut s1,
+                "card_2",
+                .Some("修复并发上传证明时的 SQLite WAL 锁冲突"),
+                .Some("先稳定复现锁错误，再以串行队列 cleanly 写入。"),
+                .Ready,
+            )?
+
+            // 4. Rule V2 Meta + HardeningCardProposal
+            save_rule_v2_meta(
+                mut s1,
+                domain.RuleV2Meta {
+                    rule_id: "rule_2",
+                    canonical_en: .Some("Always use parameterized SQL queries for all database operations"),
+                    display_zh: .Some("所有数据库操作必须使用参数化 SQL 查询"),
+                    source_kind: .HumanReject,
+                    codification_level: .Some(.LintRule),
+                    conflict_with_rule_id: .Some("rule_old_9"),
+                    conflict_summary: .Some("Conflicts with legacy raw SQL helper note"),
+                    duplicate_of_rule_id: .None,
+                    hardening_proposal: .Some(domain.HardeningCardProposal {
+                        title: "Add lint check banning unparameterized SQL interpolation",
+                        description: "Flag string-interpolated SELECT/UPDATE statements in db crate",
+                        codification_level: .LintRule,
+                        created_card_id: .Some("card_harden_1"),
+                    }),
+                    llm_engine: .Some("codex"),
+                },
+            )?
+
+            // 5. Decision Fork Cards (1 pending, 1 resolved)
+            let opt_a = domain.DecisionForkOption {
+                id: "option_a",
+                label: "Refactor within boundary",
+                label_zh: .Some("在保护边界内重构"),
+                summary: "Keep contracts/ intact using additive adapter",
+                summary_zh: .Some("通过增量适配保持 contracts/ 不变"),
+                blast_radius: "Low (internal module only)",
+                sunk_cost_impact: "None",
+                action_kind: "refactor_within_boundary",
+            }
+            let opt_b = domain.DecisionForkOption {
+                id: "option_b",
+                label: "Approve boundary override",
+                label_zh: .Some("批准越界修改"),
+                summary: "Update contracts/types.ts with migration note",
+                summary_zh: .Some("修改 contracts/types.ts 并附兼容说明"),
+                blast_radius: "High (shared wire schema)",
+                sunk_cost_impact: "Requires frontend regen",
+                action_kind: "approve_boundary_override",
+            }
+            upsert_decision_card(
+                mut s1,
+                domain.DecisionForkCard {
+                    id: "dec_1",
+                    factory_id: "fac_2",
+                    card_id: .Some("card_2"),
+                    kind: .BoundaryBreach,
+                    title: "Change touches protected contracts/",
+                    title_zh: .Some("改动触及受保护路径 contracts/"),
+                    summary: "Diff modifies contracts/types.ts while onlineCompatRequired=true",
+                    summary_zh: .Some("在开启线上兼容要求时修改了 contracts/types.ts"),
+                    blast_radius: "Daemon + UI protocol boundary",
+                    sunk_cost_risk: "Breaking older clients",
+                    option_a: opt_a.clone(),
+                    option_b: opt_b.clone(),
+                    status: .Pending,
+                    chosen_option_id: .None,
+                    resolved_at: .None,
+                    created_at: 2200,
+                },
+            )?
+            upsert_decision_card(
+                mut s1,
+                domain.DecisionForkCard {
+                    id: "dec_2",
+                    factory_id: "fac_2",
+                    card_id: .None,
+                    kind: .UnvalidatedSunkCostHypothesis,
+                    title: "Prototype visual shader before baking assets",
+                    title_zh: .None,
+                    summary: "Validate look-dev before committing asset pipeline",
+                    summary_zh: .None,
+                    blast_radius: "Shader pipeline",
+                    sunk_cost_risk: "3 days of asset exports",
+                    option_a: opt_a,
+                    option_b: opt_b,
+                    status: .Resolved,
+                    chosen_option_id: .Some("option_a"),
+                    resolved_at: .Some(2250),
+                    created_at: 2150,
+                },
+            )?
+
+            // 6. Night Shift TSV rows
+            append_night_shift_tsv(
+                mut s1,
+                domain.NightShiftTsvRow {
+                    id: "tsv_1",
+                    factory_id: "fac_2",
+                    card_id: .Some("card_2"),
+                    iteration: 1,
+                    summary: "Reproduced WAL busy timeout",
+                    predicate_advanced: true,
+                    predicate_met: false,
+                    discarded_items: "Discarded naive sleep retry",
+                    ts: 2300,
+                },
+            )?
+            append_night_shift_tsv(
+                mut s1,
+                domain.NightShiftTsvRow {
+                    id: "tsv_2",
+                    factory_id: "fac_2",
+                    card_id: .Some("card_2"),
+                    iteration: 2,
+                    summary: "Serialized writes and passed all tests",
+                    predicate_advanced: true,
+                    predicate_met: true,
+                    discarded_items: "",
+                    ts: 2400,
+                },
+            )?
+
+            // 7. Verifier Skill Audit
+            upsert_verifier_skill_audit(
+                mut s1,
+                domain.VerifierSkillStatus {
+                    repo_id: "repo_2",
+                    app_name: "sol-core",
+                    skill_dir: "/tmp/sol-core/.agents/skills/verify-sol-core",
+                    exists: true,
+                    has_launch: true,
+                    has_doctor: true,
+                    has_drive: true,
+                    has_evidence: false,
+                    has_cleanup: true,
+                    feature_map_files: ["features/README.md", "features/kanban.md"],
+                    missing_sections: ["Evidence"],
+                    last_audited_at: .Some(2500),
+                },
+            )?
+            true
+        }
+        close_store(move s1)
+        if step1 is .Err(e) {
+            let _ = try dir.close()
+            dbg("v2 write step failed: ${e.message}")
+            assert false
+            return
+        }
+
+        // Reopen file DB, run migrate_v2_schema again, and verify every V2 roundtrip!
+        let s2_res = try open_file(db_path)
+        let s2 = match s2_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("reopen failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let step2 = try {
+            migrate_v2_schema(mut s2)?
+
+            let pb = load_repo_protected_boundary(mut s2, "repo_2")?
+            assert pb.online_compat_required
+            assert pb.protected_paths.len() == 3
+            assert pb.protected_paths[0] == "contracts/"
+            assert pb.protected_paths[2] == "auth/"
+
+            let fm = load_factory_v2_meta(mut s2, "fac_2")?
+            assert fm.default_rigor_tier == .Rigorous
+            let .Some(pred) = fm.night_shift_predicate else { fail DbError { message: "missing predicate" } }
+            assert pred.id == "pred_1"
+            assert pred.check_command == "blood test"
+            assert !pred.met
+            assert pred.last_checked_at == .Some(2050)
+
+            // Canonical V1 title/description untouched!
+            let .Some(c_v1) = get_card(mut s2, "card_2")? else { fail DbError { message: "missing card_2" } }
+            assert c_v1.title == "Fix SQLite WAL locking on concurrent proof uploads"
+            assert c_v1.description == "Reproduce lock error first, then serialize writes cleanly."
+
+            let cm = load_card_v2_meta(mut s2, "card_2")?
+            assert cm.rigor_tier == .Standard
+            assert cm.effective_rigor_tier == .Rigorous
+            assert cm.rigor_auto_escalated
+            assert cm.rigor_escalation_reason == .Some("Touches protected db persistence layer")
+            assert cm.is_bug_fix
+            assert cm.repro_status == .AfterPassed
+            assert cm.arena_enabled
+            assert cm.formal_verify_enabled
+            assert cm.title_zh == .Some("修复并发上传证明时的 SQLite WAL 锁冲突")
+            assert cm.description_zh == .Some("先稳定复现锁错误，再以串行队列 cleanly 写入。")
+            assert cm.translation_status == .Ready
+            assert cm.depends_on_card_ids.len() == 1
+            assert cm.depends_on_card_ids[0] == "card_upstream_1"
+            assert cm.dependency_locked
+            assert cm.blocking_upstream_ids.len() == 1
+            assert cm.requires_user_lock
+            assert cm.locked_by_user_at == .Some(2110)
+            assert cm.staging_mode == .UnvalidatedHypothesis
+            let .Some(se) = cm.staging_evidence else { fail DbError { message: "missing staging_evidence" } }
+            assert se.sunk_cost_assets_at_risk.len() == 2
+            let .Some(er) = cm.evidence_report else { fail DbError { message: "missing evidence_report" } }
+            assert er.proof_level == .L4
+            assert er.filtered_nitpick_count == 3
+            assert er.confirmed_defects.len() == 1
+            assert er.confirmed_defects[0].id == "def_1"
+            assert er.repro_before_exit_code == .Some(1)
+            assert er.repro_after_exit_code == .Some(0)
+            assert er.deslop_status == .Passed
+            assert er.no_comments_status == .Passed
+
+            let rm = load_rule_v2_meta(mut s2, "rule_2")?
+            assert rm.canonical_en == .Some("Always use parameterized SQL queries for all database operations")
+            assert rm.display_zh == .Some("所有数据库操作必须使用参数化 SQL 查询")
+            assert rm.source_kind == .HumanReject
+            assert rm.codification_level == .Some(.LintRule)
+            assert rm.conflict_with_rule_id == .Some("rule_old_9")
+            assert rm.llm_engine == .Some("codex")
+            let .Some(hp) = rm.hardening_proposal else { fail DbError { message: "missing hardening_proposal" } }
+            assert hp.codification_level == .LintRule
+            assert hp.created_card_id == .Some("card_harden_1")
+
+            let .Some(dec1) = get_decision_card(mut s2, "dec_1")? else { fail DbError { message: "missing dec_1" } }
+            assert dec1.kind == .BoundaryBreach
+            assert dec1.title_zh == .Some("改动触及受保护路径 contracts/")
+            assert dec1.option_a.label_zh == .Some("在保护边界内重构")
+            assert dec1.option_b.action_kind == "approve_boundary_override"
+
+            let all_decs = list_decision_cards(mut s2, "fac_2")?
+            assert all_decs.len() == 2
+            let pend_fac = list_pending_decision_cards(mut s2, .Some("fac_2"))?
+            assert pend_fac.len() == 1
+            assert pend_fac[0].id == "dec_1"
+            let pend_all = list_pending_decision_cards(mut s2, .None)?
+            assert pend_all.len() == 1
+
+            let trail = list_night_shift_tsv(mut s2, "fac_2")?
+            assert trail.len() == 2
+            assert trail[0].iteration == 1
+            assert !trail[0].predicate_met
+            assert trail[1].iteration == 2
+            assert trail[1].predicate_met
+
+            let recent = list_recent_night_shift_tsv(mut s2, 1)?
+            assert recent.len() == 1
+            assert recent[0].id == "tsv_2"
+
+            let .Some(vs) = get_verifier_skill_audit(mut s2, "repo_2")? else { fail DbError { message: "missing verifier audit" } }
+            assert vs.exists
+            assert vs.has_launch
+            assert !vs.has_evidence
+            assert vs.feature_map_files.len() == 2
+            assert vs.missing_sections.len() == 1
+            assert vs.missing_sections[0] == "Evidence"
+            assert vs.last_audited_at == .Some(2500)
+            true
+        }
+        close_store(move s2)
+        let _ = try dir.close()
+        match step2 {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("v2 verify step failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}

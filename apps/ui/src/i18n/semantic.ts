@@ -1,6 +1,181 @@
 import { ApiError } from '@/lib/api';
-import type { EngineId, EngineStatus } from '@/types';
+import type {
+  CodificationLevel,
+  DecisionForkKind,
+  EngineId,
+  EngineStatus,
+  EvidenceLevel,
+  ReproStatus,
+  RigorTier,
+  RuleSourceKind,
+  SelfCleanGateStatus,
+  StagingMode,
+} from '@/types';
 import type { Locale } from './types';
+
+export function localizeRigorTier(locale: Locale, tier: RigorTier | string | null | undefined): string {
+  if (!tier) return '';
+  const zh = locale === 'zh-CN';
+  if (tier === 'fast') return zh ? '快速' : 'Fast';
+  if (tier === 'standard') return zh ? '标准' : 'Standard';
+  if (tier === 'rigorous') return zh ? '严谨' : 'Rigorous';
+  return tier;
+}
+
+export function localizeEvidenceLevel(locale: Locale, level: EvidenceLevel | string | null | undefined): string {
+  if (!level) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    L1: 'L1 · 编译与类型',
+    L2: 'L2 · 单元测试',
+    L3: 'L3 · 集成与接口',
+    L4: 'L4 · 真实界面端到端',
+    L5: 'L5 · 形式化验证',
+  };
+  const mapEn: Record<string, string> = {
+    L1: 'L1 · Compile & Types',
+    L2: 'L2 · Unit Tests',
+    L3: 'L3 · Integration & API',
+    L4: 'L4 · Live UI E2E',
+    L5: 'L5 · Formal Proof',
+  };
+  return (zh ? mapZh : mapEn)[level] ?? level;
+}
+
+export function localizeReproStatus(locale: Locale, status: ReproStatus | string | null | undefined): string {
+  if (!status) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    not_required: '无需复现',
+    pending_before: '待改前复现',
+    before_failed: '改前已复现故障',
+    after_passed: '改后复现已通过',
+    hypothesis_rolled_back: '假设已证伪回滚',
+  };
+  const mapEn: Record<string, string> = {
+    not_required: 'Not Required',
+    pending_before: 'Pending Before Repro',
+    before_failed: 'Before Repro Confirmed',
+    after_passed: 'After Fix Passed',
+    hypothesis_rolled_back: 'Hypothesis Rolled Back',
+  };
+  return (zh ? mapZh : mapEn)[status] ?? status;
+}
+
+export function localizeSelfCleanGateStatus(
+  locale: Locale,
+  status: SelfCleanGateStatus | string | null | undefined,
+): string {
+  if (!status) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    pending: '待检查',
+    passed: '已通过',
+    failed: '未通过',
+    skipped: '已跳过',
+  };
+  const mapEn: Record<string, string> = {
+    pending: 'Pending',
+    passed: 'Passed',
+    failed: 'Failed',
+    skipped: 'Skipped',
+  };
+  return (zh ? mapZh : mapEn)[status] ?? status;
+}
+
+export function localizeRuleSourceKind(
+  locale: Locale,
+  kind: RuleSourceKind | string | null | undefined,
+): string {
+  if (!kind) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    human_reject: '人工打回',
+    post_merge_rollback: '合并后回滚',
+    repeated_breaker_fail: '破壁反复失败',
+    consecutive_rework: '连续返工',
+    manual: '手动录入',
+  };
+  const mapEn: Record<string, string> = {
+    human_reject: 'Human Reject',
+    post_merge_rollback: 'Post-Merge Rollback',
+    repeated_breaker_fail: 'Repeated Breaker Fail',
+    consecutive_rework: 'Consecutive Rework',
+    manual: 'Manual',
+  };
+  return (zh ? mapZh : mapEn)[kind] ?? kind;
+}
+
+export function localizeCodificationLevel(
+  locale: Locale,
+  level: CodificationLevel | string | null | undefined,
+): string {
+  if (!level) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    type_constraint: '类型约束',
+    lint_rule: '静态规则',
+    unit_test: '单元测试',
+    redline_pattern: '红线模式',
+    prose_agents_md: 'AGENTS.md 约定',
+  };
+  const mapEn: Record<string, string> = {
+    type_constraint: 'Type Constraint',
+    lint_rule: 'Lint Rule',
+    unit_test: 'Unit Test',
+    redline_pattern: 'Redline Pattern',
+    prose_agents_md: 'AGENTS.md Prose',
+  };
+  return (zh ? mapZh : mapEn)[level] ?? level;
+}
+
+export function localizeStagingMode(
+  locale: Locale,
+  mode: StagingMode | string | null | undefined,
+): string {
+  if (!mode) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    ship_complete: '一次完整交付',
+    unvalidated_hypothesis: '未验证高沉没成本假设',
+    external_hard_blocker: '外部硬阻塞分期',
+  };
+  const mapEn: Record<string, string> = {
+    ship_complete: 'Ship Complete',
+    unvalidated_hypothesis: 'Unvalidated Hypothesis',
+    external_hard_blocker: 'External Hard Blocker',
+  };
+  return (zh ? mapZh : mapEn)[mode] ?? mode;
+}
+
+export function localizeDecisionForkKind(
+  locale: Locale,
+  kind: DecisionForkKind | string | null | undefined,
+): string {
+  if (!kind) return '';
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    boundary_breach: '受保护契约边界冲突',
+    unvalidated_sunk_cost_hypothesis: '未验证高沉没成本假设',
+  };
+  const mapEn: Record<string, string> = {
+    boundary_breach: 'Protected Boundary Breach',
+    unvalidated_sunk_cost_hypothesis: 'Unvalidated Sunk-Cost Hypothesis',
+  };
+  return (zh ? mapZh : mapEn)[kind] ?? kind;
+}
+
+export function localizeDefectSeverity(
+  locale: Locale,
+  severity: 'critical' | 'high' | 'medium' | string | null | undefined,
+): string {
+  if (!severity) return '';
+  const zh = locale === 'zh-CN';
+  if (severity === 'critical') return zh ? '严重' : 'Critical';
+  if (severity === 'high') return zh ? '高危' : 'High';
+  if (severity === 'medium') return zh ? '中危' : 'Medium';
+  return severity;
+}
 
 const SHORT_MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -707,6 +882,10 @@ export function localizeError(locale: Locale, err: unknown): string {
       path_not_found: '指定的本地路径不存在。',
       not_a_directory: '所选路径不是有效文件夹。',
       inspect_failed: '检测本地项目目录失败。',
+      dependency_locked: '上游依赖卡片尚未锁定，当前卡片已被门控拦截。',
+      dependency_cycle_detected: '检测到任务依赖环路，请调整上游依赖后再创建。',
+      staging_burden_of_proof_failed: '拆分分期未通过举证校验：须明确未验证的高沉没成本假设或外部硬阻塞，否则应一次完整交付。',
+      steward_llm_failed: '规则审计模型调用失败，本次评估未降级放行，请检查引擎状态后重试。',
     };
     const mapEn: Record<string, string> = {
       unauthorized: 'Authorization failed: a valid loopback Bearer token is required.',
@@ -733,6 +912,10 @@ export function localizeError(locale: Locale, err: unknown): string {
       path_not_found: 'Local path does not exist.',
       not_a_directory: 'Selected path is not a directory.',
       inspect_failed: 'Failed to inspect local directory.',
+      dependency_locked: 'Upstream dependency card is not yet locked; sandbox execution is gated.',
+      dependency_cycle_detected: 'Card dependency cycle detected; adjust upstream dependencies.',
+      staging_burden_of_proof_failed: 'Staging burden of proof failed: justify with an unvalidated sunk-cost hypothesis or external hard blocker, or ship complete.',
+      steward_llm_failed: 'Rule Steward LLM evaluation failed; fail-closed without silent fallback.',
     };
     const mapped = (zh ? mapZh : mapEn)[code];
     if (mapped) {

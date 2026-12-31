@@ -1,0 +1,197 @@
+namespace server
+
+test "v2_kernel_codecs roundtrip ProtectedBoundary, StagingEvidence, NightShiftPredicate, and ConfirmedDefects" {
+    // 1. ProtectedBoundaryConfig (top-level and nested)
+    let pb = domain.ProtectedBoundaryConfig {
+        protected_paths: ["contracts/", "migrations/"],
+        online_compat_required: true,
+    }
+    let pb_json = encode_protected_boundary(pb)
+    assert pb_json.contains("\"protectedPaths\":[\"contracts/\",\"migrations/\"]")
+    assert pb_json.contains("\"onlineCompatRequired\":true")
+    let pb_dec = parse_protected_boundary(std.bytes.of_str(pb_json).view_of())
+    assert pb_dec == pb
+
+    let pb_nested = "{\"name\":\"r\",\"protectedBoundary\":$pb_json}"
+    let pb_dec2 = parse_protected_boundary(std.bytes.of_str(pb_nested).view_of())
+    assert pb_dec2 == pb
+
+    // 2. StagingEvidence (nested and explicit null)
+    let se = domain.StagingEvidence {
+        mode: .UnvalidatedHypothesis,
+        hypothesis_statement: .Some("New drawer reduces review clicks"),
+        sunk_cost_assets_at_risk: ["Mobile layout", "PDF export"],
+        external_blocker_ref: .None,
+        rationale: "Validate core UX first",
+    }
+    let se_json = encode_staging_evidence(se)
+    assert se_json.contains("\"mode\":\"unvalidated_hypothesis\"")
+    assert se_json.contains("\"hypothesisStatement\":\"New drawer reduces review clicks\"")
+    assert se_json.contains("\"sunkCostAssetsAtRisk\":[\"Mobile layout\",\"PDF export\"]")
+    assert se_json.contains("\"externalBlockerRef\":null")
+
+    let se_wrapped = "{\"stagingMode\":\"unvalidated_hypothesis\",\"stagingEvidence\":$se_json}"
+    let se_dec = parse_staging_evidence(std.bytes.of_str(se_wrapped).view_of())
+    assert se_dec == .Some(se)
+
+    let se_null = parse_staging_evidence(std.bytes.of_str("{\"stagingEvidence\":null}").view_of())
+    assert se_null.is_none()
+
+    // 3. NightShiftPredicate (top-level, nested, explicit null)
+    let pred = domain.NightShiftPredicate {
+        id: "pred_1",
+        description: "All blood tests pass",
+        check_command: "blood test",
+        target_condition: "exit 0",
+        met: true,
+        last_checked_at: .Some(1798690001000i64),
+    }
+    let pred_json = encode_night_shift_predicate(pred)
+    assert pred_json.contains("\"checkCommand\":\"blood test\"")
+    assert pred_json.contains("\"targetCondition\":\"exit 0\"")
+    assert pred_json.contains("\"lastCheckedAt\":1798690001000")
+    let pred_dec = parse_night_shift_predicate(std.bytes.of_str(pred_json).view_of())
+    assert pred_dec == .Some(pred.clone())
+
+    let pred_nested = "{\"nightShiftPredicate\":$pred_json}"
+    assert parse_night_shift_predicate(std.bytes.of_str(pred_nested).view_of()) == .Some(pred)
+    assert parse_night_shift_predicate(std.bytes.of_str("{\"nightShiftPredicate\":null}").view_of()).is_none()
+
+    // 4. ConfirmedDefect & GatekeeperEvidenceReport
+    let d1 = domain.ConfirmedDefect {
+        id: "def_1",
+        title: "500 on empty payload",
+        command: "curl -X POST /v1/cards",
+        output_snippet: "HTTP 500 panic",
+        severity: "critical",
+        breaks_intent: true,
+    }
+    let rep = domain.build_evidence_report(
+        "All integration checks green",
+        .L4,
+        [d1],
+        3u64,
+        .Some("pytest -k repro"),
+        .Some(1i64),
+        .Some(0i64),
+        ["Hyp A rolled back"],
+        .Passed,
+        .Passed,
+        .Some("Sketch"),
+        .Some("Single module"),
+        1798690002000i64,
+    )
+    let rep_json = encode_evidence_report(rep)
+    assert rep_json.contains("\"oneSafetyFact\":\"All integration checks green\"")
+    assert rep_json.contains("\"proofLevel\":\"L4\"")
+    assert rep_json.contains("\"filteredNitpickCount\":3")
+    assert rep_json.contains("\"reproBeforeCommand\":\"pytest -k repro\"")
+    assert rep_json.contains("\"reproBeforeExitCode\":1")
+    assert rep_json.contains("\"reproAfterExitCode\":0")
+    assert rep_json.contains("\"deslopStatus\":\"passed\"")
+    assert rep_json.contains("\"noCommentsStatus\":\"passed\"")
+    assert rep_json.contains("\"breaksIntent\":true")
+
+    let defs_dec = parse_confirmed_defects(std.bytes.of_str(rep_json).view_of())
+    assert defs_dec.len() == 1u64
+    assert defs_dec[0].id == "def_1"
+    assert defs_dec[0].output_snippet == "HTTP 500 panic"
+    assert defs_dec[0].breaks_intent
+
+    // 5. parse_str_array_field
+    let arr = parse_str_array_field(std.bytes.of_str("{\"dependsOnCardIds\":[\"c1\",\"c2\"]}").view_of(), "dependsOnCardIds")
+    assert arr.len() == 2u64
+    assert arr[0] == "c1"
+    assert arr[1] == "c2"
+}
+
+test "v2_kernel_codecs encodes DecisionForkCard, VerifierSkillStatus, NightShiftTsvRow, and flat V2 fields with exact camelCase keys" {
+    let fork = domain.build_boundary_decision_fork(
+        "df_1",
+        "fac_1",
+        .Some("card_1"),
+        ["breach A"],
+        ["compat B"],
+        1798690003000i64,
+    )
+    let fork_json = encode_decision_fork_card(fork)
+    assert fork_json.contains("\"factoryId\":\"fac_1\"")
+    assert fork_json.contains("\"kind\":\"boundary_breach\"")
+    assert fork_json.contains("\"titleZh\":")
+    assert fork_json.contains("\"blastRadius\":")
+    assert fork_json.contains("\"sunkCostRisk\":")
+    assert fork_json.contains("\"options\":[{")
+    assert fork_json.contains("\"actionKind\":\"refactor_within_boundary\"")
+    assert fork_json.contains("\"actionKind\":\"approve_boundary_override\"")
+    assert fork_json.contains("\"chosenOptionId\":null")
+    let parsed_opts = parse_decision_fork_options(std.bytes.of_str(fork_json).view_of())
+    assert parsed_opts.is_some()
+
+    let vs = domain.VerifierSkillStatus {
+        repo_id: "r1",
+        app_name: "demo",
+        skill_dir: "/tmp/demo/.agents/skills/verify-demo",
+        exists: true,
+        has_launch: true,
+        has_doctor: true,
+        has_drive: true,
+        has_evidence: true,
+        has_cleanup: true,
+        feature_map_files: ["README.md"],
+        missing_sections: [],
+        last_audited_at: .Some(1798690004000i64),
+    }
+    let vs_json = encode_verifier_skill_status(vs)
+    assert vs_json.contains("\"repoId\":\"r1\"")
+    assert vs_json.contains("\"hasLaunch\":true")
+    assert vs_json.contains("\"hasCleanup\":true")
+    assert vs_json.contains("\"featureMapFiles\":[\"README.md\"]")
+    assert vs_json.contains("\"missingSections\":[]")
+    assert vs_json.contains("\"lastAuditedAt\":1798690004000")
+
+    let tsv = domain.NightShiftTsvRow {
+        id: "tsv_1",
+        factory_id: "fac_1",
+        card_id: .None,
+        iteration: 1u64,
+        summary: "Step 1",
+        predicate_advanced: true,
+        predicate_met: false,
+        discarded_items: "",
+        ts: 1798690005000i64,
+    }
+    let tsv_json = encode_night_shift_tsv_row(tsv)
+    assert tsv_json.contains("\"factoryId\":\"fac_1\"")
+    assert tsv_json.contains("\"cardId\":null")
+    assert tsv_json.contains("\"predicateAdvanced\":true")
+    assert tsv_json.contains("\"predicateMet\":false")
+    assert tsv_json.contains("\"discardedItems\":\"\"")
+
+    // Flat CardV2Meta fields inside a JSON object parse cleanly with std.json.Cursor
+    let cm = domain.default_card_v2_meta("card_9")
+    let card_obj = "{\"id\":\"card_9\""
+    push_card_v2_fields(mut card_obj, cm)
+    card_obj.push("}")
+    let c_bytes = std.bytes.of_str(card_obj)
+    assert json_str_or(c_bytes.view_of(), "rigorTier", "") == "standard"
+    assert json_str_or(c_bytes.view_of(), "effectiveRigorTier", "") == "standard"
+    assert !json_bool_or(c_bytes.view_of(), "rigorAutoEscalated", true)
+    assert json_str_or(c_bytes.view_of(), "reproStatus", "") == "not_required"
+    assert json_str_or(c_bytes.view_of(), "translationStatus", "") == "none"
+    assert json_str_or(c_bytes.view_of(), "stagingMode", "") == "ship_complete"
+    assert !json_bool_or(c_bytes.view_of(), "dependencyLocked", true)
+
+    // Flat FactoryV2Meta + Repo V2 fields parse cleanly
+    let fm = domain.default_factory_v2_meta("fac_9")
+    let fac_obj = "{\"id\":\"fac_9\""
+    push_factory_v2_fields(mut fac_obj, fm)
+    fac_obj.push("}")
+    let f_bytes = std.bytes.of_str(fac_obj)
+    assert json_str_or(f_bytes.view_of(), "defaultRigorTier", "") == "standard"
+    assert fac_obj.contains("\"nightShiftPredicate\":null")
+
+    let repo_obj = "{\"id\":\"repo_9\""
+    push_repo_v2_fields(mut repo_obj, domain.default_protected_boundary())
+    repo_obj.push("}")
+    assert repo_obj.contains("\"protectedBoundary\":{\"protectedPaths\":[],\"onlineCompatRequired\":false}")
+}

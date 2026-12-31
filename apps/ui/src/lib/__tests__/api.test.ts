@@ -120,6 +120,59 @@ describe('SolFactoryApi', () => {
     expect(fetchSpy.mock.calls[2][0]).toBe('http://127.0.0.1:51234/v1/cards/card-1/stage-external');
   });
 
+  it('calls V2 Intelligent Core endpoints with exact paths and methods', async () => {
+    const okJson = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(okJson({ repoId: 'r1', exists: true, featureMapFiles: [], missingSections: [] }))
+      .mockResolvedValueOnce(okJson({ repoId: 'r1', exists: true, featureMapFiles: [], missingSections: [] }))
+      .mockResolvedValueOnce(okJson({ id: 'r1', name: 'app' }))
+      .mockResolvedValueOnce(okJson({ card: makeCard(), unlockedCardIds: ['c2'] }))
+      .mockResolvedValueOnce(okJson({ allowed: true }))
+      .mockResolvedValueOnce(okJson({ id: 'd1', status: 'resolved', chosenOptionId: 'option_a' }))
+      .mockResolvedValueOnce(okJson(makeCard({ titleZh: '修复按钮对齐' })))
+      .mockResolvedValueOnce(okJson({ rule: { id: 'rule-1' }, card: makeCard() }))
+      .mockResolvedValueOnce(okJson({ id: 'rule-1', status: 'active' }))
+      .mockResolvedValueOnce(okJson({ repoId: 'r1', targetFile: 'AGENTS.md', items: [], scannedLines: 10, auditedAt: 1 }))
+      .mockResolvedValueOnce(okJson({ ok: true, removedCount: 1, targetFile: 'AGENTS.md' }))
+      .mockResolvedValueOnce(okJson({ predicate: null, rows: [] }));
+
+    const api = new SolFactoryApi(TEST_CONN);
+    await api.bootstrapVerifierSkill('r1', { appName: 'app' });
+    await api.auditVerifierSkill('r1');
+    await api.updateProtectedBoundary('r1', { protectedPaths: ['contracts/'], onlineCompatRequired: true });
+    await api.lockUpstreamCard('c1');
+    await api.validateStaging('f1', { title: 't', stagingMode: 'ship_complete' });
+    await api.resolveDecisionFork('d1', { optionId: 'option_a' });
+    await api.translateCard('c1', { force: false });
+    await api.createHardeningCard('rule-1', { factoryId: 'f1' });
+    await api.resolveRuleConflict('rule-1', { resolution: 'keep_new' });
+    await api.auditProseFat('r1');
+    await api.trimProseFat('r1', { targetFile: 'AGENTS.md', linesToRemove: ['- old'] });
+    await api.getNightShiftTrail('f1');
+
+    const paths = fetchSpy.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`);
+    expect(paths).toEqual([
+      'POST http://127.0.0.1:51234/v1/repos/r1/verifier-skill/bootstrap',
+      'POST http://127.0.0.1:51234/v1/repos/r1/verifier-skill/audit',
+      'PUT http://127.0.0.1:51234/v1/repos/r1/protected-boundary',
+      'POST http://127.0.0.1:51234/v1/cards/c1/lock-upstream',
+      'POST http://127.0.0.1:51234/v1/factories/f1/validate-staging',
+      'POST http://127.0.0.1:51234/v1/decisions/d1/resolve',
+      'POST http://127.0.0.1:51234/v1/cards/c1/translate',
+      'POST http://127.0.0.1:51234/v1/rules/rule-1/create-hardening-card',
+      'POST http://127.0.0.1:51234/v1/rules/rule-1/resolve-conflict',
+      'POST http://127.0.0.1:51234/v1/repos/r1/rules/fat-audit',
+      'POST http://127.0.0.1:51234/v1/repos/r1/rules/fat-trim',
+      'GET http://127.0.0.1:51234/v1/factories/f1/night-shift/trail',
+    ]);
+  });
+
   it('builds HTTP 206 stream URLs with token query parameter', () => {
     expect(buildStreamUrl(TEST_CONN, 'art-123')).toBe(
       'http://127.0.0.1:51234/v1/artifacts/art-123/stream?token=secret-token-abc',

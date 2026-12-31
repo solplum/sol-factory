@@ -1,0 +1,336 @@
+namespace domain
+
+/// Resolves the effective rigor tier for a card and whether auto-escalation occurred.
+/// Auto-escalates to Rigorous when risk_level == HighRedline or changed_module_count >= 3.
+/// Auto-escalates Fast -> Standard when is_bug_fix is true so Repro-First discipline applies.
+pub fn resolve_effective_rigor(
+    factory_default: RigorTier,
+    card_override: Option<RigorTier>,
+    risk_level: RiskLevel,
+    changed_module_count: u64,
+    is_bug_fix: bool,
+) -> (RigorTier, bool, Option<str>) {
+    let requested = card_override ?? factory_default
+    let high_risk = risk_level == .HighRedline
+    let cross_module = changed_module_count >= 3u64
+
+    if high_risk || cross_module {
+        if requested == .Rigorous {
+            return (.Rigorous, false, .None)
+        }
+        let reason = if high_risk && cross_module {
+            "Auto-escalated to rigorous: high-redline risk and cross-module change ($changed_module_count modules >= 3)"
+        } else if high_risk {
+            "Auto-escalated to rigorous: high-redline risk requires architect sketch, blast radius, and heterogeneous review"
+        } else {
+            "Auto-escalated to rigorous: cross-module change spans $changed_module_count modules (>= 3)"
+        }
+        return (.Rigorous, true, .Some(reason))
+    }
+
+    if is_bug_fix && requested == .Fast {
+        return (
+            .Standard,
+            true,
+            .Some("Auto-escalated from fast to standard: bug-fix card requires Repro-First verification"),
+        )
+    }
+
+    (requested, false, .None)
+}
+
+/// Builds a concise, zero-bloat English stage prompt enforcing tier discipline.
+/// Arena and Formal Verify clauses are emitted ONLY when explicitly enabled.
+pub fn stage_prompt_en(
+    tier: RigorTier,
+    stage: str,
+    repo_verify_skill: Option<str>,
+    arena: bool,
+    formal_verify: bool,
+) -> str {
+    let stage_norm = std.text.ascii_lower_str(stage.trim())
+    let stage_label = if stage_norm.is_empty() { "execute" } else { stage_norm.clone() }
+    let tier_wire = rigor_tier_to_wire(tier)
+
+    let out = "Stage: $stage_label | Rigor: $tier_wire\n"
+
+    match tier {
+        .Fast => {
+            out.push("- Scope: execute the narrow change directly; run project lint/test checks before handoff.\n")
+        }
+        .Standard => {
+            out.push("- Repro-First: for bug fixes, run a failing reproduction script before edits, re-run the exact same script after edits until exit 0, and roll back any falsified hypothesis edits before trying the next hypothesis.\n")
+            out.push("- Pre-Review Self-Clean Gate: run deslop (remove dead code, defensive bloat, unrelated edits) and an independent no-comments pass (strip obvious narration comments, keep only non-obvious invariants) before NeedsYou.\n")
+        }
+        .Rigorous => {
+            out.push("- Architect & Blast Radius: produce a concise architect sketch and explicit blast radius summary before editing code.\n")
+            out.push("- Repro-First: for bug fixes, capture before-failure proof, prove fix with the exact same script after edits, and roll back falsified hypotheses cleanly.\n")
+            out.push("- Pre-Review Self-Clean Gate: pass both deslop and independent no-comments passes before review.\n")
+            out.push("- Heterogeneous Interrogate: submit diff and evidence to an independent heterogeneous model gatekeeper; surface only confirmed intent-breaking defects with command + output proof.\n")
+        }
+    }
+
+    if stage_norm == "plan" || stage_norm == "architect" {
+        out.push("- Deliverable: minimal verified plan, affected modules, and acceptance proof command.\n")
+    } else if stage_norm == "build" {
+        out.push("- Deliverable: scoped implementation in isolated sandbox without touching unrelated modules.\n")
+    } else if stage_norm == "prove" || stage_norm == "verify" {
+        out.push("- Deliverable: objective command output, exit codes, and real artifacts matching L1-L5 evidence ladder.\n")
+    } else if stage_norm == "review" || stage_norm == "gatekeeper" {
+        out.push("- Deliverable: one safety fact, proof level, and only command-verified intent-breaking defects (filter unverified nitpicks).\n")
+    }
+
+    let skill_clean = match repo_verify_skill {
+        .Some(p) => p.trim()
+        .None => ""
+    }
+    if !skill_clean.is_empty() {
+        out.push("- Verifier Skill Priority: use repo verifier skill at '$skill_clean' (Launch -> Doctor -> Drive -> Evidence -> Cleanup) before any ad-hoc checks.\n")
+    } else {
+        out.push("- Verification: run configured repository lint, test, and prover commands in the sandbox.\n")
+    }
+
+    if arena {
+        out.push("- Arena Mode: run independent candidate solutions and pick the winner strictly by objective verification evidence.\n")
+    }
+
+    if formal_verify {
+        out.push("- Formal Verify: run bounded state-machine invariant verification (pkg/verify) and record exhaustive proof verdict.\n")
+    }
+
+    out.trim()
+}
+
+/// Enforces Repro-First gate for Standard/Rigorous bug-fix cards before NeedsYou or Merged.
+pub fn validate_repro_gate(meta: CardV2Meta) -> Result<bool, TransitionError> {
+    if !meta.is_bug_fix {
+        return .Ok(true)
+    }
+    if meta.effective_rigor_tier == .Fast {
+        return .Ok(true)
+    }
+    if meta.repro_status != .AfterPassed {
+        return .Err(TransitionError {
+            code: "repro_gate_failed",
+            message: "Bug-fix card at ${rigor_tier_to_wire(meta.effective_rigor_tier)} rigor requires repro_status == after_passed (current: ${repro_status_to_wire(meta.repro_status)})",
+        })
+    }
+    let .Some(rep) = meta.evidence_report else {
+        return .Err(TransitionError {
+            code: "repro_evidence_missing",
+            message: "Bug-fix card requires evidence_report recording before-failure and after-pass repro proof",
+        })
+    }
+    let has_cmd = match rep.repro_before_command {
+        .Some(cmd) => !cmd.trim().is_empty()
+        .None => false
+    }
+    if !has_cmd {
+        return .Err(TransitionError {
+            code: "repro_evidence_incomplete",
+            message: "Evidence report must record a non-empty repro_before_command",
+        })
+    }
+    let before_failed = match rep.repro_before_exit_code {
+        .Some(code) => code != 0i64
+        .None => false
+    }
+    if !before_failed {
+        return .Err(TransitionError {
+            code: "repro_evidence_incomplete",
+            message: "Evidence report must record a non-zero repro_before_exit_code proving failure before fix",
+        })
+    }
+    let after_passed = match rep.repro_after_exit_code {
+        .Some(code) => code == 0i64
+        .None => false
+    }
+    if !after_passed {
+        return .Err(TransitionError {
+            code: "repro_evidence_incomplete",
+            message: "Evidence report must record repro_after_exit_code == 0 proving the same script passes after fix",
+        })
+    }
+    .Ok(true)
+}
+
+/// Enforces Pre-Review Self-Clean Gate (deslop + independent no-comments) for Standard/Rigorous cards.
+pub fn validate_self_clean_gate(meta: CardV2Meta) -> Result<bool, TransitionError> {
+    if meta.effective_rigor_tier == .Fast {
+        return .Ok(true)
+    }
+    let .Some(rep) = meta.evidence_report else {
+        return .Err(TransitionError {
+            code: "self_clean_gate_failed",
+            message: "Card at ${rigor_tier_to_wire(meta.effective_rigor_tier)} rigor requires evidence_report with deslop and no-comments passed",
+        })
+    }
+    if rep.deslop_status != .Passed {
+        return .Err(TransitionError {
+            code: "self_clean_deslop_failed",
+            message: "Pre-review self-clean gate failed: deslop_status is ${self_clean_status_to_wire(rep.deslop_status)} (expected passed)",
+        })
+    }
+    if rep.no_comments_status != .Passed {
+        return .Err(TransitionError {
+            code: "self_clean_no_comments_failed",
+            message: "Pre-review self-clean gate failed: no_comments_status is ${self_clean_status_to_wire(rep.no_comments_status)} (expected passed)",
+        })
+    }
+    .Ok(true)
+}
+
+priv fn normalize_defect_severity(raw: str) -> str {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    match lower {
+        "critical" => "critical"
+        "high" => "high"
+        _ => "medium"
+    }
+}
+
+/// Deterministically filters out unverified nitpicks (missing command, missing output_snippet, or !breaks_intent),
+/// incrementing filtered_nitpick_count for every filtered entry.
+pub fn filter_confirmed_defects(
+    raw_defects: [ConfirmedDefect],
+    initial_filtered_nitpicks: u64,
+) -> (Vec<ConfirmedDefect>, u64) {
+    let confirmed: Vec<ConfirmedDefect> = []
+    let filtered = initial_filtered_nitpicks
+    for d in raw_defects {
+        let cmd_clean = d.command.trim()
+        let out_clean = d.output_snippet.trim()
+        if !cmd_clean.is_empty() && !out_clean.is_empty() && d.breaks_intent {
+            confirmed.push(ConfirmedDefect {
+                id: d.id.clone(),
+                title: d.title.trim(),
+                command: cmd_clean,
+                output_snippet: out_clean,
+                severity: normalize_defect_severity(d.severity),
+                breaks_intent: true,
+            })
+        } else {
+            filtered += 1u64
+        }
+    }
+    (confirmed, filtered)
+}
+
+/// Constructs a GatekeeperEvidenceReport with deterministic defect filtering so unverified nitpicks never reach the user.
+pub fn build_evidence_report(
+    one_safety_fact: str,
+    proof_level: EvidenceLevel,
+    raw_defects: [ConfirmedDefect],
+    initial_filtered_nitpicks: u64,
+    repro_before_command: Option<str>,
+    repro_before_exit_code: Option<i64>,
+    repro_after_exit_code: Option<i64>,
+    rolled_back_hypotheses: [str],
+    deslop_status: SelfCleanGateStatus,
+    no_comments_status: SelfCleanGateStatus,
+    architect_sketch: Option<str>,
+    blast_radius_summary: Option<str>,
+    generated_at: i64,
+) -> GatekeeperEvidenceReport {
+    let (confirmed_defects, filtered_nitpick_count) = filter_confirmed_defects(
+        raw_defects,
+        initial_filtered_nitpicks,
+    )
+    let hyps: Vec<str> = []
+    for h in rolled_back_hypotheses {
+        let trimmed = h.trim()
+        if !trimmed.is_empty() {
+            hyps.push(trimmed)
+        }
+    }
+    let clean_cmd: Option<str> = match repro_before_command {
+        .Some(c) => {
+            let t = c.trim()
+            if t.is_empty() { .None } else { .Some(t) }
+        }
+        .None => .None
+    }
+    let clean_sketch: Option<str> = match architect_sketch {
+        .Some(s) => {
+            let t = s.trim()
+            if t.is_empty() { .None } else { .Some(t) }
+        }
+        .None => .None
+    }
+    let clean_blast: Option<str> = match blast_radius_summary {
+        .Some(s) => {
+            let t = s.trim()
+            if t.is_empty() { .None } else { .Some(t) }
+        }
+        .None => .None
+    }
+    GatekeeperEvidenceReport {
+        one_safety_fact: one_safety_fact.trim(),
+        proof_level,
+        confirmed_defects,
+        filtered_nitpick_count,
+        repro_before_command: clean_cmd,
+        repro_before_exit_code,
+        repro_after_exit_code,
+        rolled_back_hypotheses: hyps,
+        deslop_status,
+        no_comments_status,
+        architect_sketch: clean_sketch,
+        blast_radius_summary: clean_blast,
+        generated_at,
+    }
+}
+
+/// Refuses Night Shift / autonomous loop entry unless description, check_command, and target_condition are all non-empty.
+pub fn validate_night_shift_entry(predicate: Option<NightShiftPredicate>) -> Result<bool, TransitionError> {
+    let .Some(p) = predicate else {
+        return .Err(TransitionError {
+            code: "night_shift_predicate_required",
+            message: "Night Shift entry requires a machine-checkable exit predicate (description, checkCommand, targetCondition)",
+        })
+    }
+    if p.description.trim().is_empty() {
+        return .Err(TransitionError {
+            code: "night_shift_predicate_invalid",
+            message: "Night Shift exit predicate description must be non-empty",
+        })
+    }
+    if p.check_command.trim().is_empty() {
+        return .Err(TransitionError {
+            code: "night_shift_predicate_invalid",
+            message: "Night Shift exit predicate check_command must be non-empty",
+        })
+    }
+    if p.target_condition.trim().is_empty() {
+        return .Err(TransitionError {
+            code: "night_shift_predicate_invalid",
+            message: "Night Shift exit predicate target_condition must be non-empty",
+        })
+    }
+    .Ok(true)
+}
+
+priv fn escape_tsv_field(s: str) -> str {
+    let step1 = s.replace("\\", "\\\\")
+    let step2 = step1.replace("\t", "\\t")
+    let step3 = step2.replace("\r", "\\r")
+    step3.replace("\n", "\\n")
+}
+
+pub fn night_shift_tsv_header() -> str {
+    "iteration\tts\tcard_id\tpredicate_advanced\tpredicate_met\tsummary\tdiscarded"
+}
+
+/// Formats a NightShiftTsvRow into a single tab/newline-escaped TSV line:
+/// iteration\tts\tcard_id\tpredicate_advanced\tpredicate_met\tsummary\tdiscarded
+pub fn format_tsv_row(row: NightShiftTsvRow) -> str {
+    let cid = match row.card_id {
+        .Some(id) => escape_tsv_field(id)
+        .None => ""
+    }
+    let adv = if row.predicate_advanced { "true" } else { "false" }
+    let met = if row.predicate_met { "true" } else { "false" }
+    let sum = escape_tsv_field(row.summary)
+    let disc = escape_tsv_field(row.discarded_items)
+    "${row.iteration}\t${row.ts}\t$cid\t$adv\t$met\t$sum\t$disc"
+}

@@ -1,0 +1,841 @@
+namespace db
+
+priv fn v2_map_err(e: bsqlite.Error) -> DbError {
+    match e {
+        .Sql { at } => DbError { message: "SQL error at byte $at" }
+        .Io => DbError { message: "SQLite IO error" }
+        .Truncated => DbError { message: "SQLite file truncated" }
+        .Corrupt => DbError { message: "SQLite database corrupt" }
+        .InvalidHeader => DbError { message: "SQLite invalid header" }
+        .Unsupported => DbError { message: "SQLite unsupported feature" }
+        .NotFound => DbError { message: "SQLite row or object not found" }
+        .Usage => DbError { message: "SQLite usage error" }
+        .Ambiguous => DbError { message: "SQLite ambiguous reference" }
+        .IntegerOverflow => DbError { message: "SQLite integer overflow" }
+        .ResourceLimit => DbError { message: "SQLite resource limit" }
+        .Full => DbError { message: "SQLite database full" }
+        .BrokenPipe => DbError { message: "SQLite broken pipe" }
+        .Busy => DbError { message: "SQLite database busy" }
+        .Constraint => DbError { message: "SQLite constraint violation" }
+        .Mismatch => DbError { message: "SQLite type mismatch" }
+        .Transaction => DbError { message: "SQLite transaction error" }
+        .UnseededRandom => DbError { message: "SQLite unseeded random" }
+    }
+}
+
+priv fn v2_table_has_column(mut store: FactoryStore, table: str, col_name: str) -> bool needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query("PRAGMA table_info($table)") catch { e => fail v2_map_err(e) }
+    let i: u64 = 0
+    while i < rows.len() {
+        if cell_str(rows, i, 1) == col_name {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn v2_ensure_column(mut store: FactoryStore, table: str, col_name: str, col_def: str) needs { std.sys.Fs } fails { DbError } {
+    if !v2_table_has_column(mut store, table, col_name)? {
+        let _ = store.db.exec("ALTER TABLE $table ADD COLUMN $col_name $col_def") catch { e => fail v2_map_err(e) }
+    }
+}
+
+/// Strictly idempotent V2 SQLite migration safe on existing V1 databases with zero data loss.
+pub fn migrate_v2_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
+    // repos V2 columns
+    v2_ensure_column(mut store, "repos", "protected_paths", "TEXT NOT NULL DEFAULT '[]'")?
+    v2_ensure_column(mut store, "repos", "online_compat_required", "INTEGER NOT NULL DEFAULT 0")?
+
+    // factories V2 columns
+    v2_ensure_column(mut store, "factories", "default_rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
+    v2_ensure_column(mut store, "factories", "night_shift_predicate", "TEXT")?
+
+    // cards V2 columns
+    v2_ensure_column(mut store, "cards", "rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
+    v2_ensure_column(mut store, "cards", "effective_rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
+    v2_ensure_column(mut store, "cards", "rigor_auto_escalated", "INTEGER NOT NULL DEFAULT 0")?
+    v2_ensure_column(mut store, "cards", "rigor_escalation_reason", "TEXT")?
+    v2_ensure_column(mut store, "cards", "is_bug_fix", "INTEGER NOT NULL DEFAULT 0")?
+    v2_ensure_column(mut store, "cards", "repro_status", "TEXT NOT NULL DEFAULT 'not_required'")?
+    v2_ensure_column(mut store, "cards", "arena_enabled", "INTEGER NOT NULL DEFAULT 0")?
+    v2_ensure_column(mut store, "cards", "formal_verify_enabled", "INTEGER NOT NULL DEFAULT 0")?
+    v2_ensure_column(mut store, "cards", "title_zh", "TEXT")?
+    v2_ensure_column(mut store, "cards", "description_zh", "TEXT")?
+    v2_ensure_column(mut store, "cards", "translation_status", "TEXT NOT NULL DEFAULT 'none'")?
+    v2_ensure_column(mut store, "cards", "depends_on_card_ids", "TEXT NOT NULL DEFAULT '[]'")?
+    v2_ensure_column(mut store, "cards", "dependency_locked", "INTEGER NOT NULL DEFAULT 0")?
+    v2_ensure_column(mut store, "cards", "blocking_upstream_ids", "TEXT NOT NULL DEFAULT '[]'")?
+    v2_ensure_column(mut store, "cards", "requires_user_lock", "INTEGER NOT NULL DEFAULT 0")?
+    v2_ensure_column(mut store, "cards", "locked_by_user_at", "INTEGER")?
+    v2_ensure_column(mut store, "cards", "staging_mode", "TEXT NOT NULL DEFAULT 'ship_complete'")?
+    v2_ensure_column(mut store, "cards", "staging_evidence", "TEXT")?
+    v2_ensure_column(mut store, "cards", "evidence_report", "TEXT")?
+
+    // memory_rules V2 columns
+    v2_ensure_column(mut store, "memory_rules", "canonical_en", "TEXT")?
+    v2_ensure_column(mut store, "memory_rules", "display_zh", "TEXT")?
+    v2_ensure_column(mut store, "memory_rules", "source_kind", "TEXT NOT NULL DEFAULT 'manual'")?
+    v2_ensure_column(mut store, "memory_rules", "codification_level", "TEXT")?
+    v2_ensure_column(mut store, "memory_rules", "conflict_with_rule_id", "TEXT")?
+    v2_ensure_column(mut store, "memory_rules", "conflict_summary", "TEXT")?
+    v2_ensure_column(mut store, "memory_rules", "duplicate_of_rule_id", "TEXT")?
+    v2_ensure_column(mut store, "memory_rules", "hardening_proposal", "TEXT")?
+    v2_ensure_column(mut store, "memory_rules", "llm_engine", "TEXT")?
+
+    // New V2 tables
+    let new_tables: [str; 3] = [
+        "CREATE TABLE IF NOT EXISTS decision_cards (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, card_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, title_zh TEXT, summary TEXT NOT NULL, summary_zh TEXT, blast_radius TEXT NOT NULL, sunk_cost_risk TEXT NOT NULL, options_json TEXT NOT NULL, status TEXT NOT NULL, chosen_option_id TEXT, resolved_at INTEGER, created_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS night_shift_tsv (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, card_id TEXT, iteration INTEGER NOT NULL, summary TEXT NOT NULL, predicate_advanced INTEGER NOT NULL, predicate_met INTEGER NOT NULL, discarded_items TEXT NOT NULL, ts INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS verifier_skill_audits (repo_id TEXT PRIMARY KEY, app_name TEXT NOT NULL, skill_dir TEXT NOT NULL, exists_flag INTEGER NOT NULL, has_launch INTEGER NOT NULL, has_doctor INTEGER NOT NULL, has_drive INTEGER NOT NULL, has_evidence INTEGER NOT NULL, has_cleanup INTEGER NOT NULL, feature_map_files TEXT NOT NULL DEFAULT '[]', missing_sections TEXT NOT NULL DEFAULT '[]', last_audited_at INTEGER)",
+    ]
+    for sql in new_tables {
+        let _ = store.db.exec(sql) catch { e => fail v2_map_err(e) }
+    }
+}
+
+// --- Self-contained JSON helpers for V2 structured columns ---
+
+priv fn v2_j_str(s: str) -> str {
+    std.json.encode(s)
+}
+
+priv fn v2_j_opt_str(o: Option<str>) -> str {
+    match o {
+        .Some(s) => std.json.encode(s)
+        .None => "null"
+    }
+}
+
+priv fn v2_j_opt_i64(o: Option<i64>) -> str {
+    match o {
+        .Some(v) => "$v"
+        .None => "null"
+    }
+}
+
+priv fn v2_j_bool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+priv fn v2_encode_str_array(xs: [str]) -> str {
+    let out = "["
+    let first = true
+    for i in 0..xs.len() {
+        if !first { out.push(",") }
+        out.push(v2_j_str(xs[i]))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+priv fn v2_decode_str_array(raw: str) -> Vec<str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "[]" {
+        return []
+    }
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            if (try el.as_str()) is .Ok(s) {
+                out.push(s)
+            }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn v2_decode_str_array_from_cursor(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if (c.opt_field(key) ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            let next_opt = cur.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                if (try el.as_str()) is .Ok(s) {
+                    out.push(s)
+                }
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn v2_encode_night_shift_predicate(p: domain.NightShiftPredicate) -> str {
+    "{\"id\":${v2_j_str(p.id)},\"description\":${v2_j_str(p.description)},\"checkCommand\":${v2_j_str(p.check_command)},\"targetCondition\":${v2_j_str(p.target_condition)},\"met\":${v2_j_bool(p.met)},\"lastCheckedAt\":${v2_j_opt_i64(p.last_checked_at)}}"
+}
+
+priv fn v2_decode_night_shift_predicate(raw: str) -> Option<domain.NightShiftPredicate> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "null" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let id = c.str_or("id", "") ?? ""
+    if id.is_empty() {
+        return .None
+    }
+    .Some(domain.NightShiftPredicate {
+        id,
+        description: c.str_or("description", "") ?? "",
+        check_command: c.str_or("checkCommand", "") ?? "",
+        target_condition: c.str_or("targetCondition", "") ?? "",
+        met: c.bool_or("met", false) ?? false,
+        last_checked_at: c.opt_i64("lastCheckedAt") ?? .None,
+    })
+}
+
+priv fn v2_encode_staging_evidence(se: domain.StagingEvidence) -> str {
+    "{\"mode\":${v2_j_str(domain.staging_mode_to_wire(se.mode))},\"hypothesisStatement\":${v2_j_opt_str(se.hypothesis_statement)},\"sunkCostAssetsAtRisk\":${v2_encode_str_array(se.sunk_cost_assets_at_risk.view_of())},\"externalBlockerRef\":${v2_j_opt_str(se.external_blocker_ref)},\"rationale\":${v2_j_str(se.rationale)}}"
+}
+
+priv fn v2_decode_staging_evidence(raw: str) -> Option<domain.StagingEvidence> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "null" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let kind_ok = match (try c.kind()) {
+        .Ok(.Object) => true
+        _ => false
+    }
+    if !kind_ok {
+        return .None
+    }
+    .Some(domain.StagingEvidence {
+        mode: domain.staging_mode_from_wire(c.str_or("mode", "ship_complete") ?? "ship_complete"),
+        hypothesis_statement: c.opt_str("hypothesisStatement") ?? .None,
+        sunk_cost_assets_at_risk: v2_decode_str_array_from_cursor(c, "sunkCostAssetsAtRisk"),
+        external_blocker_ref: c.opt_str("externalBlockerRef") ?? .None,
+        rationale: c.str_or("rationale", "") ?? "",
+    })
+}
+
+priv fn v2_encode_confirmed_defect(d: domain.ConfirmedDefect) -> str {
+    "{\"id\":${v2_j_str(d.id)},\"title\":${v2_j_str(d.title)},\"command\":${v2_j_str(d.command)},\"outputSnippet\":${v2_j_str(d.output_snippet)},\"severity\":${v2_j_str(d.severity)},\"breaksIntent\":${v2_j_bool(d.breaks_intent)}}"
+}
+
+priv fn v2_encode_evidence_report(r: domain.GatekeeperEvidenceReport) -> str {
+    let defs = "["
+    let first = true
+    for i in 0..r.confirmed_defects.len() {
+        if !first { defs.push(",") }
+        defs.push(v2_encode_confirmed_defect(r.confirmed_defects[i]))
+        first = false
+    }
+    defs.push("]")
+    let out = "{"
+    out.push("\"oneSafetyFact\":${v2_j_str(r.one_safety_fact)},")
+    out.push("\"proofLevel\":${v2_j_str(domain.evidence_level_to_wire(r.proof_level))},")
+    out.push("\"confirmedDefects\":$defs,")
+    out.push("\"filteredNitpickCount\":${r.filtered_nitpick_count},")
+    out.push("\"reproBeforeCommand\":${v2_j_opt_str(r.repro_before_command)},")
+    out.push("\"reproBeforeExitCode\":${v2_j_opt_i64(r.repro_before_exit_code)},")
+    out.push("\"reproAfterExitCode\":${v2_j_opt_i64(r.repro_after_exit_code)},")
+    out.push("\"rolledBackHypotheses\":${v2_encode_str_array(r.rolled_back_hypotheses.view_of())},")
+    out.push("\"deslopStatus\":${v2_j_str(domain.self_clean_status_to_wire(r.deslop_status))},")
+    out.push("\"noCommentsStatus\":${v2_j_str(domain.self_clean_status_to_wire(r.no_comments_status))},")
+    out.push("\"architectSketch\":${v2_j_opt_str(r.architect_sketch)},")
+    out.push("\"blastRadiusSummary\":${v2_j_opt_str(r.blast_radius_summary)},")
+    out.push("\"generatedAt\":${r.generated_at}")
+    out.push("}")
+    out
+}
+
+priv fn v2_decode_evidence_report(raw: str) -> Option<domain.GatekeeperEvidenceReport> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "null" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let kind_ok = match (try c.kind()) {
+        .Ok(.Object) => true
+        _ => false
+    }
+    if !kind_ok {
+        return .None
+    }
+    let defects: Vec<domain.ConfirmedDefect> = []
+    if (c.opt_field("confirmedDefects") ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            let next_opt = cur.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                defects.push(domain.ConfirmedDefect {
+                    id: el.str_or("id", "") ?? "",
+                    title: el.str_or("title", "") ?? "",
+                    command: el.str_or("command", "") ?? "",
+                    output_snippet: el.str_or("outputSnippet", "") ?? "",
+                    severity: el.str_or("severity", "medium") ?? "medium",
+                    breaks_intent: el.bool_or("breaksIntent", true) ?? true,
+                })
+            } else {
+                break
+            }
+        }
+    }
+    .Some(domain.GatekeeperEvidenceReport {
+        one_safety_fact: c.str_or("oneSafetyFact", "") ?? "",
+        proof_level: domain.evidence_level_from_wire(c.str_or("proofLevel", "L1") ?? "L1"),
+        confirmed_defects: defects,
+        filtered_nitpick_count: c.u64_or("filteredNitpickCount", 0) ?? 0,
+        repro_before_command: c.opt_str("reproBeforeCommand") ?? .None,
+        repro_before_exit_code: c.opt_i64("reproBeforeExitCode") ?? .None,
+        repro_after_exit_code: c.opt_i64("reproAfterExitCode") ?? .None,
+        rolled_back_hypotheses: v2_decode_str_array_from_cursor(c, "rolledBackHypotheses"),
+        deslop_status: domain.self_clean_status_from_wire(c.str_or("deslopStatus", "pending") ?? "pending"),
+        no_comments_status: domain.self_clean_status_from_wire(c.str_or("noCommentsStatus", "pending") ?? "pending"),
+        architect_sketch: c.opt_str("architectSketch") ?? .None,
+        blast_radius_summary: c.opt_str("blastRadiusSummary") ?? .None,
+        generated_at: c.i64_or("generatedAt", 0) ?? 0,
+    })
+}
+
+priv fn v2_encode_hardening_proposal(p: domain.HardeningCardProposal) -> str {
+    "{\"title\":${v2_j_str(p.title)},\"description\":${v2_j_str(p.description)},\"codificationLevel\":${v2_j_str(domain.codification_level_to_wire(p.codification_level))},\"createdCardId\":${v2_j_opt_str(p.created_card_id)}}"
+}
+
+priv fn v2_decode_hardening_proposal(raw: str) -> Option<domain.HardeningCardProposal> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "null" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let title = c.str_or("title", "") ?? ""
+    if title.is_empty() {
+        return .None
+    }
+    .Some(domain.HardeningCardProposal {
+        title,
+        description: c.str_or("description", "") ?? "",
+        codification_level: domain.codification_level_from_wire(c.str_or("codificationLevel", "prose_agents_md") ?? "prose_agents_md"),
+        created_card_id: c.opt_str("createdCardId") ?? .None,
+    })
+}
+
+priv fn v2_encode_decision_option(o: domain.DecisionForkOption) -> str {
+    "{\"id\":${v2_j_str(o.id)},\"label\":${v2_j_str(o.label)},\"labelZh\":${v2_j_opt_str(o.label_zh)},\"summary\":${v2_j_str(o.summary)},\"summaryZh\":${v2_j_opt_str(o.summary_zh)},\"blastRadius\":${v2_j_str(o.blast_radius)},\"sunkCostImpact\":${v2_j_str(o.sunk_cost_impact)},\"actionKind\":${v2_j_str(o.action_kind)}}"
+}
+
+priv fn v2_decode_decision_option(el: std.json.Cursor, fallback_id: str) -> domain.DecisionForkOption {
+    domain.DecisionForkOption {
+        id: el.str_or("id", fallback_id) ?? fallback_id.clone(),
+        label: el.str_or("label", "") ?? "",
+        label_zh: el.opt_str("labelZh") ?? .None,
+        summary: el.str_or("summary", "") ?? "",
+        summary_zh: el.opt_str("summaryZh") ?? .None,
+        blast_radius: el.str_or("blastRadius", "") ?? "",
+        sunk_cost_impact: el.str_or("sunkCostImpact", "") ?? "",
+        action_kind: el.str_or("actionKind", "refactor_within_boundary") ?? "refactor_within_boundary",
+    }
+}
+
+priv fn v2_default_decision_option(id: str) -> domain.DecisionForkOption {
+    domain.DecisionForkOption {
+        id: id.clone(),
+        label: "",
+        label_zh: .None,
+        summary: "",
+        summary_zh: .None,
+        blast_radius: "",
+        sunk_cost_impact: "",
+        action_kind: "refactor_within_boundary",
+    }
+}
+
+priv fn v2_decode_decision_options(raw: str) -> (domain.DecisionForkOption, domain.DecisionForkOption) {
+    let opt_a = v2_default_decision_option("option_a")
+    let opt_b = v2_default_decision_option("option_b")
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return (opt_a, opt_b)
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    if (cur.next_elem() ?? .None) is .Some(el0) {
+        opt_a = v2_decode_decision_option(el0, "option_a")
+    }
+    if (cur.next_elem() ?? .None) is .Some(el1) {
+        opt_b = v2_decode_decision_option(el1, "option_b")
+    }
+    (opt_a, opt_b)
+}
+
+// --- 1. Repo Protected Boundary ---
+
+pub fn save_repo_protected_boundary(
+    mut store: FactoryStore,
+    repo_id: str,
+    cfg: domain.ProtectedBoundaryConfig,
+) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "UPDATE repos SET protected_paths = ?1, online_compat_required = ?2 WHERE id = ?3",
+        [
+            val_text(v2_encode_str_array(cfg.protected_paths.view_of())),
+            val_bool(cfg.online_compat_required),
+            val_text(repo_id),
+        ],
+    ) catch { e => fail v2_map_err(e) }
+}
+
+pub fn load_repo_protected_boundary(
+    mut store: FactoryStore,
+    repo_id: str,
+) -> domain.ProtectedBoundaryConfig needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT protected_paths, online_compat_required FROM repos WHERE id = ?1",
+        [val_text(repo_id)],
+    ) catch { e => fail v2_map_err(e) }
+    if rows.is_empty() {
+        return domain.default_protected_boundary()
+    }
+    domain.ProtectedBoundaryConfig {
+        protected_paths: v2_decode_str_array(cell_str(rows, 0, 0)),
+        online_compat_required: cell_bool(rows, 0, 1),
+    }
+}
+
+// --- 2. Factory V2 Meta ---
+
+pub fn save_factory_v2_meta(
+    mut store: FactoryStore,
+    meta: domain.FactoryV2Meta,
+) needs { std.sys.Fs } fails { DbError } {
+    let pred_val: bsqlite.OwnedVal = match meta.night_shift_predicate {
+        .Some(p) => val_text(v2_encode_night_shift_predicate(p))
+        .None => .Null
+    }
+    let _ = store.db.exec_params(
+        "UPDATE factories SET default_rigor_tier = ?1, night_shift_predicate = ?2 WHERE id = ?3",
+        [
+            val_text(domain.rigor_tier_to_wire(meta.default_rigor_tier)),
+            move pred_val,
+            val_text(meta.factory_id),
+        ],
+    ) catch { e => fail v2_map_err(e) }
+}
+
+pub fn load_factory_v2_meta(
+    mut store: FactoryStore,
+    factory_id: str,
+) -> domain.FactoryV2Meta needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT default_rigor_tier, night_shift_predicate FROM factories WHERE id = ?1",
+        [val_text(factory_id)],
+    ) catch { e => fail v2_map_err(e) }
+    if rows.is_empty() {
+        return domain.default_factory_v2_meta(factory_id)
+    }
+    let pred_opt: Option<domain.NightShiftPredicate> = match cell_opt_str(rows, 0, 1) {
+        .Some(raw) => v2_decode_night_shift_predicate(raw)
+        .None => .None
+    }
+    domain.FactoryV2Meta {
+        factory_id: factory_id.clone(),
+        default_rigor_tier: domain.rigor_tier_from_wire(cell_str(rows, 0, 0)),
+        night_shift_predicate: pred_opt,
+    }
+}
+
+// --- 3. Card V2 Meta & Dual-Track Translation Cache ---
+
+pub fn save_card_v2_meta(
+    mut store: FactoryStore,
+    meta: domain.CardV2Meta,
+) needs { std.sys.Fs } fails { DbError } {
+    let se_val: bsqlite.OwnedVal = match meta.staging_evidence {
+        .Some(se) => val_text(v2_encode_staging_evidence(se))
+        .None => .Null
+    }
+    let er_val: bsqlite.OwnedVal = match meta.evidence_report {
+        .Some(er) => val_text(v2_encode_evidence_report(er))
+        .None => .Null
+    }
+    let _ = store.db.exec_params(
+        "UPDATE cards SET rigor_tier = ?1, effective_rigor_tier = ?2, rigor_auto_escalated = ?3, rigor_escalation_reason = ?4, is_bug_fix = ?5, repro_status = ?6, arena_enabled = ?7, formal_verify_enabled = ?8, title_zh = ?9, description_zh = ?10, translation_status = ?11, depends_on_card_ids = ?12, dependency_locked = ?13, blocking_upstream_ids = ?14, requires_user_lock = ?15, locked_by_user_at = ?16, staging_mode = ?17, staging_evidence = ?18, evidence_report = ?19 WHERE id = ?20",
+        [
+            val_text(domain.rigor_tier_to_wire(meta.rigor_tier)),
+            val_text(domain.rigor_tier_to_wire(meta.effective_rigor_tier)),
+            val_bool(meta.rigor_auto_escalated),
+            val_opt_text(meta.rigor_escalation_reason),
+            val_bool(meta.is_bug_fix),
+            val_text(domain.repro_status_to_wire(meta.repro_status)),
+            val_bool(meta.arena_enabled),
+            val_bool(meta.formal_verify_enabled),
+            val_opt_text(meta.title_zh),
+            val_opt_text(meta.description_zh),
+            val_text(domain.translation_status_to_wire(meta.translation_status)),
+            val_text(v2_encode_str_array(meta.depends_on_card_ids.view_of())),
+            val_bool(meta.dependency_locked),
+            val_text(v2_encode_str_array(meta.blocking_upstream_ids.view_of())),
+            val_bool(meta.requires_user_lock),
+            val_opt_i64(meta.locked_by_user_at),
+            val_text(domain.staging_mode_to_wire(meta.staging_mode)),
+            move se_val,
+            move er_val,
+            val_text(meta.card_id),
+        ],
+    ) catch { e => fail v2_map_err(e) }
+}
+
+pub fn load_card_v2_meta(
+    mut store: FactoryStore,
+    card_id: str,
+) -> domain.CardV2Meta needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT rigor_tier, effective_rigor_tier, rigor_auto_escalated, rigor_escalation_reason, is_bug_fix, repro_status, arena_enabled, formal_verify_enabled, title_zh, description_zh, translation_status, depends_on_card_ids, dependency_locked, blocking_upstream_ids, requires_user_lock, locked_by_user_at, staging_mode, staging_evidence, evidence_report FROM cards WHERE id = ?1",
+        [val_text(card_id)],
+    ) catch { e => fail v2_map_err(e) }
+    if rows.is_empty() {
+        return domain.default_card_v2_meta(card_id)
+    }
+    let se_opt: Option<domain.StagingEvidence> = match cell_opt_str(rows, 0, 17) {
+        .Some(raw) => v2_decode_staging_evidence(raw)
+        .None => .None
+    }
+    let er_opt: Option<domain.GatekeeperEvidenceReport> = match cell_opt_str(rows, 0, 18) {
+        .Some(raw) => v2_decode_evidence_report(raw)
+        .None => .None
+    }
+    domain.CardV2Meta {
+        card_id: card_id.clone(),
+        rigor_tier: domain.rigor_tier_from_wire(cell_str(rows, 0, 0)),
+        effective_rigor_tier: domain.rigor_tier_from_wire(cell_str(rows, 0, 1)),
+        rigor_auto_escalated: cell_bool(rows, 0, 2),
+        rigor_escalation_reason: cell_opt_str(rows, 0, 3),
+        is_bug_fix: cell_bool(rows, 0, 4),
+        repro_status: domain.repro_status_from_wire(cell_str(rows, 0, 5)),
+        arena_enabled: cell_bool(rows, 0, 6),
+        formal_verify_enabled: cell_bool(rows, 0, 7),
+        title_zh: cell_opt_str(rows, 0, 8),
+        description_zh: cell_opt_str(rows, 0, 9),
+        translation_status: domain.translation_status_from_wire(cell_str(rows, 0, 10)),
+        depends_on_card_ids: v2_decode_str_array(cell_str(rows, 0, 11)),
+        dependency_locked: cell_bool(rows, 0, 12),
+        blocking_upstream_ids: v2_decode_str_array(cell_str(rows, 0, 13)),
+        requires_user_lock: cell_bool(rows, 0, 14),
+        locked_by_user_at: cell_opt_i64(rows, 0, 15),
+        staging_mode: domain.staging_mode_from_wire(cell_str(rows, 0, 16)),
+        staging_evidence: se_opt,
+        evidence_report: er_opt,
+    }
+}
+
+/// Updates ONLY the dual-track Chinese display cache columns on `cards`,
+/// never touching canonical `title`, `description`, or other fields.
+pub fn save_card_translation_cache(
+    mut store: FactoryStore,
+    card_id: str,
+    title_zh: Option<str>,
+    description_zh: Option<str>,
+    status: domain.TranslationStatus,
+) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "UPDATE cards SET title_zh = ?1, description_zh = ?2, translation_status = ?3 WHERE id = ?4",
+        [
+            val_opt_text(title_zh),
+            val_opt_text(description_zh),
+            val_text(domain.translation_status_to_wire(status)),
+            val_text(card_id),
+        ],
+    ) catch { e => fail v2_map_err(e) }
+}
+
+// --- 4. Rule V2 Meta ---
+
+pub fn save_rule_v2_meta(
+    mut store: FactoryStore,
+    meta: domain.RuleV2Meta,
+) needs { std.sys.Fs } fails { DbError } {
+    let cod_val: bsqlite.OwnedVal = match meta.codification_level {
+        .Some(c) => val_text(domain.codification_level_to_wire(c))
+        .None => .Null
+    }
+    let hp_val: bsqlite.OwnedVal = match meta.hardening_proposal {
+        .Some(p) => val_text(v2_encode_hardening_proposal(p))
+        .None => .Null
+    }
+    let _ = store.db.exec_params(
+        "UPDATE memory_rules SET canonical_en = ?1, display_zh = ?2, source_kind = ?3, codification_level = ?4, conflict_with_rule_id = ?5, conflict_summary = ?6, duplicate_of_rule_id = ?7, hardening_proposal = ?8, llm_engine = ?9 WHERE id = ?10",
+        [
+            val_opt_text(meta.canonical_en),
+            val_opt_text(meta.display_zh),
+            val_text(domain.rule_source_kind_to_wire(meta.source_kind)),
+            move cod_val,
+            val_opt_text(meta.conflict_with_rule_id),
+            val_opt_text(meta.conflict_summary),
+            val_opt_text(meta.duplicate_of_rule_id),
+            move hp_val,
+            val_opt_text(meta.llm_engine),
+            val_text(meta.rule_id),
+        ],
+    ) catch { e => fail v2_map_err(e) }
+}
+
+pub fn load_rule_v2_meta(
+    mut store: FactoryStore,
+    rule_id: str,
+) -> domain.RuleV2Meta needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT canonical_en, display_zh, source_kind, codification_level, conflict_with_rule_id, conflict_summary, duplicate_of_rule_id, hardening_proposal, llm_engine FROM memory_rules WHERE id = ?1",
+        [val_text(rule_id)],
+    ) catch { e => fail v2_map_err(e) }
+    if rows.is_empty() {
+        return domain.default_rule_v2_meta(rule_id)
+    }
+    let cod_opt: Option<domain.CodificationLevel> = match cell_opt_str(rows, 0, 3) {
+        .Some(s) => .Some(domain.codification_level_from_wire(s))
+        .None => .None
+    }
+    let hp_opt: Option<domain.HardeningCardProposal> = match cell_opt_str(rows, 0, 7) {
+        .Some(raw) => v2_decode_hardening_proposal(raw)
+        .None => .None
+    }
+    domain.RuleV2Meta {
+        rule_id: rule_id.clone(),
+        canonical_en: cell_opt_str(rows, 0, 0),
+        display_zh: cell_opt_str(rows, 0, 1),
+        source_kind: domain.rule_source_kind_from_wire(cell_str(rows, 0, 2)),
+        codification_level: cod_opt,
+        conflict_with_rule_id: cell_opt_str(rows, 0, 4),
+        conflict_summary: cell_opt_str(rows, 0, 5),
+        duplicate_of_rule_id: cell_opt_str(rows, 0, 6),
+        hardening_proposal: hp_opt,
+        llm_engine: cell_opt_str(rows, 0, 8),
+    }
+}
+
+// --- 5. Decision Fork Cards ---
+
+priv fn read_decision_card_row(rows: bsqlite.RowSet, i: u64) -> domain.DecisionForkCard {
+    let (option_a, option_b) = v2_decode_decision_options(cell_str(rows, i, 10))
+    domain.DecisionForkCard {
+        id: cell_str(rows, i, 0),
+        factory_id: cell_str(rows, i, 1),
+        card_id: cell_opt_str(rows, i, 2),
+        kind: domain.decision_fork_kind_from_wire(cell_str(rows, i, 3)),
+        title: cell_str(rows, i, 4),
+        title_zh: cell_opt_str(rows, i, 5),
+        summary: cell_str(rows, i, 6),
+        summary_zh: cell_opt_str(rows, i, 7),
+        blast_radius: cell_str(rows, i, 8),
+        sunk_cost_risk: cell_str(rows, i, 9),
+        option_a,
+        option_b,
+        status: domain.decision_fork_status_from_wire(cell_str(rows, i, 11)),
+        chosen_option_id: cell_opt_str(rows, i, 12),
+        resolved_at: cell_opt_i64(rows, i, 13),
+        created_at: cell_i64(rows, i, 14),
+    }
+}
+
+pub fn upsert_decision_card(
+    mut store: FactoryStore,
+    card: domain.DecisionForkCard,
+) needs { std.sys.Fs } fails { DbError } {
+    let options_json = "[${v2_encode_decision_option(card.option_a)},${v2_encode_decision_option(card.option_b)}]"
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO decision_cards (id, factory_id, card_id, kind, title, title_zh, summary, summary_zh, blast_radius, sunk_cost_risk, options_json, status, chosen_option_id, resolved_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        [
+            val_text(card.id),
+            val_text(card.factory_id),
+            val_opt_text(card.card_id),
+            val_text(domain.decision_fork_kind_to_wire(card.kind)),
+            val_text(card.title),
+            val_opt_text(card.title_zh),
+            val_text(card.summary),
+            val_opt_text(card.summary_zh),
+            val_text(card.blast_radius),
+            val_text(card.sunk_cost_risk),
+            val_text(options_json),
+            val_text(domain.decision_fork_status_to_wire(card.status)),
+            val_opt_text(card.chosen_option_id),
+            val_opt_i64(card.resolved_at),
+            .Int(card.created_at),
+        ],
+    ) catch { e => fail v2_map_err(e) }
+}
+
+pub fn get_decision_card(
+    mut store: FactoryStore,
+    id: str,
+) -> Option<domain.DecisionForkCard> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, card_id, kind, title, title_zh, summary, summary_zh, blast_radius, sunk_cost_risk, options_json, status, chosen_option_id, resolved_at, created_at FROM decision_cards WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail v2_map_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_decision_card_row(rows, 0)) }
+}
+
+pub fn list_decision_cards(
+    mut store: FactoryStore,
+    factory_id: str,
+) -> Vec<domain.DecisionForkCard> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, card_id, kind, title, title_zh, summary, summary_zh, blast_radius, sunk_cost_risk, options_json, status, chosen_option_id, resolved_at, created_at FROM decision_cards WHERE factory_id = ?1 ORDER BY created_at DESC",
+        [val_text(factory_id)],
+    ) catch { e => fail v2_map_err(e) }
+    let out: Vec<domain.DecisionForkCard> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_decision_card_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_pending_decision_cards(
+    mut store: FactoryStore,
+    factory_id: Option<str>,
+) -> Vec<domain.DecisionForkCard> needs { std.sys.Fs } fails { DbError } {
+    let rows = match factory_id {
+        .Some(fid) => store.db.query_params(
+            "SELECT id, factory_id, card_id, kind, title, title_zh, summary, summary_zh, blast_radius, sunk_cost_risk, options_json, status, chosen_option_id, resolved_at, created_at FROM decision_cards WHERE factory_id = ?1 AND status = 'pending' ORDER BY created_at DESC",
+            [val_text(fid)],
+        ) catch { e => fail v2_map_err(e) }
+        .None => store.db.query(
+            "SELECT id, factory_id, card_id, kind, title, title_zh, summary, summary_zh, blast_radius, sunk_cost_risk, options_json, status, chosen_option_id, resolved_at, created_at FROM decision_cards WHERE status = 'pending' ORDER BY created_at DESC",
+        ) catch { e => fail v2_map_err(e) }
+    }
+    let out: Vec<domain.DecisionForkCard> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_decision_card_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+// --- 6. Night Shift TSV Trail ---
+
+priv fn read_night_shift_tsv_row(rows: bsqlite.RowSet, i: u64) -> domain.NightShiftTsvRow {
+    domain.NightShiftTsvRow {
+        id: cell_str(rows, i, 0),
+        factory_id: cell_str(rows, i, 1),
+        card_id: cell_opt_str(rows, i, 2),
+        iteration: cell_u64(rows, i, 3),
+        summary: cell_str(rows, i, 4),
+        predicate_advanced: cell_bool(rows, i, 5),
+        predicate_met: cell_bool(rows, i, 6),
+        discarded_items: cell_str(rows, i, 7),
+        ts: cell_i64(rows, i, 8),
+    }
+}
+
+pub fn append_night_shift_tsv(
+    mut store: FactoryStore,
+    row: domain.NightShiftTsvRow,
+) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO night_shift_tsv (id, factory_id, card_id, iteration, summary, predicate_advanced, predicate_met, discarded_items, ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        [
+            val_text(row.id),
+            val_text(row.factory_id),
+            val_opt_text(row.card_id),
+            .Int(row.iteration.to_i64()),
+            val_text(row.summary),
+            val_bool(row.predicate_advanced),
+            val_bool(row.predicate_met),
+            val_text(row.discarded_items),
+            .Int(row.ts),
+        ],
+    ) catch { e => fail v2_map_err(e) }
+}
+
+pub fn list_night_shift_tsv(
+    mut store: FactoryStore,
+    factory_id: str,
+) -> Vec<domain.NightShiftTsvRow> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, card_id, iteration, summary, predicate_advanced, predicate_met, discarded_items, ts FROM night_shift_tsv WHERE factory_id = ?1 ORDER BY iteration ASC, ts ASC",
+        [val_text(factory_id)],
+    ) catch { e => fail v2_map_err(e) }
+    let out: Vec<domain.NightShiftTsvRow> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_night_shift_tsv_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_recent_night_shift_tsv(
+    mut store: FactoryStore,
+    limit: u64,
+) -> Vec<domain.NightShiftTsvRow> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, card_id, iteration, summary, predicate_advanced, predicate_met, discarded_items, ts FROM night_shift_tsv ORDER BY ts DESC LIMIT ?1",
+        [.Int(limit.to_i64())],
+    ) catch { e => fail v2_map_err(e) }
+    let out: Vec<domain.NightShiftTsvRow> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_night_shift_tsv_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+// --- 7. Verifier Skill Audits ---
+
+pub fn upsert_verifier_skill_audit(
+    mut store: FactoryStore,
+    audit: domain.VerifierSkillStatus,
+) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO verifier_skill_audits (repo_id, app_name, skill_dir, exists_flag, has_launch, has_doctor, has_drive, has_evidence, has_cleanup, feature_map_files, missing_sections, last_audited_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        [
+            val_text(audit.repo_id),
+            val_text(audit.app_name),
+            val_text(audit.skill_dir),
+            val_bool(audit.exists),
+            val_bool(audit.has_launch),
+            val_bool(audit.has_doctor),
+            val_bool(audit.has_drive),
+            val_bool(audit.has_evidence),
+            val_bool(audit.has_cleanup),
+            val_text(v2_encode_str_array(audit.feature_map_files.view_of())),
+            val_text(v2_encode_str_array(audit.missing_sections.view_of())),
+            val_opt_i64(audit.last_audited_at),
+        ],
+    ) catch { e => fail v2_map_err(e) }
+}
+
+pub fn get_verifier_skill_audit(
+    mut store: FactoryStore,
+    repo_id: str,
+) -> Option<domain.VerifierSkillStatus> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT repo_id, app_name, skill_dir, exists_flag, has_launch, has_doctor, has_drive, has_evidence, has_cleanup, feature_map_files, missing_sections, last_audited_at FROM verifier_skill_audits WHERE repo_id = ?1",
+        [val_text(repo_id)],
+    ) catch { e => fail v2_map_err(e) }
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(domain.VerifierSkillStatus {
+        repo_id: cell_str(rows, 0, 0),
+        app_name: cell_str(rows, 0, 1),
+        skill_dir: cell_str(rows, 0, 2),
+        exists: cell_bool(rows, 0, 3),
+        has_launch: cell_bool(rows, 0, 4),
+        has_doctor: cell_bool(rows, 0, 5),
+        has_drive: cell_bool(rows, 0, 6),
+        has_evidence: cell_bool(rows, 0, 7),
+        has_cleanup: cell_bool(rows, 0, 8),
+        feature_map_files: v2_decode_str_array(cell_str(rows, 0, 9)),
+        missing_sections: v2_decode_str_array(cell_str(rows, 0, 10)),
+        last_audited_at: cell_opt_i64(rows, 0, 11),
+    })
+}
