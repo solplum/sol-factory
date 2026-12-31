@@ -385,6 +385,7 @@ pub fn init_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError
         store.db.exec(sql) catch { e => fail map_bsqlite_err(e) }
     }
     migrate_schema(mut store)?
+    migrate_v2_schema(mut store)?
 }
 
 pub fn open_memory() -> FactoryStore needs { std.sys.Fs } fails { DbError } {

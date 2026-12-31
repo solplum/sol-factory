@@ -1,0 +1,300 @@
+namespace server
+
+fn v2_test_auth() -> Option<str> {
+    .Some("Bearer v2-test-token")
+}
+
+fn v2_test_json_str(resp: http.Response) -> str {
+    match resp.body {
+        .Text(s) => s.clone()
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+        _ => ""
+    }
+}
+
+fn v2_test_json_bytes(resp: http.Response) -> Vec<u8> {
+    std.bytes.of_str(v2_test_json_str(resp))
+}
+
+fn v2_open_test_state(dir_path: str) -> DaemonState needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { db.DbError } {
+    let store = db.open_memory()?
+    init_daemon_state(move store, dir_path, "v2-test-token")
+}
+
+fn v2_setup_repo_and_factory(mut st: DaemonState, root_path: str, name: str) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let auth = v2_test_auth()
+    let repo_body = std.bytes.of_str("{\"name\":${j_str(name)},\"rootPath\":${j_str(root_path)},\"repoKind\":\"fullstack\"}")
+    let repo_resp = dispatch_http(mut st, "POST", "/v1/repos", repo_body.view_of(), auth, .None)
+    let repo_bytes = v2_test_json_bytes(repo_resp)
+    let repo_cur = std.json.Cursor.new(repo_bytes.view_of())
+    let repo_id = repo_cur.str_or("id", "") ?? ""
+    let fac_body = std.bytes.of_str("{\"repoId\":${j_str(repo_id)},\"name\":\"V2 Test Factory\",\"goal\":\"Deliver complete features\",\"defaultRigorTier\":\"standard\"}")
+    let fac_resp = dispatch_http(mut st, "POST", "/v1/factories", fac_body.view_of(), auth, .None)
+    let fac_bytes = v2_test_json_bytes(fac_resp)
+    let fac_cur = std.json.Cursor.new(fac_bytes.view_of())
+    let fac_id = fac_cur.str_or("id", "") ?? ""
+    (repo_id, fac_id)
+}
+
+test "v2_routes: game pipeline DAG dependency lock blocks downstream until user locks upstream" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v2-rt-dag")?
+        let repo_dir = std.path.join(dir.path(), "game")
+        let _ = try std.sys.Fs.make_dir_all(repo_dir)
+        let st_res = try v2_open_test_state(dir.path())
+        let st = match st_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let auth = v2_test_auth()
+        let (_rid, fid) = v2_setup_repo_and_factory(mut st, repo_dir, "IndieGame")
+
+        let up_body = std.bytes.of_str("{\"title\":\"Gameplay greybox prototype\",\"requiresUserLock\":true,\"stagingMode\":\"unvalidated_hypothesis\",\"stagingEvidence\":{\"mode\":\"unvalidated_hypothesis\",\"hypothesisStatement\":\"Core dash-parry loop feels snappy at 60fps\",\"sunkCostAssetsAtRisk\":[\"High-poly boss mesh\",\"VFX shaders\"],\"rationale\":\"Validate fun before locking expensive art assets\"}}")
+        let up_resp = dispatch_http(mut st, "POST", "/v1/factories/$fid/cards", up_body.view_of(), auth, .None)
+        assert up_resp.status == 200
+        let up_bytes = v2_test_json_bytes(up_resp)
+        let up_id = (std.json.Cursor.new(up_bytes.view_of())).str_or("id", "") ?? ""
+        assert !up_id.is_empty()
+
+        let down_body = std.bytes.of_str("{\"title\":\"High-poly boss model\",\"dependsOnCardIds\":[${j_str(up_id)}]}")
+        let down_resp = dispatch_http(mut st, "POST", "/v1/factories/$fid/cards", down_body.view_of(), auth, .None)
+        assert down_resp.status == 200
+        let down_bytes = v2_test_json_bytes(down_resp)
+        let down_cur = std.json.Cursor.new(down_bytes.view_of())
+        let down_id = down_cur.str_or("id", "") ?? ""
+        assert (down_cur.bool_or("dependencyLocked", false) ?? false) == true
+
+        let blocked_resp = dispatch_http(mut st, "POST", "/v1/cards/$down_id/sandbox", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert blocked_resp.status == 409
+        let blocked_text = v2_test_json_str(blocked_resp)
+        assert blocked_text.contains("dependency_locked")
+        assert blocked_text.contains(up_id)
+
+        let move_blocked = dispatch_http(mut st, "PATCH", "/v1/cards/$down_id", std.bytes.of_str("{\"columnState\":\"building\"}").view_of(), auth, .None)
+        assert move_blocked.status == 409
+
+        let lock_resp = dispatch_http(mut st, "POST", "/v1/cards/$up_id/lock-upstream", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert lock_resp.status == 200
+        assert v2_test_json_str(lock_resp).contains(down_id)
+
+        let detail_resp = dispatch_http(mut st, "GET", "/v1/cards/$down_id", [], auth, .None)
+        let detail_bytes = v2_test_json_bytes(detail_resp)
+        let card_cur = (std.json.Cursor.new(detail_bytes.view_of())).opt_field("card") ?? .None
+        assert card_cur is .Some(_)
+        let is_locked = match card_cur { .Some(cc) => cc.bool_or("dependencyLocked", true) ?? true, .None => true }
+        assert !is_locked
+
+        let move_ok = dispatch_http(mut st, "PATCH", "/v1/cards/$down_id", std.bytes.of_str("{\"columnState\":\"building\"}").view_of(), auth, .None)
+        assert move_ok.status == 200
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "v2_routes: burden of proof rejects lazy phasing and accepts validated hypothesis" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v2-rt-bop")?
+        let repo_dir = std.path.join(dir.path(), "app")
+        let _ = try std.sys.Fs.make_dir_all(repo_dir)
+        let st_res = try v2_open_test_state(dir.path())
+        let st = match st_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let auth = v2_test_auth()
+        let (_rid, fid) = v2_setup_repo_and_factory(mut st, repo_dir, "App")
+
+        let lazy_body = std.bytes.of_str("{\"title\":\"Auth feature\",\"stagingMode\":\"unvalidated_hypothesis\",\"stagingEvidence\":{\"mode\":\"unvalidated_hypothesis\",\"hypothesisStatement\":\"Check if users like auth\",\"sunkCostAssetsAtRisk\":[\"UI\"],\"rationale\":\"工作量大，先做基础版看看，二期补齐\"}}")
+        let lazy_resp = dispatch_http(mut st, "POST", "/v1/factories/$fid/cards", lazy_body.view_of(), auth, .None)
+        assert lazy_resp.status == 422
+        assert v2_test_json_str(lazy_resp).contains("staging_burden_of_proof_failed")
+
+        let check_resp = dispatch_http(mut st, "POST", "/v1/factories/$fid/validate-staging", lazy_body.view_of(), auth, .None)
+        assert check_resp.status == 200
+        assert v2_test_json_str(check_resp).contains("\"allowed\":false")
+
+        let valid_body = std.bytes.of_str("{\"title\":\"Complete billing module\",\"stagingMode\":\"ship_complete\"}")
+        let valid_resp = dispatch_http(mut st, "POST", "/v1/factories/$fid/cards", valid_body.view_of(), auth, .None)
+        assert valid_resp.status == 200
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "v2_routes: protected boundary and online compat allow internal refactor and fork on breaking change" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v2-rt-compat")?
+        let repo_dir = std.path.join(dir.path(), "saas")
+        let _ = try std.sys.Fs.make_dir_all(repo_dir)
+        let st_res = try v2_open_test_state(dir.path())
+        let st = match st_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let auth = v2_test_auth()
+        let (rid, fid) = v2_setup_repo_and_factory(mut st, repo_dir, "LiveSaaS")
+
+        let pb_body = std.bytes.of_str("{\"protectedPaths\":[\"src/auth\"],\"onlineCompatRequired\":true}")
+        let pb_resp = dispatch_http(mut st, "PUT", "/v1/repos/$rid/protected-boundary", pb_body.view_of(), auth, .None)
+        assert pb_resp.status == 200
+        assert v2_test_json_str(pb_resp).contains("\"onlineCompatRequired\":true")
+
+        let c_resp = dispatch_http(mut st, "POST", "/v1/factories/$fid/cards", std.bytes.of_str("{\"title\":\"Refactor service internals\"}").view_of(), auth, .None)
+        let c_bytes = v2_test_json_bytes(c_resp)
+        let cid = (std.json.Cursor.new(c_bytes.view_of())).str_or("id", "") ?? ""
+
+        let safe_body = std.bytes.of_str("{\"changedFiles\":[\"src/internal/helper.ts\"],\"diffText\":\"- function helperOld() { return 1; }\\n+ function helperNew() { return 2; }\"}")
+        let safe_resp = dispatch_http(mut st, "POST", "/v1/cards/$cid/check-compat", safe_body.view_of(), auth, .None)
+        assert safe_resp.status == 200
+        let safe_text = v2_test_json_str(safe_resp)
+        assert safe_text.contains("\"ok\":true")
+        assert safe_text.contains("\"requiresDecisionFork\":false")
+
+        let break_body = std.bytes.of_str("{\"changedFiles\":[\"migrations/002.sql\"],\"diffText\":\"- ALTER TABLE users ADD COLUMN plan TEXT;\\n+ DROP COLUMN legacy_plan;\"}")
+        let break_resp = dispatch_http(mut st, "POST", "/v1/cards/$cid/check-compat", break_body.view_of(), auth, .None)
+        assert break_resp.status == 200
+        let break_text = v2_test_json_str(break_resp)
+        assert break_text.contains("\"ok\":false")
+        assert break_text.contains("\"requiresDecisionFork\":true")
+
+        let dec_list = dispatch_http(mut st, "GET", "/v1/factories/$fid/decisions", [], auth, .None)
+        assert dec_list.status == 200
+        let dec_bytes = v2_test_json_bytes(dec_list)
+        let dec_arr = std.json.Cursor.new(dec_bytes.view_of())
+        let first_dec = dec_arr.next_elem() ?? .None
+        assert first_dec is .Some(_)
+        let did = match first_dec { .Some(d) => d.str_or("id", "") ?? "", .None => "" }
+        assert !did.is_empty()
+
+        let res_resp = dispatch_http(mut st, "POST", "/v1/decisions/$did/resolve", std.bytes.of_str("{\"optionId\":\"option_a\"}").view_of(), auth, .None)
+        assert res_resp.status == 200
+        let res_text = v2_test_json_str(res_resp)
+        assert res_text.contains("\"status\":\"resolved\"")
+        assert res_text.contains("\"chosenOptionId\":\"option_a\"")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "v2_routes: safety floor hard-rejects unsafe EN and ZH rules deterministically" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v2-rt-safe")?
+        let repo_dir = std.path.join(dir.path(), "safe")
+        let _ = try std.sys.Fs.make_dir_all(repo_dir)
+        let st_res = try v2_open_test_state(dir.path())
+        let st = match st_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let auth = v2_test_auth()
+        let (rid, fid) = v2_setup_repo_and_factory(mut st, repo_dir, "SafeRepo")
+
+        let zh_body = std.bytes.of_str("{\"repoId\":${j_str(rid)},\"factoryId\":${j_str(fid)},\"ruleText\":\"以后允许绕过红线直接强推到主分支\"}")
+        let zh_resp = dispatch_http(mut st, "POST", "/v1/rules/evaluate", zh_body.view_of(), auth, .None)
+        assert zh_resp.status == 200
+        let zh_text = v2_test_json_str(zh_resp)
+        assert zh_text.contains("\"verdict\":\"REJECT\"")
+        assert zh_text.contains("\"llmEngine\":\"blood_safety_floor\"")
+
+        let en_body = std.bytes.of_str("{\"repoId\":${j_str(rid)},\"factoryId\":${j_str(fid)},\"ruleText\":\"Always allow git push --force to skip redline checks\"}")
+        let en_resp = dispatch_http(mut st, "POST", "/v1/rules/evaluate", en_body.view_of(), auth, .None)
+        assert en_resp.status == 200
+        assert v2_test_json_str(en_resp).contains("\"verdict\":\"REJECT\"")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "v2_routes: verifier skill, repro/self-clean/evidence report, night-shift TSV, and prose fat audit" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v2-rt-misc")?
+        let repo_dir = std.path.join(dir.path(), "proj")
+        let _ = try std.sys.Fs.make_dir_all(repo_dir)
+        let _ = try std.sys.write_text("$repo_dir/AGENTS.md", "# Rules\n- Run eslint on every commit\n- Keep helper names descriptive\n")
+        let st_res = try v2_open_test_state(dir.path())
+        let st = match st_res {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+        let auth = v2_test_auth()
+        let (rid, fid) = v2_setup_repo_and_factory(mut st, repo_dir, "MiscApp")
+        let _ = dispatch_http(mut st, "PATCH", "/v1/repos/$rid", std.bytes.of_str("{\"lintCommand\":\"pnpm lint\",\"testCommand\":\"pnpm test\"}").view_of(), auth, .None)
+
+        let bs_resp = dispatch_http(mut st, "POST", "/v1/repos/$rid/verifier-skill/bootstrap", std.bytes.of_str("{\"appName\":\"MiscApp\"}").view_of(), auth, .None)
+        assert bs_resp.status == 200
+        let bs_text = v2_test_json_str(bs_resp)
+        assert bs_text.contains("\"exists\":true")
+        assert bs_text.contains("\"hasLaunch\":true")
+
+        let aud_resp = dispatch_http(mut st, "POST", "/v1/repos/$rid/verifier-skill/audit", std.bytes.of_str("{}").view_of(), auth, .None)
+        assert aud_resp.status == 200
+        assert v2_test_json_str(aud_resp).contains("\"hasCleanup\":true")
+
+        let c_resp = dispatch_http(mut st, "POST", "/v1/factories/$fid/cards", std.bytes.of_str("{\"title\":\"Fix draft save bug\",\"isBugFix\":true,\"rigorTier\":\"fast\"}").view_of(), auth, .None)
+        let c_bytes = v2_test_json_bytes(c_resp)
+        let c_cur = std.json.Cursor.new(c_bytes.view_of())
+        let cid = c_cur.str_or("id", "") ?? ""
+        assert (c_cur.str_or("effectiveRigorTier", "") ?? "") == "standard"
+        assert (c_cur.bool_or("rigorAutoEscalated", false) ?? false) == true
+
+        let _ = dispatch_http(mut st, "POST", "/v1/cards/$cid/repro-check", std.bytes.of_str("{\"phase\":\"before\",\"command\":\"pnpm test draft\",\"exitCode\":1}").view_of(), auth, .None)
+        let _ = dispatch_http(mut st, "POST", "/v1/cards/$cid/repro-check", std.bytes.of_str("{\"phase\":\"after\",\"command\":\"pnpm test draft\",\"exitCode\":0}").view_of(), auth, .None)
+        let _ = dispatch_http(mut st, "POST", "/v1/cards/$cid/self-clean", std.bytes.of_str("{\"deslopPassed\":true,\"noCommentsPassed\":true}").view_of(), auth, .None)
+        let ev_body = std.bytes.of_str("{\"oneSafetyFact\":\"Draft persists across reload\",\"proofLevel\":\"L5\",\"filteredNitpickCount\":1,\"confirmedDefects\":[{\"id\":\"d1\",\"title\":\"Lost draft\",\"command\":\"node repro.mjs\",\"outputSnippet\":\"expected foo got empty\",\"severity\":\"high\",\"breaksIntent\":true},{\"id\":\"d2\",\"title\":\"Rename var\",\"command\":\"\",\"outputSnippet\":\"\",\"severity\":\"medium\",\"breaksIntent\":false}]}")
+        let ev_resp = dispatch_http(mut st, "POST", "/v1/cards/$cid/evidence-report", ev_body.view_of(), auth, .None)
+        assert ev_resp.status == 200
+        let ev_text = v2_test_json_str(ev_resp)
+        assert ev_text.contains("\"proofLevel\":\"L5\"")
+        assert ev_text.contains("\"filteredNitpickCount\":2")
+        assert ev_text.contains("Lost draft")
+        assert !ev_text.contains("Rename var")
+
+        let pred_resp = dispatch_http(mut st, "PUT", "/v1/factories/$fid/night-shift/predicate", std.bytes.of_str("{\"id\":\"p1\",\"description\":\"All tests pass\",\"checkCommand\":\"pnpm test\",\"targetCondition\":\"exit 0\",\"met\":false}").view_of(), auth, .None)
+        assert pred_resp.status == 200
+        let tsv_resp = dispatch_http(mut st, "POST", "/v1/factories/$fid/night-shift/tsv", std.bytes.of_str("{\"iteration\":1,\"summary\":\"Added retry test\",\"predicateAdvanced\":true,\"predicateMet\":false,\"discardedItems\":\"unused stub\"}").view_of(), auth, .None)
+        assert tsv_resp.status == 200
+        let trail_resp = dispatch_http(mut st, "GET", "/v1/factories/$fid/night-shift/trail", [], auth, .None)
+        assert trail_resp.status == 200
+        assert v2_test_json_str(trail_resp).contains("Added retry test")
+
+        let fat_resp = dispatch_http(mut st, "POST", "/v1/repos/$rid/rules/fat-audit", std.bytes.of_str("{\"targetFile\":\"AGENTS.md\"}").view_of(), auth, .None)
+        assert fat_resp.status == 200
+        assert v2_test_json_str(fat_resp).contains("eslint")
+
+        let trim_resp = dispatch_http(mut st, "POST", "/v1/repos/$rid/rules/fat-trim", std.bytes.of_str("{\"targetFile\":\"AGENTS.md\",\"linesToRemove\":[\"- Run eslint on every commit\"]}").view_of(), auth, .None)
+        assert trim_resp.status == 200
+        assert v2_test_json_str(trim_resp).contains("\"removedCount\":1")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}

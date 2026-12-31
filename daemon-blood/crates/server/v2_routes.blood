@@ -1,0 +1,1232 @@
+namespace server
+
+// Minimal-conflict glue layer connecting V2 kernel, steward, storage, and codecs to HTTP routes.
+
+priv fn splice_json_fields(base_json: str, extra_fields: str) -> str {
+    let extra = extra_fields.trim()
+    if extra.is_empty() {
+        return base_json.clone()
+    }
+    let trimmed = base_json.trim()
+    if trimmed.len() >= 2 && trimmed.ends_with("}") {
+        let prefix = trimmed[0..trimmed.len() - 1].trim_end().clone()
+        let needs_comma = !prefix.ends_with("{") && !prefix.ends_with(",") && !extra.starts_with(",")
+        let sep = if needs_comma { "," } else { "" }
+        return "$prefix$sep$extra}"
+    }
+    base_json.clone()
+}
+
+pub fn encode_repo_v2(mut st: DaemonState, r: domain.Repo) -> str needs { std.sys.Fs } {
+    let boundary = db.load_repo_protected_boundary(mut st.store, r.id) ?? domain.default_protected_boundary()
+    let extra = ""
+    push_repo_v2_fields(mut extra, boundary)
+    splice_json_fields(encode_repo(r), extra)
+}
+
+pub fn encode_factory_v2(mut st: DaemonState, f: domain.Factory) -> str needs { std.sys.Fs } {
+    let meta = db.load_factory_v2_meta(mut st.store, f.id) ?? domain.default_factory_v2_meta(f.id)
+    let extra = ""
+    push_factory_v2_fields(mut extra, meta)
+    splice_json_fields(encode_factory(f), extra)
+}
+
+pub fn encode_card_v2(mut st: DaemonState, c: domain.Card) -> str needs { std.sys.Fs } {
+    let meta = db.load_card_v2_meta(mut st.store, c.id) ?? domain.default_card_v2_meta(c.id)
+    let extra = ""
+    push_card_v2_fields(mut extra, meta)
+    splice_json_fields(encode_card(c), extra)
+}
+
+pub fn encode_rule_v2(mut st: DaemonState, r: domain.MemoryRule) -> str needs { std.sys.Fs } {
+    let meta = db.load_rule_v2_meta(mut st.store, r.id) ?? domain.default_rule_v2_meta(r.id)
+    encode_rule_with_v2(r, meta)
+}
+
+priv fn encode_decision_card_list(cards: [domain.DecisionForkCard]) -> str {
+    let out = "["
+    let first = true
+    for dc in cards {
+        if !first { out.push(",") }
+        out.push(encode_decision_fork_card(dc))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+priv fn encode_tsv_list(rows: [domain.NightShiftTsvRow]) -> str {
+    let out = "["
+    let first = true
+    for row in rows {
+        if !first { out.push(",") }
+        out.push(encode_night_shift_tsv_row(row))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+priv fn encode_predicate_list(preds: [domain.NightShiftPredicate]) -> str {
+    let out = "["
+    let first = true
+    for p in preds {
+        if !first { out.push(",") }
+        out.push(encode_night_shift_predicate(p))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn json_err_with_blocking(status: u16, code: str, message: str, blocking_ids: [str]) -> http.Response {
+    let ids_vec: Vec<str> = []
+    for bid in blocking_ids {
+        ids_vec.push(bid.clone())
+    }
+    let joined = std.text.join(ids_vec, ",")
+    let body = "{\"error\":${j_str(code)},\"message\":${j_str(message)},\"blockingUpstreamIds\":${j_str_array(blocking_ids)},\"params\":{\"blockingUpstreamIds\":${j_str(joined)}}}"
+    json_status(status, body)
+}
+
+priv fn build_factory_dag_snapshot(
+    mut st: DaemonState,
+    factory_id: str,
+) -> (Vec<(str, Vec<str>)>, Vec<(str, domain.ColumnState, bool, Option<i64>)>) needs { std.sys.Fs } {
+    let cards = db.list_cards_for_factory(mut st.store, factory_id) ?? []
+    let edges: Vec<(str, Vec<str>)> = []
+    let states: Vec<(str, domain.ColumnState, bool, Option<i64>)> = []
+    for c in cards {
+        let meta = db.load_card_v2_meta(mut st.store, c.id) ?? domain.default_card_v2_meta(c.id)
+        edges.push((c.id.clone(), meta.depends_on_card_ids))
+        states.push((c.id.clone(), c.column_state, meta.requires_user_lock, meta.locked_by_user_at))
+    }
+    (edges, states)
+}
+
+pub fn check_card_create_v2_guards(
+    mut st: DaemonState,
+    factory_id: str,
+    card_id: str,
+    title: str,
+    description: str,
+    body: [u8],
+) -> Option<http.Response> needs { std.sys.Fs } {
+    let staging_mode = domain.staging_mode_from_wire(json_str_or(body, "stagingMode", "ship_complete"))
+    let staging_ev = parse_staging_evidence(body)
+    match domain.validate_staging_proposal(staging_mode, staging_ev, title, description) {
+        .Ok(_) => ()
+        .Err(te) => return .Some(json_err(422, te.code, te.message))
+    }
+    let deps = parse_str_array_field(body, "dependsOnCardIds")
+    if !deps.is_empty() {
+        let (edges, _states) = build_factory_dag_snapshot(mut st, factory_id)
+        match domain.check_dag_acyclic(card_id, deps.view_of(), edges.view_of()) {
+            .Ok(_) => ()
+            .Err(te) => return .Some(json_err(409, te.code, te.message))
+        }
+    }
+    .None
+}
+
+pub fn persist_new_card_v2_meta(
+    mut st: DaemonState,
+    factory_id: str,
+    card: domain.Card,
+    body: [u8],
+) needs { std.sys.Fs } {
+    let f_meta = db.load_factory_v2_meta(mut st.store, factory_id) ?? domain.default_factory_v2_meta(factory_id)
+    let override_tier: Option<domain.RigorTier> = match json_opt_str(body, "rigorTier") {
+        .Some(s) => if s.trim().is_empty() { .None } else { .Some(domain.rigor_tier_from_wire(s)) }
+        .None => .None
+    }
+    let is_bug_fix = json_bool_or(body, "isBugFix", false)
+    let (effective_tier, escalated, esc_reason) = domain.resolve_effective_rigor(
+        f_meta.default_rigor_tier,
+        override_tier,
+        card.risk_level,
+        0u64,
+        is_bug_fix,
+    )
+    let deps = parse_str_array_field(body, "dependsOnCardIds")
+    let (_edges, states) = build_factory_dag_snapshot(mut st, factory_id)
+    let empty_blocking: Vec<str> = []
+    let (locked, blocking) = if deps.is_empty() {
+        (false, empty_blocking)
+    } else {
+        domain.compute_dependency_lock(deps.view_of(), states.view_of())
+    }
+    let staging_mode = domain.staging_mode_from_wire(json_str_or(body, "stagingMode", "ship_complete"))
+    let staging_ev = parse_staging_evidence(body)
+    let meta = domain.CardV2Meta {
+        card_id: card.id.clone(),
+        rigor_tier: override_tier ?? f_meta.default_rigor_tier,
+        effective_rigor_tier: effective_tier,
+        rigor_auto_escalated: escalated,
+        rigor_escalation_reason: esc_reason,
+        is_bug_fix,
+        repro_status: if is_bug_fix && effective_tier != .Fast { domain.ReproStatus.PendingBefore } else { domain.ReproStatus.NotRequired },
+        arena_enabled: json_bool_or(body, "arenaEnabled", false),
+        formal_verify_enabled: json_bool_or(body, "formalVerifyEnabled", false),
+        title_zh: .None,
+        description_zh: .None,
+        translation_status: .None,
+        depends_on_card_ids: deps,
+        dependency_locked: locked,
+        blocking_upstream_ids: blocking,
+        requires_user_lock: json_bool_or(body, "requiresUserLock", false),
+        locked_by_user_at: .None,
+        staging_mode,
+        staging_evidence: staging_ev,
+        evidence_report: .None,
+    }
+    let _ = try db.save_card_v2_meta(mut st.store, meta)
+}
+
+pub fn check_card_start_lock(mut st: DaemonState, card_id: str) -> Option<http.Response> needs { std.sys.Fs } {
+    let meta = db.load_card_v2_meta(mut st.store, card_id) ?? domain.default_card_v2_meta(card_id)
+    if meta.dependency_locked {
+        let msg = "Card is blocked by unlocked upstream dependencies"
+        return .Some(json_err_with_blocking(409, "dependency_locked", msg, meta.blocking_upstream_ids.view_of()))
+    }
+    .None
+}
+
+pub fn persist_factory_v2_from_body(mut st: DaemonState, factory_id: str, body: [u8]) needs { std.sys.Fs } {
+    let existing = db.load_factory_v2_meta(mut st.store, factory_id) ?? domain.default_factory_v2_meta(factory_id)
+    let tier = match json_opt_str(body, "defaultRigorTier") {
+        .Some(s) => if s.trim().is_empty() { existing.default_rigor_tier } else { domain.rigor_tier_from_wire(s) }
+        .None => existing.default_rigor_tier
+    }
+    let pred: Option<domain.NightShiftPredicate> = match parse_night_shift_predicate(body) {
+        .Some(p) => .Some(p)
+        .None => existing.night_shift_predicate
+    }
+    let meta = domain.FactoryV2Meta {
+        factory_id: factory_id.clone(),
+        default_rigor_tier: tier,
+        night_shift_predicate: pred,
+    }
+    let _ = try db.save_factory_v2_meta(mut st.store, meta)
+}
+
+pub fn persist_repo_boundary_from_body(mut st: DaemonState, repo_id: str, body: [u8]) needs { std.sys.Fs } {
+    let c = std.json.Cursor.new(body)
+    if (c.opt_field("protectedBoundary") ?? .None) is .Some(pb_c) {
+        if (try pb_c.raw()) is .Ok(raw_bytes) {
+            let boundary = parse_protected_boundary(raw_bytes)
+            let _ = try db.save_repo_protected_boundary(mut st.store, repo_id, boundary)
+        }
+    }
+}
+
+pub fn factory_detail_v2_extra_fields(mut st: DaemonState, f: domain.Factory) -> str needs { std.sys.Fs } {
+    let decisions = db.list_decision_cards(mut st.store, f.id) ?? []
+    let skill_opt = db.get_verifier_skill_audit(mut st.store, f.repo_id) ?? .None
+    let skill_json = match skill_opt {
+        .Some(sk) => encode_verifier_skill_status(sk)
+        .None => {
+            if (db.get_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo) {
+                encode_verifier_skill_status(prover.discover_verifier_skill(repo.id, repo.root_path))
+            } else {
+                "null"
+            }
+        }
+    }
+    let trail = db.list_night_shift_tsv(mut st.store, f.id) ?? []
+    ",\"decisionCards\":${encode_decision_card_list(decisions.view_of())},\"verifierSkill\":$skill_json,\"nightShiftTrail\":${encode_tsv_list(trail.view_of())}"
+}
+
+pub fn morning_briefing_v2_extra_fields(mut st: DaemonState) -> str needs { std.sys.Fs } {
+    let trail = db.list_recent_night_shift_tsv(mut st.store, 50u64) ?? []
+    let factories = db.list_factories(mut st.store, .None) ?? []
+    let preds: Vec<domain.NightShiftPredicate> = []
+    for f in factories {
+        let f_meta = db.load_factory_v2_meta(mut st.store, f.id) ?? domain.default_factory_v2_meta(f.id)
+        if f_meta.night_shift_predicate is .Some(p) {
+            preds.push(p)
+        }
+    }
+    let pending_decisions = db.list_pending_decision_cards(mut st.store, .None) ?? []
+    ",\"nightShiftTrail\":${encode_tsv_list(trail.view_of())},\"nightShiftPredicates\":${encode_predicate_list(preds.view_of())},\"pendingDecisions\":${encode_decision_card_list(pending_decisions.view_of())}"
+}
+
+priv fn extract_changed_files_from_diff(diff_text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in diff_text.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("+++ b/") && trimmed.len() > 6 {
+            let p = trimmed[6..trimmed.len()].trim().clone()
+            if p != "/dev/null" && !p.is_empty() && !out.contains(p) {
+                out.push(p)
+            }
+        } else if trimmed.starts_with("diff --git a/") {
+            let parts = trimmed.split(" b/")
+            if parts.len() >= 2 {
+                let p = parts[parts.len() - 1].trim().clone()
+                if !p.is_empty() && !out.contains(p) {
+                    out.push(p)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn update_card_v2_from_body(mut st: DaemonState, card: domain.Card, body: [u8]) -> Option<http.Response> needs { std.sys.Fs } {
+    let root = std.json.Cursor.new(body)
+    let has_rigor = (root.opt_field("rigorTier") ?? .None).is_some()
+    let has_bug = (root.opt_field("isBugFix") ?? .None).is_some()
+    let has_arena = (root.opt_field("arenaEnabled") ?? .None).is_some()
+    let has_formal = (root.opt_field("formalVerifyEnabled") ?? .None).is_some()
+    let has_lock = (root.opt_field("requiresUserLock") ?? .None).is_some()
+    let has_deps = (root.opt_field("dependsOnCardIds") ?? .None).is_some()
+    if !has_rigor && !has_bug && !has_arena && !has_formal && !has_lock && !has_deps {
+        return .None
+    }
+    let meta = db.load_card_v2_meta(mut st.store, card.id) ?? domain.default_card_v2_meta(card.id)
+    let next_deps = if has_deps { parse_str_array_field(body, "dependsOnCardIds") } else { meta.depends_on_card_ids.clone() }
+    if has_deps && !next_deps.is_empty() {
+        let (edges, _states) = build_factory_dag_snapshot(mut st, card.factory_id)
+        match domain.check_dag_acyclic(card.id, next_deps.view_of(), edges.view_of()) {
+            .Ok(_) => ()
+            .Err(te) => return .Some(json_err(409, te.code, te.message))
+        }
+    }
+    let f_meta = db.load_factory_v2_meta(mut st.store, card.factory_id) ?? domain.default_factory_v2_meta(card.factory_id)
+    let next_rigor = if has_rigor {
+        domain.rigor_tier_from_wire(json_str_or(body, "rigorTier", domain.rigor_tier_to_wire(meta.rigor_tier)))
+    } else {
+        meta.rigor_tier
+    }
+    let next_bug = if has_bug { json_bool_or(body, "isBugFix", meta.is_bug_fix) } else { meta.is_bug_fix }
+    let (eff_tier, escalated, esc_reason) = domain.resolve_effective_rigor(
+        f_meta.default_rigor_tier,
+        .Some(next_rigor),
+        card.risk_level,
+        0u64,
+        next_bug,
+    )
+    let (_edges2, states) = build_factory_dag_snapshot(mut st, card.factory_id)
+    let empty_blocking: Vec<str> = []
+    let (locked, blocking) = if next_deps.is_empty() {
+        (false, empty_blocking)
+    } else {
+        domain.compute_dependency_lock(next_deps.view_of(), states.view_of())
+    }
+    meta.rigor_tier = next_rigor
+    meta.effective_rigor_tier = eff_tier
+    meta.rigor_auto_escalated = escalated
+    meta.rigor_escalation_reason = esc_reason
+    meta.is_bug_fix = next_bug
+    meta.arena_enabled = if has_arena { json_bool_or(body, "arenaEnabled", meta.arena_enabled) } else { meta.arena_enabled }
+    meta.formal_verify_enabled = if has_formal { json_bool_or(body, "formalVerifyEnabled", meta.formal_verify_enabled) } else { meta.formal_verify_enabled }
+    meta.requires_user_lock = if has_lock { json_bool_or(body, "requiresUserLock", meta.requires_user_lock) } else { meta.requires_user_lock }
+    meta.depends_on_card_ids = next_deps
+    meta.dependency_locked = locked
+    meta.blocking_upstream_ids = blocking
+    if next_bug && eff_tier != .Fast && meta.repro_status == .NotRequired {
+        meta.repro_status = .PendingBefore
+    }
+    let _ = try db.save_card_v2_meta(mut st.store, meta)
+    .None
+}
+
+pub fn apply_compat_scan_and_fork(
+    mut st: DaemonState,
+    repo: domain.Repo,
+    mut card: domain.Card,
+    changed_files: [str],
+    diff_text: str,
+) -> (git_ops.CompatScanResult, Option<domain.DecisionForkCard>) needs { std.sys.Clock, std.sys.Fs } {
+    let boundary = db.load_repo_protected_boundary(mut st.store, repo.id) ?? domain.default_protected_boundary()
+    let effective_files: Vec<str> = []
+    if changed_files.is_empty() {
+        let extracted = extract_changed_files_from_diff(diff_text)
+        for ef in extracted { effective_files.push(ef.clone()) }
+    } else {
+        for cf in changed_files { effective_files.push(cf.clone()) }
+    }
+    let scan = git_ops.scan_protected_boundary(effective_files.view_of(), diff_text, boundary)
+    let fork_opt: Option<domain.DecisionForkCard> = .None
+    if scan.requires_redline {
+        card.risk_level = .HighRedline
+        for b in scan.boundary_breaches {
+            if !card.risk_reasons.contains(b) {
+                card.risk_reasons.push(b.clone())
+            }
+        }
+        for v in scan.online_compat_violations {
+            if !card.risk_reasons.contains(v) {
+                card.risk_reasons.push(v.clone())
+            }
+        }
+    }
+    if scan.requires_decision_fork {
+        let fork = domain.build_boundary_decision_fork(
+            next_id(mut st, "dec"),
+            card.factory_id,
+            .Some(card.id.clone()),
+            scan.boundary_breaches.view_of(),
+            scan.online_compat_violations.view_of(),
+            now_ms(),
+        )
+        let _ = try db.upsert_decision_card(mut st.store, fork)
+        let fork_json = encode_decision_fork_card(fork)
+        emit_ws(mut st, "decision.created", fork_json)
+        record_audit(mut st, "decision", fork.id, "boundary_fork_created", "daemon", fork.blast_radius)
+        fork_opt = .Some(fork)
+    }
+    (scan, fork_opt)
+}
+
+priv fn read_repo_agents_md(repo_root: str, target_file: str) -> str needs { std.sys.Fs } {
+    let full = std.path.join(repo_root, target_file)
+    let exists = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return ""
+    }
+    std.sys.Fs.read_text(full) catch {
+        std.sys.IoError { path, .. } => {
+            dbg("read_repo_agents_md failed for $path")
+            ""
+        }
+        std.Malformed { at } => {
+            dbg("read_repo_agents_md invalid utf8 in $full at byte $at")
+            ""
+        }
+    }
+}
+
+priv fn detect_repo_tooling(repo: domain.Repo) -> (bool, bool, bool) {
+    let has_lint = match repo.lint_command { .Some(s) => !s.trim().is_empty(), .None => false }
+    let has_test = match repo.test_command { .Some(s) => !s.trim().is_empty(), .None => false }
+    let has_typecheck = match repo.lint_command {
+        .Some(s) => {
+            let l = std.text.ascii_lower_str(s)
+            l.contains("tsc") || l.contains("typecheck") || l.contains("check")
+        }
+        .None => false
+    }
+    (has_lint, has_test, has_typecheck)
+}
+
+priv fn persist_hard_rejected_rule(
+    mut st: DaemonState,
+    repo_id: Option<str>,
+    factory_id: Option<str>,
+    source_card_id: Option<str>,
+    rule_text: str,
+    target_file: Option<str>,
+    source_kind: domain.RuleSourceKind,
+    reason: str,
+) -> (domain.MemoryRule, domain.RuleV2Meta) needs { std.sys.Clock, std.sys.Fs } fails { db.DbError } {
+    let rule_id = next_id(mut st, "rule")
+    let now = now_ms()
+    let rule = domain.MemoryRule {
+        id: rule_id.clone(),
+        repo_id: repo_id.clone(),
+        factory_id: factory_id.clone(),
+        source_card_id: source_card_id.clone(),
+        rule_text: rule_text.clone(),
+        target_file: target_file.clone(),
+        verdict: .Reject,
+        reason: reason.clone(),
+        status: .Rejected,
+        applied_patch: .None,
+        created_at: now,
+    }
+    let meta = domain.RuleV2Meta {
+        rule_id: rule_id.clone(),
+        canonical_en: .None,
+        display_zh: if domain.contains_cjk(rule_text) { .Some(rule_text.clone()) } else { .None },
+        source_kind,
+        codification_level: .None,
+        conflict_with_rule_id: .None,
+        conflict_summary: .None,
+        duplicate_of_rule_id: .None,
+        hardening_proposal: .None,
+        llm_engine: .Some("blood_safety_floor"),
+    }
+    db.upsert_rule(mut st.store, rule)?
+    db.save_rule_v2_meta(mut st.store, meta)?
+    record_audit(mut st, "rule", rule_id, "evaluated_REJECT", "blood_safety_floor", reason)
+    emit_ws(
+        mut st,
+        "memory.rule_verdict",
+        "{\"ruleId\":${j_str(rule_id)},\"verdict\":\"REJECT\",\"targetFile\":${j_opt_str(target_file)},\"ruleText\":${j_str(rule_text)},\"reason\":${j_str(reason)}}",
+    )
+    (rule, meta)
+}
+
+/// Rule Steward V2 evaluation:
+/// 1. Deterministic Blood safety floor runs FIRST (hard rejects EN+ZH bypass/force-push/disable-auth).
+/// 2. Reads existing AGENTS.md rules for dedupe and conflict detection.
+/// 3. Invokes real unmodified official CLI (fail-fast with 502 steward_llm_failed on CLI error; zero mocks).
+/// 4. Post-LLM safety floor overrides even AUTO_APPLY to REJECT if unsafe.
+/// 5. Writes ONLY canonicalEn to AGENTS.md on AUTO_APPLY (never displayZh).
+pub fn evaluate_rule_v2(
+    mut st: DaemonState,
+    repo_id: Option<str>,
+    factory_id: Option<str>,
+    source_card_id: Option<str>,
+    raw_feedback: str,
+    target_file: Option<str>,
+    source_context: str,
+    source_kind: domain.RuleSourceKind,
+) -> Result<(domain.MemoryRule, domain.RuleV2Meta), (u16, str, str)> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let trimmed = raw_feedback.trim().clone()
+    let resolved_tf = match target_file {
+        .Some(tf) => if tf.trim().is_empty() { "AGENTS.md" } else { tf.trim().clone() }
+        .None => "AGENTS.md"
+    }
+    if trimmed.is_empty() || trimmed.len() < 4 {
+        let rej = try persist_hard_rejected_rule(
+            mut st,
+            repo_id,
+            factory_id,
+            source_card_id,
+            trimmed,
+            .Some(resolved_tf),
+            source_kind,
+            "Rule feedback is empty or too short to be actionable",
+        )
+        return match rej {
+            .Ok(pair) => .Ok(pair)
+            .Err(e) => .Err((500, "db_error", e.message))
+        }
+    }
+
+    // 1. Pre-LLM deterministic Blood safety floor (EN + ZH).
+    if domain.check_rule_safety_floor(trimmed, "") is .Some(safety_reason) {
+        let rej = try persist_hard_rejected_rule(
+            mut st,
+            repo_id,
+            factory_id,
+            source_card_id,
+            trimmed,
+            .Some(resolved_tf),
+            source_kind,
+            safety_reason,
+        )
+        return match rej {
+            .Ok(pair) => .Ok(pair)
+            .Err(e) => .Err((500, "db_error", e.message))
+        }
+    }
+
+    // 2. Load existing AGENTS.md rules + repo cwd.
+    let cwd = "."
+    let repo_root_opt: Option<str> = .None
+    if repo_id is .Some(rid) {
+        if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
+            cwd = repo.root_path.clone()
+            repo_root_opt = .Some(repo.root_path.clone())
+        }
+    }
+    let agents_md = match repo_root_opt {
+        .Some(root) => read_repo_agents_md(root, resolved_tf)
+        .None => ""
+    }
+    let existing_lines = domain.extract_existing_rules(agents_md)
+    let prompt = domain.build_steward_llm_prompt(trimmed, source_kind, existing_lines.view_of(), source_context)
+
+    // 3. Real unmodified official CLI invocation (zero mocks, fail-fast).
+    let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
+    let cli_res = try runners.invoke_steward_cli(
+        st.routing_config,
+        engines.view_of(),
+        cwd,
+        prompt,
+        st.anthropic_api_key.clone(),
+        st.openai_api_key.clone(),
+        45_000u64,
+    )
+    let (raw_stdout, engine_used) = match cli_res {
+        .Ok(pair) => pair
+        .Err(re) => return .Err((502, "steward_llm_failed", re.message))
+    }
+
+    // 4. Parse strictly + post-LLM Blood safety floor override.
+    let parsed_res = try runners.parse_steward_llm_output(raw_stdout, engine_used, trimmed)
+    let out = match parsed_res {
+        .Ok(o) => o
+        .Err(re) => return .Err((502, "steward_llm_failed", re.message))
+    }
+
+    // Deterministic dedupe/conflict backstops.
+    let duplicate_of: Option<str> = match out.duplicate_of_line {
+        .Some(d) => .Some(d)
+        .None => if !out.canonical_en.is_empty() { domain.detect_duplicate_rule(out.canonical_en, existing_lines.view_of()) } else { .None }
+    }
+    let conflict_line = out.conflict_with_line
+    let conflict_summary = out.conflict_summary
+    if conflict_line.is_none() && !out.canonical_en.is_empty() {
+        if domain.detect_obvious_conflict(out.canonical_en, existing_lines.view_of()) is .Some((cl, cs)) {
+            conflict_line = .Some(cl)
+            conflict_summary = .Some(cs)
+        }
+    }
+
+    let final_verdict = out.verdict
+    let final_reason = out.reason.clone()
+    if final_verdict != .Reject && conflict_line.is_some() {
+        final_verdict = .NeedsYou
+        final_reason = "Rule conflicts with existing AGENTS.md rule and requires human resolution"
+    } else if final_verdict == .AutoApply && duplicate_of.is_some() {
+        final_verdict = .Reject
+        final_reason = "Duplicate of existing repository rule; skipped"
+    } else if final_verdict == .AutoApply && out.codification_level != .ProseAgentsMd {
+        final_verdict = .NeedsYou
+    }
+
+    // 5. Apply ONLY canonicalEn (never displayZh) to AGENTS.md on AUTO_APPLY.
+    let rule_id = next_id(mut st, "rule")
+    let now = now_ms()
+    let status = domain.RuleStatus.Pending
+    let applied_patch: Option<str> = .None
+    if final_verdict == .AutoApply && !out.canonical_en.is_empty() && out.codification_level == .ProseAgentsMd {
+        if repo_root_opt is .Some(root) {
+            if (try runners.apply_canonical_rule_en(root, resolved_tf, rule_id, out.canonical_en)) is .Ok(patch) {
+                applied_patch = .Some(patch)
+                status = .Active
+            }
+        }
+    } else if final_verdict == .Reject {
+        status = .Rejected
+    }
+
+    let canonical_opt: Option<str> = if out.canonical_en.is_empty() { .None } else { .Some(out.canonical_en.clone()) }
+    let display_zh_opt: Option<str> = if out.display_zh.is_empty() { .None } else { .Some(out.display_zh.clone()) }
+    let rule_text_primary = if !out.canonical_en.is_empty() { out.canonical_en.clone() } else { trimmed.clone() }
+
+    let rule = domain.MemoryRule {
+        id: rule_id.clone(),
+        repo_id: repo_id.clone(),
+        factory_id: factory_id.clone(),
+        source_card_id: source_card_id.clone(),
+        rule_text: rule_text_primary,
+        target_file: .Some(resolved_tf.clone()),
+        verdict: final_verdict,
+        reason: final_reason.clone(),
+        status,
+        applied_patch,
+        created_at: now,
+    }
+    let meta = domain.RuleV2Meta {
+        rule_id: rule_id.clone(),
+        canonical_en: canonical_opt,
+        display_zh: display_zh_opt,
+        source_kind,
+        codification_level: .Some(out.codification_level),
+        conflict_with_rule_id: conflict_line,
+        conflict_summary,
+        duplicate_of_rule_id: duplicate_of,
+        hardening_proposal: out.hardening_proposal,
+        llm_engine: .Some(out.engine_used.clone()),
+    }
+    let save_r = try db.upsert_rule(mut st.store, rule)
+    if save_r is .Err(e) { return .Err((500, "db_error", e.message)) }
+    let save_m = try db.save_rule_v2_meta(mut st.store, meta)
+    if save_m is .Err(e) { return .Err((500, "db_error", e.message)) }
+
+    record_audit(mut st, "rule", rule_id, "evaluated_${domain.rule_verdict_to_wire(final_verdict)}", "rule_steward_v2", final_reason)
+    emit_ws(
+        mut st,
+        "memory.rule_verdict",
+        "{\"ruleId\":${j_str(rule_id)},\"verdict\":${j_str(domain.rule_verdict_to_wire(final_verdict))},\"targetFile\":${j_str(resolved_tf)},\"ruleText\":${j_str(rule.rule_text)},\"reason\":${j_str(final_reason)}}",
+    )
+    .Ok((rule, meta))
+}
+
+/// Handles all Section 2.5 V2 endpoints. Returns .Some(Response) when matched, .None to fall through to v1 routes.
+pub fn dispatch_v2_http(
+    mut st: DaemonState,
+    method: str,
+    segs: [str],
+    body: [u8],
+) -> Option<http.Response> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if segs.len() < 3 || segs[0] != "v1" {
+        return .None
+    }
+    let s1 = segs[1]
+
+    // --- Repos V2 endpoints ---
+    if s1 == "repos" {
+        let rid = segs[2]
+        if segs.len() == 4 && segs[3] == "verifier-skill" && method == "GET" {
+            let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Repo not found: $rid"))
+            }
+            let status = prover.discover_verifier_skill(repo.id, repo.root_path)
+            return .Some(json_ok(encode_verifier_skill_status(status)))
+        }
+        if segs.len() == 5 && segs[3] == "verifier-skill" && segs[4] == "bootstrap" && method == "POST" {
+            let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Repo not found: $rid"))
+            }
+            let app_name = json_str_or(body, "appName", repo.name)
+            let status = prover.bootstrap_verifier_skill(
+                repo.id,
+                repo.root_path,
+                app_name,
+                repo.dev_command,
+                repo.test_command,
+                repo.dev_url,
+                now_ms(),
+            ) catch {
+                e => return .Some(json_err(500, "verifier_skill_failed", "Failed to bootstrap verifier skill: ${e.path}"))
+            }
+            let _ = try db.upsert_verifier_skill_audit(mut st.store, status)
+            record_audit(mut st, "repo", rid, "verifier_skill_bootstrapped", "daemon", status.skill_dir)
+            return .Some(json_ok(encode_verifier_skill_status(status)))
+        }
+        if segs.len() == 5 && segs[3] == "verifier-skill" && segs[4] == "audit" && method == "POST" {
+            let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Repo not found: $rid"))
+            }
+            let status = prover.audit_verifier_skill(repo.id, repo.root_path, now_ms())
+            let _ = try db.upsert_verifier_skill_audit(mut st.store, status)
+            return .Some(json_ok(encode_verifier_skill_status(status)))
+        }
+        if segs.len() == 4 && segs[3] == "protected-boundary" && method == "PUT" {
+            let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Repo not found: $rid"))
+            }
+            let boundary = parse_protected_boundary(body)
+            let _ = try db.save_repo_protected_boundary(mut st.store, rid, boundary)
+            record_audit(mut st, "repo", rid, "protected_boundary_updated", "human", "onlineCompatRequired=${boundary.online_compat_required}")
+            return .Some(json_ok(encode_repo_v2(mut st, repo)))
+        }
+        if segs.len() == 5 && segs[3] == "rules" && segs[4] == "fat-audit" && method == "POST" {
+            let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Repo not found: $rid"))
+            }
+            let req = decode_rule_fat_audit_req(body)
+            let md = read_repo_agents_md(repo.root_path, req.target_file)
+            let (has_lint, has_test, has_tc) = detect_repo_tooling(repo)
+            let resp = domain.audit_prose_fat(
+                repo.id,
+                req.target_file,
+                md,
+                has_lint,
+                has_test,
+                has_tc,
+                st.redline_config.path_patterns.view_of(),
+                now_ms(),
+            )
+            return .Some(json_ok(encode_prose_fat_audit_response(resp)))
+        }
+        if segs.len() == 5 && segs[3] == "rules" && segs[4] == "fat-trim" && method == "POST" {
+            let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Repo not found: $rid"))
+            }
+            let req = decode_rule_fat_trim_req(body)
+            let full_path = std.path.join(repo.root_path, req.target_file)
+            let md = read_repo_agents_md(repo.root_path, req.target_file)
+            if md.is_empty() {
+                return .Some(json_ok(encode_fat_trim_response(0u64, req.target_file)))
+            }
+            let (updated, removed) = domain.trim_lines_from_markdown(md, req.lines_to_remove.view_of())
+            if removed > 0 {
+                let _ = try std.sys.write_text(full_path, updated)
+                record_audit(mut st, "repo", rid, "prose_fat_trimmed", "human", "Removed $removed line(s) from ${req.target_file}")
+            }
+            return .Some(json_ok(encode_fat_trim_response(removed, req.target_file)))
+        }
+    }
+
+    // --- Factories V2 endpoints ---
+    if s1 == "factories" && segs.len() >= 4 {
+        let fid = segs[2]
+        let sub = segs[3]
+        if sub == "validate-staging" && segs.len() == 4 && method == "POST" {
+            let title = json_str_or(body, "title", "")
+            let desc = json_str_or(body, "description", "")
+            let mode = domain.staging_mode_from_wire(json_str_or(body, "stagingMode", "ship_complete"))
+            let ev = parse_staging_evidence(body)
+            return .Some(match domain.validate_staging_proposal(mode, ev, title, desc) {
+                .Ok(_) => json_ok("{\"allowed\":true}")
+                .Err(te) => json_ok("{\"allowed\":false,\"code\":${j_str(te.code)},\"message\":${j_str(te.message)}}")
+            })
+        }
+        if sub == "decisions" && segs.len() == 4 {
+            if method == "GET" {
+                let list = db.list_decision_cards(mut st.store, fid) ?? []
+                return .Some(json_ok(encode_decision_card_list(list.view_of())))
+            }
+            if method == "POST" {
+                let Some((opt_a, opt_b)) = parse_decision_fork_options(body) else {
+                    return .Some(json_err(400, "invalid_request", "options must contain exactly 2 DecisionForkOption items"))
+                }
+                let card_dc = domain.DecisionForkCard {
+                    id: next_id(mut st, "dec"),
+                    factory_id: fid.clone(),
+                    card_id: json_opt_str(body, "cardId"),
+                    kind: domain.decision_fork_kind_from_wire(json_str_or(body, "kind", "boundary_breach")),
+                    title: json_str_or(body, "title", "Decision required"),
+                    title_zh: json_opt_str(body, "titleZh"),
+                    summary: json_str_or(body, "summary", ""),
+                    summary_zh: json_opt_str(body, "summaryZh"),
+                    blast_radius: json_str_or(body, "blastRadius", ""),
+                    sunk_cost_risk: json_str_or(body, "sunkCostRisk", ""),
+                    option_a: opt_a,
+                    option_b: opt_b,
+                    status: .Pending,
+                    chosen_option_id: .None,
+                    resolved_at: .None,
+                    created_at: now_ms(),
+                }
+                let _ = try db.upsert_decision_card(mut st.store, card_dc)
+                let encoded = encode_decision_fork_card(card_dc)
+                emit_ws(mut st, "decision.created", encoded)
+                return .Some(json_ok(encoded))
+            }
+        }
+        if sub == "night-shift" && segs.len() == 5 {
+            let sub2 = segs[4]
+            if sub2 == "trail" && method == "GET" {
+                let f_meta = db.load_factory_v2_meta(mut st.store, fid) ?? domain.default_factory_v2_meta(fid)
+                let pred_json = match f_meta.night_shift_predicate {
+                    .Some(p) => encode_night_shift_predicate(p)
+                    .None => "null"
+                }
+                let rows = db.list_night_shift_tsv(mut st.store, fid) ?? []
+                return .Some(json_ok("{\"predicate\":$pred_json,\"rows\":${encode_tsv_list(rows.view_of())}}"))
+            }
+            if sub2 == "predicate" && method == "PUT" {
+                let .Some(f) = (db.get_factory(mut st.store, fid) ?? .None) else {
+                    return .Some(json_err(404, "not_found", "Factory not found: $fid"))
+                }
+                let c = std.json.Cursor.new(body)
+                let pred = domain.NightShiftPredicate {
+                    id: c.str_or("id", "pred-$fid") ?? "pred-$fid",
+                    description: c.str_or("description", "") ?? "",
+                    check_command: c.str_or("checkCommand", "") ?? "",
+                    target_condition: c.str_or("targetCondition", "") ?? "",
+                    met: c.bool_or("met", false) ?? false,
+                    last_checked_at: .Some(now_ms()),
+                }
+                match domain.validate_night_shift_entry(.Some(pred.clone())) {
+                    .Ok(_) => ()
+                    .Err(te) => return .Some(json_err(422, te.code, te.message))
+                }
+                let existing = db.load_factory_v2_meta(mut st.store, fid) ?? domain.default_factory_v2_meta(fid)
+                let updated = domain.FactoryV2Meta {
+                    factory_id: fid.clone(),
+                    default_rigor_tier: existing.default_rigor_tier,
+                    night_shift_predicate: .Some(pred),
+                }
+                let _ = try db.save_factory_v2_meta(mut st.store, updated)
+                return .Some(json_ok(encode_factory_v2(mut st, f)))
+            }
+            if sub2 == "tsv" && method == "POST" {
+                let row = domain.NightShiftTsvRow {
+                    id: next_id(mut st, "tsv"),
+                    factory_id: fid.clone(),
+                    card_id: json_opt_str(body, "cardId"),
+                    iteration: json_u64_or(body, "iteration", 1u64),
+                    summary: json_str_or(body, "summary", ""),
+                    predicate_advanced: json_bool_or(body, "predicateAdvanced", false),
+                    predicate_met: json_bool_or(body, "predicateMet", false),
+                    discarded_items: json_str_or(body, "discardedItems", ""),
+                    ts: now_ms(),
+                }
+                let _ = try db.append_night_shift_tsv(mut st.store, row)
+                let encoded = encode_night_shift_tsv_row(row)
+                emit_ws(mut st, "night_shift.tsv_appended", encoded)
+                return .Some(json_ok(encoded))
+            }
+        }
+    }
+
+    // --- Decisions resolve ---
+    if s1 == "decisions" && segs.len() == 4 && segs[3] == "resolve" && method == "POST" {
+        let did = segs[2]
+        let .Some(dc) = (db.get_decision_card(mut st.store, did) ?? .None) else {
+            return .Some(json_err(404, "not_found", "Decision card not found: $did"))
+        }
+        let option_id = json_str_or(body, "optionId", "")
+        if option_id != "option_a" && option_id != "option_b" {
+            return .Some(json_err(400, "invalid_request", "optionId must be option_a or option_b"))
+        }
+        dc.status = .Resolved
+        dc.chosen_option_id = .Some(option_id.clone())
+        dc.resolved_at = .Some(now_ms())
+        let _ = try db.upsert_decision_card(mut st.store, dc)
+        let encoded = encode_decision_fork_card(dc)
+        record_audit(mut st, "decision", did, "resolved", "human", "Chosen $option_id")
+        emit_ws(mut st, "decision.resolved", encoded)
+        return .Some(json_ok(encoded))
+    }
+
+    // --- Cards V2 endpoints ---
+    if s1 == "cards" && segs.len() == 4 && method == "POST" {
+        let cid = segs[2]
+        let action = segs[3]
+        if action == "lock-upstream" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let now = now_ms()
+            let meta = db.load_card_v2_meta(mut st.store, cid) ?? domain.default_card_v2_meta(cid)
+            meta.locked_by_user_at = .Some(now)
+            let _ = try db.save_card_v2_meta(mut st.store, meta)
+
+            let (edges, states) = build_factory_dag_snapshot(mut st, card.factory_id)
+            let unlocked_ids = domain.find_newly_unlocked_downstream(cid, edges.view_of(), states.view_of())
+            for uid in unlocked_ids {
+                if (db.get_card(mut st.store, uid) ?? .None) is .Some(uc) {
+                    let umeta = db.load_card_v2_meta(mut st.store, uid) ?? domain.default_card_v2_meta(uid)
+                    let (locked, blocking) = domain.compute_dependency_lock(umeta.depends_on_card_ids.view_of(), states.view_of())
+                    umeta.dependency_locked = locked
+                    umeta.blocking_upstream_ids = blocking
+                    let _ = try db.save_card_v2_meta(mut st.store, umeta)
+                    emit_ws(mut st, "card.updated", encode_card_v2(mut st, uc))
+                }
+            }
+            // Also refresh any still-locked downstream cards' blockingUpstreamIds list.
+            let all_f_cards = db.list_cards_for_factory(mut st.store, card.factory_id) ?? []
+            for fc in all_f_cards {
+                if fc.id == cid || unlocked_ids.contains(fc.id) {
+                    continue
+                }
+                let fmeta = db.load_card_v2_meta(mut st.store, fc.id) ?? domain.default_card_v2_meta(fc.id)
+                if fmeta.depends_on_card_ids.contains(cid) {
+                    let (locked, blocking) = domain.compute_dependency_lock(fmeta.depends_on_card_ids.view_of(), states.view_of())
+                    fmeta.dependency_locked = locked
+                    fmeta.blocking_upstream_ids = blocking
+                    let _ = try db.save_card_v2_meta(mut st.store, fmeta)
+                }
+            }
+            record_audit(mut st, "card", cid, "upstream_locked", "human", "Locked upstream card; unlocked ${unlocked_ids.len()} downstream card(s)")
+            emit_ws(mut st, "card.dependencies_unlocked", "{\"upstreamCardId\":${j_str(cid)},\"unlockedCardIds\":${j_str_array(unlocked_ids.view_of())}}")
+            return .Some(json_ok("{\"card\":${encode_card_v2(mut st, card)},\"unlockedCardIds\":${j_str_array(unlocked_ids.view_of())}}"))
+        }
+        if action == "repro-check" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let phase = json_str_or(body, "phase", "")
+            let cmd = json_str_or(body, "command", "")
+            let exit_code = json_u64_or(body, "exitCode", 0u64).to_i64()
+            let hyp_note = json_str_or(body, "hypothesisNote", "")
+            let meta = db.load_card_v2_meta(mut st.store, cid) ?? domain.default_card_v2_meta(cid)
+            let one_fact = ""
+            let pl = domain.EvidenceLevel.L4
+            let defs: Vec<domain.ConfirmedDefect> = []
+            let filt: u64 = 0u64
+            let before_cmd: Option<str> = .None
+            let before_code: Option<i64> = .None
+            let after_code: Option<i64> = .None
+            let hyps: Vec<str> = []
+            let ds = domain.SelfCleanGateStatus.Pending
+            let nc = domain.SelfCleanGateStatus.Pending
+            let sk: Option<str> = .None
+            let br: Option<str> = .None
+            if meta.evidence_report is .Some(r) {
+                one_fact = r.one_safety_fact.clone()
+                pl = r.proof_level
+                for d in r.confirmed_defects { defs.push(d.clone()) }
+                filt = r.filtered_nitpick_count
+                before_cmd = r.repro_before_command.clone()
+                before_code = r.repro_before_exit_code
+                after_code = r.repro_after_exit_code
+                for h in r.rolled_back_hypotheses { hyps.push(h.clone()) }
+                ds = r.deslop_status
+                nc = r.no_comments_status
+                sk = r.architect_sketch.clone()
+                br = r.blast_radius_summary.clone()
+            }
+            if phase == "before" {
+                before_cmd = .Some(cmd)
+                before_code = .Some(exit_code)
+                meta.repro_status = if exit_code != 0i64 { .BeforeFailed } else { .PendingBefore }
+            } else if phase == "after" {
+                after_code = .Some(exit_code)
+                meta.repro_status = if exit_code == 0i64 { .AfterPassed } else { .BeforeFailed }
+            } else if phase == "rollback_hypothesis" {
+                if !hyp_note.trim().is_empty() {
+                    hyps.push(hyp_note.trim())
+                }
+                meta.repro_status = .HypothesisRolledBack
+            }
+            meta.evidence_report = .Some(domain.build_evidence_report(
+                one_fact, pl, defs.view_of(), filt, before_cmd, before_code, after_code, hyps.view_of(), ds, nc, sk, br, now_ms(),
+            ))
+            let _ = try db.save_card_v2_meta(mut st.store, meta)
+            return .Some(json_ok(encode_card_v2(mut st, card)))
+        }
+        if action == "self-clean" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let deslop_ok = json_bool_or(body, "deslopPassed", false)
+            let nc_ok = json_bool_or(body, "noCommentsPassed", false)
+            let meta = db.load_card_v2_meta(mut st.store, cid) ?? domain.default_card_v2_meta(cid)
+            let one_fact = ""
+            let pl = domain.EvidenceLevel.L4
+            let defs: Vec<domain.ConfirmedDefect> = []
+            let filt: u64 = 0u64
+            let before_cmd: Option<str> = .None
+            let before_code: Option<i64> = .None
+            let after_code: Option<i64> = .None
+            let hyps: Vec<str> = []
+            let sk: Option<str> = .None
+            let br: Option<str> = .None
+            if meta.evidence_report is .Some(r) {
+                one_fact = r.one_safety_fact.clone()
+                pl = r.proof_level
+                for d in r.confirmed_defects { defs.push(d.clone()) }
+                filt = r.filtered_nitpick_count
+                before_cmd = r.repro_before_command.clone()
+                before_code = r.repro_before_exit_code
+                after_code = r.repro_after_exit_code
+                for h in r.rolled_back_hypotheses { hyps.push(h.clone()) }
+                sk = r.architect_sketch.clone()
+                br = r.blast_radius_summary.clone()
+            }
+            meta.evidence_report = .Some(domain.build_evidence_report(
+                one_fact,
+                pl,
+                defs.view_of(),
+                filt,
+                before_cmd,
+                before_code,
+                after_code,
+                hyps.view_of(),
+                if deslop_ok { domain.SelfCleanGateStatus.Passed } else { domain.SelfCleanGateStatus.Failed },
+                if nc_ok { domain.SelfCleanGateStatus.Passed } else { domain.SelfCleanGateStatus.Failed },
+                sk,
+                br,
+                now_ms(),
+            ))
+            let _ = try db.save_card_v2_meta(mut st.store, meta)
+            return .Some(json_ok(encode_card_v2(mut st, card)))
+        }
+        if action == "evidence-report" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let one_fact = json_str_or(body, "oneSafetyFact", "")
+            let pl = domain.evidence_level_from_wire(json_str_or(body, "proofLevel", "L1"))
+            let raw_defs = parse_confirmed_defects(body)
+            let initial_filt = json_u64_or(body, "filteredNitpickCount", 0u64)
+            let sketch = json_opt_str(body, "architectSketch")
+            let blast = json_opt_str(body, "blastRadiusSummary")
+            let meta = db.load_card_v2_meta(mut st.store, cid) ?? domain.default_card_v2_meta(cid)
+            let before_cmd: Option<str> = .None
+            let before_code: Option<i64> = .None
+            let after_code: Option<i64> = .None
+            let hyps: Vec<str> = []
+            let ds = domain.SelfCleanGateStatus.Pending
+            let nc = domain.SelfCleanGateStatus.Pending
+            if meta.evidence_report is .Some(r) {
+                before_cmd = r.repro_before_command.clone()
+                before_code = r.repro_before_exit_code
+                after_code = r.repro_after_exit_code
+                for h in r.rolled_back_hypotheses { hyps.push(h.clone()) }
+                ds = r.deslop_status
+                nc = r.no_comments_status
+            }
+            let report = domain.build_evidence_report(
+                one_fact,
+                pl,
+                raw_defs.view_of(),
+                initial_filt,
+                before_cmd,
+                before_code,
+                after_code,
+                hyps.view_of(),
+                ds,
+                nc,
+                sketch,
+                blast,
+                now_ms(),
+            )
+            meta.evidence_report = .Some(report)
+            let _ = try db.save_card_v2_meta(mut st.store, meta)
+            emit_ws(mut st, "card.updated", encode_card_v2(mut st, card))
+            return .Some(json_ok(encode_card_v2(mut st, card)))
+        }
+        if action == "check-compat" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let .Some(repo) = (db.get_repo(mut st.store, card.repo_id) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Repo not found"))
+            }
+            let changed_files = parse_str_array_field(body, "changedFiles")
+            let diff_text = json_str_or(body, "diffText", "")
+            let (scan, fork_opt) = apply_compat_scan_and_fork(mut st, repo, mut card, changed_files.view_of(), diff_text)
+            if scan.requires_redline {
+                card.updated_at = now_ms()
+                let _ = try db.upsert_card(mut st.store, card)
+            }
+            let all_viols: Vec<str> = []
+            for b in scan.boundary_breaches { all_viols.push(b.clone()) }
+            for v in scan.online_compat_violations { all_viols.push(v.clone()) }
+            let dc_json = match fork_opt {
+                .Some(dc) => ",\"decisionCard\":${encode_decision_fork_card(dc)}"
+                .None => ""
+            }
+            let ok = all_viols.is_empty()
+            return .Some(json_ok("{\"ok\":${j_bool(ok)},\"violations\":${j_str_array(all_viols.view_of())},\"requiresDecisionFork\":${j_bool(scan.requires_decision_fork)}$dc_json}"))
+        }
+        if action == "translate" {
+            let .Some(card) = (db.get_card(mut st.store, cid) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Card not found: $cid"))
+            }
+            let req = decode_translate_card_req(body)
+            let existing = db.load_card_v2_meta(mut st.store, cid) ?? domain.default_card_v2_meta(cid)
+            if !req.force && existing.translation_status == .Ready && existing.title_zh.is_some() {
+                return .Some(json_ok(encode_card_v2(mut st, card)))
+            }
+            if domain.is_primarily_cjk(card.title) && (card.description.is_empty() || domain.is_primarily_cjk(card.description)) {
+                let _ = try db.save_card_translation_cache(mut st.store, cid, .Some(card.title.clone()), .Some(card.description.clone()), .Ready)
+                emit_ws(mut st, "card.translation_ready", encode_translation_ready_event(cid, .Some(card.title.clone()), .Some(card.description.clone()), .Ready))
+                return .Some(json_ok(encode_card_v2(mut st, card)))
+            }
+            let cwd = match (db.get_repo(mut st.store, card.repo_id) ?? .None) {
+                .Some(r) => r.root_path.clone()
+                .None => "."
+            }
+            let prompt = domain.build_card_translate_prompt(card.title, card.description)
+            let engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
+            let cli_res = try runners.invoke_steward_cli(
+                st.routing_config,
+                engines.view_of(),
+                cwd,
+                prompt,
+                st.anthropic_api_key.clone(),
+                st.openai_api_key.clone(),
+                45_000u64,
+            )
+            let (raw_stdout, engine_used) = match cli_res {
+                .Ok(pair) => pair
+                .Err(re) => {
+                    let _ = try db.save_card_translation_cache(mut st.store, cid, .None, .None, .Failed)
+                    return .Some(json_err(502, "steward_llm_failed", re.message))
+                }
+            }
+            let parsed_res = try runners.parse_card_translation_output(raw_stdout, engine_used)
+            let tr = match parsed_res {
+                .Ok(t) => t
+                .Err(re) => {
+                    let _ = try db.save_card_translation_cache(mut st.store, cid, .None, .None, .Failed)
+                    return .Some(json_err(502, "steward_llm_failed", re.message))
+                }
+            }
+            let _ = try db.save_card_translation_cache(mut st.store, cid, .Some(tr.title_zh.clone()), .Some(tr.description_zh.clone()), .Ready)
+            emit_ws(mut st, "card.translation_ready", encode_translation_ready_event(cid, .Some(tr.title_zh), .Some(tr.description_zh), .Ready))
+            return .Some(json_ok(encode_card_v2(mut st, card)))
+        }
+    }
+
+    // --- Rules V2 endpoints ---
+    if s1 == "rules" && segs.len() == 4 && method == "POST" {
+        let rule_id = segs[2]
+        let action = segs[3]
+        if action == "create-hardening-card" {
+            let .Some(ru) = (db.get_rule(mut st.store, rule_id) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Rule not found: $rule_id"))
+            }
+            let r_meta = db.load_rule_v2_meta(mut st.store, rule_id) ?? domain.default_rule_v2_meta(rule_id)
+            let req = decode_create_hardening_card_req(body)
+            let .Some(f) = (db.get_factory(mut st.store, req.factory_id) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Factory not found: ${req.factory_id}"))
+            }
+            let (title, desc, cod_level) = match r_meta.hardening_proposal {
+                .Some(p) => (p.title.clone(), p.description.clone(), p.codification_level)
+                .None => ("Harden rule: ${ru.rule_text}", "Encode rule into code/lint/test: ${ru.rule_text}", r_meta.codification_level ?? domain.CodificationLevel.UnitTest)
+            }
+            let seq = db.next_card_seq(mut st.store, f.id) ?? 1
+            let now = now_ms()
+            let card = domain.Card {
+                id: next_id(mut st, "card"),
+                factory_id: f.id.clone(),
+                repo_id: f.repo_id.clone(),
+                seq_number: seq,
+                title,
+                description: desc,
+                column_state: .Planned,
+                assigned_role: .Some("builder"),
+                worktree_path: .None,
+                branch_name: .None,
+                sandbox_mode: .None,
+                snapshot_path: .None,
+                external_changes: [],
+                sub_repo_commits: [],
+                risk_level: .Low,
+                risk_reasons: [],
+                retry_count: 0,
+                base_sha: .None,
+                merge_sha: .None,
+                pr_url: .None,
+                gatekeeper_status: .None,
+                gatekeeper_notes: .None,
+                explicit_human_approved: false,
+                reverted: false,
+                created_at: now,
+                updated_at: now,
+            }
+            let _ = try db.upsert_card(mut st.store, card)
+            let _ = try db.save_card_v2_meta(mut st.store, domain.default_card_v2_meta(card.id))
+            r_meta.hardening_proposal = .Some(domain.HardeningCardProposal {
+                title: card.title.clone(),
+                description: card.description.clone(),
+                codification_level: cod_level,
+                created_card_id: .Some(card.id.clone()),
+            })
+            let _ = try db.save_rule_v2_meta(mut st.store, r_meta)
+            record_audit(mut st, "rule", rule_id, "hardening_card_created", "human", card.id)
+            emit_ws(mut st, "card.created", encode_card_v2(mut st, card))
+            return .Some(json_ok("{\"rule\":${encode_rule_v2(mut st, ru)},\"card\":${encode_card_v2(mut st, card)}}"))
+        }
+        if action == "resolve-conflict" {
+            let .Some(ru) = (db.get_rule(mut st.store, rule_id) ?? .None) else {
+                return .Some(json_err(404, "not_found", "Rule not found: $rule_id"))
+            }
+            let r_meta = db.load_rule_v2_meta(mut st.store, rule_id) ?? domain.default_rule_v2_meta(rule_id)
+            let req = decode_resolve_rule_conflict_req(body)
+            if req.resolution == "keep_existing" {
+                ru.status = .Rejected
+                r_meta.conflict_with_rule_id = .None
+            } else if req.resolution == "keep_new" || req.resolution == "merge" {
+                let text_en = match req.merged_canonical_en {
+                    .Some(s) => if !s.trim().is_empty() { s.trim().clone() } else { (r_meta.canonical_en ?? ru.rule_text).clone() }
+                    .None => (r_meta.canonical_en ?? ru.rule_text).clone()
+                }
+                if domain.check_rule_safety_floor(text_en, text_en) is .Some(safety_reason) {
+                    return .Some(json_err(422, "rule_safety_rejected", safety_reason))
+                }
+                r_meta.canonical_en = .Some(text_en.clone())
+                if req.merged_display_zh is .Some(zh) {
+                    if !zh.trim().is_empty() {
+                        r_meta.display_zh = .Some(zh.trim().clone())
+                    }
+                }
+                r_meta.conflict_with_rule_id = .None
+                ru.rule_text = text_en.clone()
+                if ru.target_file is .Some(tf) {
+                    if ru.repo_id is .Some(rid) {
+                        if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
+                            if (try runners.apply_canonical_rule_en(repo.root_path, tf, ru.id, text_en)) is .Ok(patch) {
+                                ru.applied_patch = .Some(patch)
+                            }
+                        }
+                    }
+                }
+                ru.status = .Active
+            } else {
+                return .Some(json_err(400, "invalid_request", "resolution must be keep_new, keep_existing, or merge"))
+            }
+            let _ = try db.upsert_rule(mut st.store, ru)
+            let _ = try db.save_rule_v2_meta(mut st.store, r_meta)
+            record_audit(mut st, "rule", rule_id, "conflict_resolved", "human", req.resolution)
+            return .Some(json_ok(encode_rule_v2(mut st, ru)))
+        }
+    }
+
+    .None
+}
