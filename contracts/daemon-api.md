@@ -88,12 +88,32 @@ sol-factory-daemon --host 127.0.0.1 --port 0 --data-dir ~/.sol-factory --token-s
   - When `Range: bytes=<start>-<end>` is present, **MUST** return `206 Partial Content` with exact `Content-Range: bytes <start>-<end>/<total>` and `Content-Length`.
 
 ### Morning Briefing & Rule Steward
-- `GET /v1/morning-briefing` → `MorningBriefingResponse`
+- `GET /v1/morning-briefing?locale=<zh-CN|en-US>` → `MorningBriefingResponse` (includes optional `humanSummary` per `autoMerged` entry)
 - `GET /v1/rules?repoId=<optional>&factoryId=<optional>` → `MemoryRule[]`
 - `POST /v1/rules/evaluate` (`EvaluateRuleRequest`) → `MemoryRule`
 - `POST /v1/rules/:id/approve` → `MemoryRule`
 - `POST /v1/rules/:id/ignore` → `MemoryRule`
 - `POST /v1/rules/:id/undo` → `MemoryRule`
+
+### v3 Human Clarity: Lead Chat, Sharpen/Reframe, Card Thread & On-Demand Explain
+All endpoints accept an optional `locale` (`zh-CN` | `en-US`, via query param on GET or JSON body field on POST) so daemon-generated plain-human prose matches the active UI language without mixed-language residue. Wire enums (`rigorTier`, `evidenceTier`, `kind`, `currentStage`) remain strictly language-agnostic.
+- `GET /v1/factories/:id/chat?locale=<zh-CN|en-US>` → `LeadChatHistoryResponse` (`turns`, `protectedBoundaries`)
+- `POST /v1/factories/:id/chat` (`LeadChatSendRequest`) → `LeadChatSendResponse`
+  - Returns Lead's 1-sentence `in-your-own-words` restatement, 1–2 clickable clarifying questions when ambiguous, checkable `suggestedCards` when pasting ≥2 notes/bullets, silent-until-touched `touchedBoundaries`, and `readyToQueue`.
+  - When `mode === "direct_queue"` (e.g. `⌘↵` shortcut on clear small tasks), directly creates the card with attached `leadRestatement` and returns it in `createdCards`.
+- `POST /v1/factories/:id/sharpen` (`SharpenRequest`) → `SharpenResult`
+  - Unified `sharpen + conditional auto-reframe`: inspects real files in the factory repo, surfaces blind spots, raw firsthand starting point, verifiable acceptance criteria, and experiment-vs-taste split.
+  - Sets `reframeTriggered: true` with 2–3 plain-explained `reframeTerms` only when colloquial circling around established engineering concepts is detected or `includeJargon === true`.
+- `POST /v1/factories/:id/chat/queue` (`LeadChatQueueRequest`) → `LeadChatQueueResponse`
+  - Creates one or more cards from a converged turn, sharpened rewrite, or selected multi-note drafts, persisting the silent `TaskContract` (`leadRestatement`, `acceptanceCriteria`, `protectedBoundaries`, `rigorTier`).
+- `GET /v1/cards/:id/messages?locale=<zh-CN|en-US>` → `CardMessage[]`
+- `POST /v1/cards/:id/messages` (`CardMessageSendRequest`) → `CardMessageSendResponse`
+  - Persists per-card Q&A/steering messages in `card_messages` without bouncing the card back to building.
+- `POST /v1/cards/:id/messages/to-rework` (`CardReworkFromThreadRequest`) → `CardReworkFromThreadResponse`
+  - Converts a thread message/feedback into a rework transition (`columnState -> building`, `retryCount += 1`) and records the `rework_request` message.
+- `POST /v1/cards/:id/explain` (`{ locale?: "zh-CN" | "en-US" }`) → `CardExplainResponse`
+  - On-demand plain explanation: strictly 3 plain sentences (`howItWorked`, `whatChangedHere`, `whyRestIsSafe`) plus an optional `diagram` (`FlowDiagramSpec`, valid Mermaid `flowchart LR`/`TD`, ≤6 plain-language nodes) only when the change spans ≥3 distinct steps/modules/state transitions.
+- Existing `GET /v1/cards/:id?locale=<zh-CN|en-US>`, `GET /v1/factories/:id?locale=<zh-CN|en-US>`, and `GET /v1/factories/:id/cards?locale=<zh-CN|en-US>` return backward-compatible optional fields (`humanSummary`, `leadRestatement`, `acceptanceCriteria`, `protectedBoundaries`, `rigorTier`, `blockedBy`, `currentStage`, `cardMessages`, `taskContract`).
 
 ### Settings & Runtime Secrets (In-Memory Only)
 - `GET /v1/settings/redlines` → `RedlineConfig`
@@ -114,6 +134,8 @@ Event types:
 - `card.created`
 - `card.moved`
 - `card.updated`
+- `card.message_created` (`{ cardId, message }`)
+- `lead.chat_turn` (`{ factoryId, turn }`)
 - `computer.terminal_chunk` (`{ runId, dataBase64 }`)
 - `computer.browser_frame` (`{ runId, jpegBase64, cursor: { x, y, label }, stepIndex, totalSteps }`)
 - `computer.proof_ready` (`{ cardId, runId, beforeArtifactId?, afterArtifactId?, proofArtifactId?, durationMs?, breakerSummary? }`)
