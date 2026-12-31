@@ -22,14 +22,19 @@ sol-factory-daemon --host 127.0.0.1 --port 0 --data-dir ~/.sol-factory --token-s
 
 ### Health & Compliance
 - `GET /v1/health` → `HealthResponse`
-  - Includes real CLI discovery for `agy`, `codex`, `claude`, `zcode` (`binaryPath`, `version`, `available`, `authMode`, `complianceNote`).
+  - Includes real CLI discovery for `agy`, `codex`, `claude`, `zcode` (`binaryPath`, `version`, `available`, `authMode`, `complianceNote`, optional language-agnostic `complianceCode`).
 
 ### Dashboard / Factory Map
 - `GET /v1/dashboard?repoId=<optional>` → `DashboardResponse`
+  - `throughputSeries` contains the real last 7 local calendar days (`date` and `label` as ISO `YYYY-MM-DD`, `[today-6 .. today]`).
+  - `mergedThisMonth` counts non-reverted merged cards in the current local `YYYY-MM`.
 
-### Repos
+### Projects & Repos
+- `POST /v1/projects/inspect` (`ProjectInspectRequest`) → `ProjectInspectResponse`
+  - Strictly read-only inspection (never modifies the directory or runs `git init`).
+  - Detects `workspaceKind` (`git_repo | mixed_workspace | plain_dir`), root `.git` presence directly without parent traversal, nested Git sub-repos (depth ≤ 2), and suggested commands.
 - `GET /v1/repos` → `Repo[]`
-- `POST /v1/repos` (`CreateRepoRequest`) → `Repo`
+- `POST /v1/repos` (`CreateRepoRequest`) → `Repo` (supports optional `workspaceKind` and `extraDirs`)
 - `PATCH /v1/repos/:id` (`Partial<CreateRepoRequest>`) → `Repo`
 - `DELETE /v1/repos/:id` → `{ ok: true }`
 
@@ -47,12 +52,23 @@ sol-factory-daemon --host 127.0.0.1 --port 0 --data-dir ~/.sol-factory --token-s
 ### Cards & Approval Gates
 - `GET /v1/factories/:id/cards` → `Card[]`
 - `POST /v1/factories/:id/cards` (`CreateCardRequest`) → `Card`
-- `GET /v1/cards/:id` → `CardDetailResponse` (card, artifacts, breaker report, diff patch, runs, audit events)
+- `GET /v1/cards/:id` → `CardDetailResponse` (card, artifacts, breaker report, diff patch from worktree or APFS sandbox, runs, audit events)
+- `POST /v1/cards/:id/sandbox` (and legacy alias `POST /v1/cards/:id/worktree`) → `Card`
+  - Single Git repo (`workspaceKind === "git_repo"`): creates native `git worktree` isolation.
+  - Non-Git / mixed workspace (`mixed_workspace` or `plain_dir`): creates macOS APFS CoW clone (`cp -c`) sandbox at `~/.sol-factory/sandboxes/<cardId>/` skipping build caches (`node_modules`, `target`, `dist`, `build`, `.next`, `.venv`, `__pycache__`, `.cache`, `.DS_Store`, etc.).
+- `POST /v1/cards/:id/stage-external` (`{ targetPath: string; op: "create"|"modify"|"delete"; content?: string }`) → `Card`
+  - Stages an external file change inside the sandbox without touching `targetPath`.
+  - Tiered policy: non-sensitive new file creation stays `low` risk (listed in `card.externalChanges`); overwrite, delete, or sensitive path (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.gemini`, `/etc`, `/private/etc`, `/System`, `/Library`, `~/Library`, `.env*`) escalates to `high_redline`.
+- `POST /v1/cards/:id/scan-redlines` → `Card` (scans Git worktree or APFS sandbox, detects newly created `.git` / `git init` inside sandbox as `high_redline`, and classifies `externalChanges`)
 - `POST /v1/cards/:id/approve` (`{ explicitRedlineConfirm?: boolean }`) → `Card` (403/400 if `riskLevel === "high_redline"` without `explicitRedlineConfirm: true`)
+  - Routes changes by path ownership: nested Git sub-repos via real Git commit/fetch/merge (never overwriting `.git/`, optional push/PR, recorded in `subRepoCommits`); non-Git edits via baseline hash conflict check (`409 non_git_conflict`) + atomic write + snapshot at `~/.sol-factory/snapshots/<cardId>/`; staged external files via conflict check (`409 external_conflict`) + atomic write + snapshot.
 - `POST /v1/cards/:id/reject` (`{ feedback: string }`) → `Card` (triggers rework & Rule Steward evaluation)
-- `POST /v1/cards/:id/rollback` → `Card` (safe revert of `mergeSha`, preserves git history, never force-pushes)
+- `POST /v1/cards/:id/rollback` → `Card` (safe revert of `mergeSha`, reverts all `subRepoCommits` via `git revert`, and restores non-Git & external files from `snapshotPath`; preserves git history, never force-pushes)
 - `POST /v1/factories/:id/approve-all` → `ApproveAllResponse` (`{ approvedIds: string[]; skippedRedlineIds: string[] }`)
 - `POST /v1/approvals/approve-all` → `ApproveAllResponse` (`{ approvedIds: string[]; skippedRedlineIds: string[] }`)
+
+### Error Envelope
+- All non-2xx JSON errors follow `{ "error": "<code>", "message": "<detail>", "params": { ... } }` (language-agnostic `error` code; `params` optional).
 
 ### Outer Loop Intake
 - `POST /v1/intake/quick-drop` (`{ repoId: string; factoryId?: string; text: string }`) → `{ cards: Card[] }`
@@ -121,6 +137,8 @@ Client → Server messages:
 - `keychain_set_secret` (`{ key: string; value: string }`) → `{ ok: true }`
 - `keychain_has_secret` (`{ key: string }`) → `boolean`
 - `keychain_delete_secret` (`{ key: string }`) → `{ ok: true }`
-- `set_tray_badge` (`{ working: number; needsYou: number; redlines: number }`) → `()`
-- `send_native_notification` (`{ title: string; body: string; cardId?: string }`) → `()`
-- `set_night_shift_power_guard` (`{ enabled: boolean }`) → `{ active: boolean }`
+- `set_tray_badge` (`{ working: number; needsYou: number; redlines: number }`) → `()` (title stays empty/silent when `needsYou === 0 && redlines === 0`; tooltip always includes full working/needsYou/redlines counts)
+- `get_tray_state` / `set_locale` → includes `sleepGuardActive: boolean`; tray menu item uses localized `防休眠 / Sleep Guard` wording reflecting current state
+- `send_native_notification` (`{ title: string; body: string; cardId?: string; isRedline?: boolean; prevNeedsYou?: number; nextNeedsYou?: number }`) → `()` (suppressed when the main window is focused, or when not a redline and `prevNeedsYou > 0`)
+- `set_night_shift_power_guard` (`{ enabled: boolean }`) → `{ active: boolean }` (updates tray `防休眠 / Sleep Guard` menu item state)
+- `pick_directory` (`{ title?: string; defaultPath?: string }`) → `string | null` (macOS native `NSOpenPanel` folder picker)

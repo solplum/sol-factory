@@ -1,5 +1,8 @@
 export type EngineId = 'agy_acp' | 'agy_headless' | 'codex' | 'claude' | 'zcode';
 export type RepoKind = 'web' | 'cli' | 'library' | 'fullstack';
+export type WorkspaceKind = 'git_repo' | 'mixed_workspace' | 'plain_dir';
+export type SandboxMode = 'git_worktree' | 'apfs_sandbox';
+export type ExternalChangeOp = 'create' | 'modify' | 'delete';
 export type FactoryPreset = 'build_loop' | 'proof_lab' | 'slop_patrol' | 'night_shift' | 'outer_loop' | 'custom';
 export type FactoryStatus = 'idle' | 'running' | 'paused';
 export type ApprovalMode = 'human_gate' | 'ai_gatekeeper_low_risk';
@@ -21,6 +24,7 @@ export interface EngineStatus {
   authMode: 'api_key' | 'cli_login' | 'acp_session' | 'missing';
   nightShiftAllowed: boolean;
   complianceNote: string;
+  complianceCode?: string;
 }
 
 export interface HealthResponse {
@@ -41,12 +45,65 @@ export interface DeliveryPolicy {
   openPr: boolean;
 }
 
+export interface DetectedSubRepo {
+  name: string;
+  relPath: string;
+  rootPath: string;
+  defaultBranch: string;
+  repoKind: RepoKind;
+}
+
+export interface ProjectInspectRequest {
+  rootPath: string;
+}
+
+export interface ProjectInspectResponse {
+  rootPath: string;
+  exists: boolean;
+  isDir: boolean;
+  suggestedName: string;
+  workspaceKind: WorkspaceKind;
+  hasGitRoot: boolean;
+  defaultBranch: string | null;
+  suggestedRepoKind: RepoKind;
+  suggestedDevCommand: string | null;
+  suggestedDevUrl: string | null;
+  suggestedTestCommand: string | null;
+  suggestedLintCommand: string | null;
+  subRepos: DetectedSubRepo[];
+}
+
+export interface ExternalFileChange {
+  targetPath: string;
+  stagedPath: string | null;
+  op: ExternalChangeOp;
+  sensitive: boolean;
+  existsAtTarget: boolean;
+  reasonCode: string | null;
+}
+
+export interface SubRepoCommitRecord {
+  relPath: string;
+  rootPath: string;
+  targetBranch: string;
+  baseSha: string;
+  mergeSha: string;
+}
+
+export interface ApiErrorEnvelope {
+  error: string;
+  message: string;
+  params?: Record<string, string | number>;
+}
+
 export interface Repo {
   id: string;
   name: string;
   rootPath: string;
   defaultBranch: string;
   repoKind: RepoKind;
+  workspaceKind?: WorkspaceKind;
+  extraDirs?: string[];
   devCommand: string | null;
   devUrl: string | null;
   testCommand: string | null;
@@ -60,6 +117,8 @@ export interface CreateRepoRequest {
   rootPath: string;
   defaultBranch?: string;
   repoKind?: RepoKind;
+  workspaceKind?: WorkspaceKind;
+  extraDirs?: string[];
   devCommand?: string | null;
   devUrl?: string | null;
   testCommand?: string | null;
@@ -130,6 +189,10 @@ export interface Card {
   assignedRole: string | null;
   worktreePath: string | null;
   branchName: string | null;
+  sandboxMode?: SandboxMode | null;
+  snapshotPath?: string | null;
+  externalChanges?: ExternalFileChange[];
+  subRepoCommits?: SubRepoCommitRecord[];
   riskLevel: RiskLevel;
   riskReasons: string[];
   retryCount: number;
@@ -248,6 +311,7 @@ export interface FactoryDetailResponse {
 }
 
 export interface DailyThroughput {
+  date?: string;
   label: string;
   count: number;
 }

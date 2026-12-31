@@ -82,6 +82,16 @@ for (const target of TARGETS) {
           if (isComment && /(never|ban|forbid|no |do not|don't|zero)/i.test(trimmed)) {
             continue;
           }
+          // Permit read-only sensitive-path deny-list literals inside the redline scanner / sandbox policy
+          if (
+            rule.id === 'forbidden_gemini_runtime_access' &&
+            (rel === 'daemon-blood/crates/git_ops/redline_scanner.blood' ||
+              rel === 'daemon-blood/crates/git_ops/workspace_sandbox.blood') &&
+            /"[^"]*\.gemini"/.test(trimmed) &&
+            !/(Fs\.|read_text|read\(|write|open|remove|copy|list|stat)/i.test(trimmed)
+          ) {
+            continue;
+          }
           findings.push({
             severity: rule.severity,
             rule: rule.id,
