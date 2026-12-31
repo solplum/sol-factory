@@ -1,0 +1,781 @@
+namespace domain
+
+test "resolve_effective_rigor handles defaults, overrides, and auto-escalation" {
+    // Normal low-risk non-bug-fix inherits factory default
+    let (t1, esc1, r1) = resolve_effective_rigor(.Fast, .None, .Low, 1u64, false)
+    assert t1 == .Fast
+    assert !esc1
+    assert r1.is_none()
+
+    // Card override takes precedence over factory default
+    let (t2, esc2, r2) = resolve_effective_rigor(.Fast, .Some(.Standard), .Low, 2u64, false)
+    assert t2 == .Standard
+    assert !esc2
+    assert r2.is_none()
+
+    // HighRedline auto-escalates Fast/Standard -> Rigorous
+    let (t3, esc3, r3) = resolve_effective_rigor(.Standard, .None, .HighRedline, 1u64, false)
+    assert t3 == .Rigorous
+    assert esc3
+    assert r3.is_some()
+
+    // Already Rigorous + HighRedline stays Rigorous without redundant auto-escalation flag
+    let (t4, esc4, r4) = resolve_effective_rigor(.Standard, .Some(.Rigorous), .HighRedline, 1u64, false)
+    assert t4 == .Rigorous
+    assert !esc4
+    assert r4.is_none()
+
+    // Cross-module >= 3 auto-escalates to Rigorous
+    let (t5, esc5, r5) = resolve_effective_rigor(.Fast, .None, .Low, 3u64, false)
+    assert t5 == .Rigorous
+    assert esc5
+    assert r5.is_some()
+
+    // Bug-fix auto-escalates Fast -> Standard so Repro-First applies
+    let (t6, esc6, r6) = resolve_effective_rigor(.Fast, .None, .Low, 1u64, true)
+    assert t6 == .Standard
+    assert esc6
+    assert r6.is_some()
+
+    // Bug-fix already at Standard stays Standard without escalation
+    let (t7, esc7, r7) = resolve_effective_rigor(.Standard, .None, .Low, 1u64, true)
+    assert t7 == .Standard
+    assert !esc7
+    assert r7.is_none()
+}
+
+test "stage_prompt_en enforces rigor clauses, verifier skill priority, and opt-in arena/formal" {
+    let p_std = stage_prompt_en(.Standard, "build", .Some(".agents/skills/verify-app/SKILL.md"), false, false)
+    assert p_std.contains("Repro-First")
+    assert p_std.contains("deslop")
+    assert p_std.contains("no-comments")
+    assert p_std.contains("verify-app/SKILL.md")
+    assert !p_std.contains("Architect & Blast Radius")
+    assert !p_std.contains("Arena Mode")
+    assert !p_std.contains("Formal Verify")
+    assert !p_std.contains("pkg/verify")
+
+    let p_rig = stage_prompt_en(.Rigorous, "review", .None, true, true)
+    assert p_rig.contains("Architect & Blast Radius")
+    assert p_rig.contains("Heterogeneous Interrogate")
+    assert p_rig.contains("Repro-First")
+    assert p_rig.contains("Arena Mode")
+    assert p_rig.contains("Formal Verify")
+    assert p_rig.contains("pkg/verify")
+
+    let p_fast = stage_prompt_en(.Fast, "build", .None, false, false)
+    assert p_fast.contains("Rigor: fast")
+    assert !p_fast.contains("Repro-First")
+    assert !p_fast.contains("Arena Mode")
+    assert !p_fast.contains("Formal Verify")
+}
+
+test "validate_repro_gate and validate_self_clean_gate enforce discipline on standard and rigorous cards" {
+    // Non-bug-fix card at Fast rigor passes both gates
+    let fast_meta = default_card_v2_meta("c_fast")
+    let fast_card = CardV2Meta {
+        card_id: fast_meta.card_id,
+        rigor_tier: .Fast,
+        effective_rigor_tier: .Fast,
+        rigor_auto_escalated: false,
+        rigor_escalation_reason: .None,
+        is_bug_fix: false,
+        repro_status: .NotRequired,
+        arena_enabled: false,
+        formal_verify_enabled: false,
+        title_zh: .None,
+        description_zh: .None,
+        translation_status: .None,
+        depends_on_card_ids: [],
+        dependency_locked: false,
+        blocking_upstream_ids: [],
+        requires_user_lock: false,
+        locked_by_user_at: .None,
+        staging_mode: .ShipComplete,
+        staging_evidence: .None,
+        evidence_report: .None,
+    }
+    assert validate_repro_gate(fast_card).is_ok()
+    assert validate_self_clean_gate(fast_card).is_ok()
+
+    // Standard bug-fix without repro or evidence fails both gates
+    let bad_bug = CardV2Meta {
+        card_id: "c_bug_1",
+        rigor_tier: .Standard,
+        effective_rigor_tier: .Standard,
+        rigor_auto_escalated: false,
+        rigor_escalation_reason: .None,
+        is_bug_fix: true,
+        repro_status: .BeforeFailed,
+        arena_enabled: false,
+        formal_verify_enabled: false,
+        title_zh: .None,
+        description_zh: .None,
+        translation_status: .None,
+        depends_on_card_ids: [],
+        dependency_locked: false,
+        blocking_upstream_ids: [],
+        requires_user_lock: false,
+        locked_by_user_at: .None,
+        staging_mode: .ShipComplete,
+        staging_evidence: .None,
+        evidence_report: .None,
+    }
+    assert validate_repro_gate(bad_bug).is_err()
+    assert validate_self_clean_gate(bad_bug).is_err()
+
+    // Repro AfterPassed with before_exit == 0 still fails (must prove failure BEFORE fix!)
+    let bad_report = build_evidence_report(
+        "tests pass",
+        .L2,
+        [],
+        0u64,
+        .Some("pytest tests/test_bug.py"),
+        .Some(0i64),
+        .Some(0i64),
+        [],
+        .Passed,
+        .Pending,
+        .None,
+        .None,
+        1000i64,
+    )
+    let bad_bug2 = CardV2Meta {
+        card_id: "c_bug_2",
+        rigor_tier: .Standard,
+        effective_rigor_tier: .Standard,
+        rigor_auto_escalated: false,
+        rigor_escalation_reason: .None,
+        is_bug_fix: true,
+        repro_status: .AfterPassed,
+        arena_enabled: false,
+        formal_verify_enabled: false,
+        title_zh: .None,
+        description_zh: .None,
+        translation_status: .None,
+        depends_on_card_ids: [],
+        dependency_locked: false,
+        blocking_upstream_ids: [],
+        requires_user_lock: false,
+        locked_by_user_at: .None,
+        staging_mode: .ShipComplete,
+        staging_evidence: .None,
+        evidence_report: .Some(bad_report),
+    }
+    assert validate_repro_gate(bad_bug2).is_err()
+    assert validate_self_clean_gate(bad_bug2).is_err()
+
+    // Complete repro (before exit 1, after exit 0) + deslop & no-comments passed -> both gates pass!
+    let good_report = build_evidence_report(
+        "Repro script failed before fix (exit 1) and passed after fix (exit 0)",
+        .L3,
+        [],
+        0u64,
+        .Some("pytest tests/test_bug.py"),
+        .Some(1i64),
+        .Some(0i64),
+        ["Hypothesis 1 (cache TTL) falsified and rolled back"],
+        .Passed,
+        .Passed,
+        .None,
+        .None,
+        2000i64,
+    )
+    let good_bug = CardV2Meta {
+        card_id: "c_bug_3",
+        rigor_tier: .Rigorous,
+        effective_rigor_tier: .Rigorous,
+        rigor_auto_escalated: true,
+        rigor_escalation_reason: .Some("high risk"),
+        is_bug_fix: true,
+        repro_status: .AfterPassed,
+        arena_enabled: false,
+        formal_verify_enabled: false,
+        title_zh: .None,
+        description_zh: .None,
+        translation_status: .None,
+        depends_on_card_ids: [],
+        dependency_locked: false,
+        blocking_upstream_ids: [],
+        requires_user_lock: false,
+        locked_by_user_at: .None,
+        staging_mode: .ShipComplete,
+        staging_evidence: .None,
+        evidence_report: .Some(good_report),
+    }
+    assert validate_repro_gate(good_bug).is_ok()
+    assert validate_self_clean_gate(good_bug).is_ok()
+}
+
+test "build_evidence_report deterministically filters unverified nitpicks and increments count" {
+    let defects: Vec<ConfirmedDefect> = [
+        ConfirmedDefect {
+            id: "d1",
+            title: "Real crash on empty cart",
+            command: "pnpm test cart.spec.ts",
+            output_snippet: "TypeError: Cannot read properties of undefined",
+            severity: "critical",
+            breaks_intent: true,
+        },
+        ConfirmedDefect {
+            id: "d2",
+            title: "Missing command nitpick",
+            command: "   ",
+            output_snippet: "looks off",
+            severity: "high",
+            breaks_intent: true,
+        },
+        ConfirmedDefect {
+            id: "d3",
+            title: "Missing output snippet nitpick",
+            command: "pnpm test",
+            output_snippet: "",
+            severity: "high",
+            breaks_intent: true,
+        },
+        ConfirmedDefect {
+            id: "d4",
+            title: "Style nitpick does not break intent",
+            command: "pnpm lint",
+            output_snippet: "prefer single quotes",
+            severity: "medium",
+            breaks_intent: false,
+        },
+    ]
+    let report = build_evidence_report(
+        "Core checkout path verified with L3 integration suite",
+        .L3,
+        defects.view_of(),
+        2u64,
+        .None,
+        .None,
+        .None,
+        [],
+        .Passed,
+        .Passed,
+        .Some("Two-phase cart state"),
+        .Some("Touches cart module only"),
+        5000i64,
+    )
+    assert report.confirmed_defects.len() == 1u64
+    assert report.confirmed_defects[0].id == "d1"
+    assert report.filtered_nitpick_count == 5u64
+}
+
+test "validate_night_shift_entry and format_tsv_row enforce predicate and escape tabs/newlines" {
+    assert validate_night_shift_entry(.None).is_err()
+
+    let missing_cmd = NightShiftPredicate {
+        id: "p1",
+        description: "All unit tests pass",
+        check_command: "  ",
+        target_condition: "exit 0",
+        met: false,
+        last_checked_at: .None,
+    }
+    assert validate_night_shift_entry(.Some(missing_cmd)).is_err()
+
+    let missing_desc = NightShiftPredicate {
+        id: "p2",
+        description: "",
+        check_command: "blood test",
+        target_condition: "exit 0",
+        met: false,
+        last_checked_at: .None,
+    }
+    assert validate_night_shift_entry(.Some(missing_desc)).is_err()
+
+    let missing_cond = NightShiftPredicate {
+        id: "p3",
+        description: "All tests green",
+        check_command: "blood test",
+        target_condition: "",
+        met: false,
+        last_checked_at: .None,
+    }
+    assert validate_night_shift_entry(.Some(missing_cond)).is_err()
+
+    let valid_pred = NightShiftPredicate {
+        id: "p4",
+        description: "Zero failing Blood tests",
+        check_command: "blood test",
+        target_condition: "exit_code == 0",
+        met: false,
+        last_checked_at: .None,
+    }
+    assert validate_night_shift_entry(.Some(valid_pred)).is_ok()
+
+    let row = NightShiftTsvRow {
+        id: "row_1",
+        factory_id: "fac_1",
+        card_id: .Some("card_42"),
+        iteration: 3u64,
+        summary: "Fixed parser\tadded test\nsecond line",
+        predicate_advanced: true,
+        predicate_met: false,
+        discarded_items: "rejected\tnoisy\r\nidea",
+        ts: 1798690000123i64,
+    }
+    let line = format_tsv_row(row)
+    assert !line.contains("\n")
+    assert !line.contains("\r")
+    let cols = line.split("\t")
+    assert cols.len() == 7u64
+    assert cols[0] == "3"
+    assert cols[1] == "1798690000123"
+    assert cols[2] == "card_42"
+    assert cols[3] == "true"
+    assert cols[4] == "false"
+    assert cols[5] == "Fixed parser\\tadded test\\nsecond line"
+    assert cols[6] == "rejected\\tnoisy\\r\\nidea"
+}
+
+test "validate_staging_proposal rejects CN/EN lazy phasing excuses and enforces Burden of Proof" {
+    let lazy_phrases: [str; 10] = [
+        "工作量大，分两期做",
+        "先做基础版，后面完善",
+        "先做首版上线",
+        "二期补齐剩余能力",
+        "功能先裁剪，后续再补",
+        "Ship MVP first then iterate",
+        "Too much work for one card",
+        "We will add Phase 2 later",
+        "Basic version first",
+        "First version only for now",
+    ]
+    for phrase in lazy_phrases {
+        let res = validate_staging_proposal(.ShipComplete, .None, "Feature card", phrase)
+        match res {
+            .Err(e) => assert e.code == "staging_burden_of_proof_failed"
+            .Ok(_) => assert false
+        }
+    }
+
+    // Clean ShipComplete succeeds
+    assert validate_staging_proposal(.ShipComplete, .None, "Implement full OAuth flow", "Complete PKCE + refresh token handling").is_ok()
+
+    // UnvalidatedHypothesis without evidence fails
+    assert validate_staging_proposal(.UnvalidatedHypothesis, .None, "Prototype canvas", "Validate gesture ergonomics").is_err()
+
+    // UnvalidatedHypothesis with short hypothesis or empty sunk-cost assets fails
+    let short_hyp = StagingEvidence {
+        mode: .UnvalidatedHypothesis,
+        hypothesis_statement: .Some("too short"),
+        sunk_cost_assets_at_risk: ["3D rigging pipeline"],
+        external_blocker_ref: .None,
+        rationale: "Avoid rewriting rigging if layout pivots",
+    }
+    assert validate_staging_proposal(.UnvalidatedHypothesis, .Some(short_hyp), "Layout prototype", "Check ergonomics").is_err()
+
+    let no_assets = StagingEvidence {
+        mode: .UnvalidatedHypothesis,
+        hypothesis_statement: .Some("Streaming diff layout cuts review latency by half"),
+        sunk_cost_assets_at_risk: [],
+        external_blocker_ref: .None,
+        rationale: "Validate review flow before building full export pipeline",
+    }
+    assert validate_staging_proposal(.UnvalidatedHypothesis, .Some(no_assets), "Review prototype", "Validate flow").is_err()
+
+    // Valid UnvalidatedHypothesis succeeds (English and Chinese >= 10 unicode chars)
+    let valid_hyp = StagingEvidence {
+        mode: .UnvalidatedHypothesis,
+        hypothesis_statement: .Some("Interactive split-pane diff reduces approval time without losing safety context"),
+        sunk_cost_assets_at_risk: ["Mobile responsive board", "Exportable PDF report renderer"],
+        external_blocker_ref: .None,
+        rationale: "Lock core review interaction before investing in downstream export assets",
+    }
+    assert validate_staging_proposal(.UnvalidatedHypothesis, .Some(valid_hyp), "Review layout prototype", "Validate review UX").is_ok()
+
+    let short_zh_hyp = StagingEvidence {
+        mode: .UnvalidatedHypothesis,
+        hypothesis_statement: .Some("九个字的假设不够长"),
+        sunk_cost_assets_at_risk: ["移动端适配"],
+        external_blocker_ref: .None,
+        rationale: "先验证交互方向避免下游返工",
+    }
+    assert validate_staging_proposal(.UnvalidatedHypothesis, .Some(short_zh_hyp), "交互原型", "验证方向").is_err()
+
+    let valid_zh_hyp = StagingEvidence {
+        mode: .UnvalidatedHypothesis,
+        hypothesis_statement: .Some("新分栏审核交互能够显著降低用户审批耗时"),
+        sunk_cost_assets_at_risk: ["移动端适配", "导出渲染管线"],
+        external_blocker_ref: .None,
+        rationale: "先验证交互方向并锁定后再投入下游重资产",
+    }
+    assert validate_staging_proposal(.UnvalidatedHypothesis, .Some(valid_zh_hyp), "交互原型", "验证方向").is_ok()
+
+    // ExternalHardBlocker without ref fails, with valid ref succeeds
+    let bad_blocker = StagingEvidence {
+        mode: .ExternalHardBlocker,
+        hypothesis_statement: .None,
+        sunk_cost_assets_at_risk: [],
+        external_blocker_ref: .Some("   "),
+        rationale: "Waiting on third-party webhook endpoint",
+    }
+    assert validate_staging_proposal(.ExternalHardBlocker, .Some(bad_blocker), "Webhook integration", "Add listener").is_err()
+
+    let good_blocker = StagingEvidence {
+        mode: .ExternalHardBlocker,
+        hypothesis_statement: .None,
+        sunk_cost_assets_at_risk: [],
+        external_blocker_ref: .Some("INFRA-482: Payment gateway sandbox credentials provisioning"),
+        rationale: "External partner gateway credentials are required before live webhook verification",
+    }
+    assert validate_staging_proposal(.ExternalHardBlocker, .Some(good_blocker), "Webhook integration", "Add listener").is_ok()
+}
+
+test "check_dag_acyclic detects self-loops and transitive cycles while permitting diamond DAGs" {
+    let edges: Vec<(str, Vec<str>)> = [
+        ("A", []),
+        ("B", ["A"]),
+        ("C", ["B"]),
+    ]
+
+    // Direct self-loop
+    match check_dag_acyclic("A", ["A"], edges.view_of()) {
+        .Err(e) => assert e.code == "dependency_cycle_detected"
+        .Ok(_) => assert false
+    }
+
+    // Transitive cycle: A -> C -> B -> A
+    match check_dag_acyclic("A", ["C"], edges.view_of()) {
+        .Err(e) => assert e.code == "dependency_cycle_detected"
+        .Ok(_) => assert false
+    }
+
+    // Valid diamond DAG: D -> [B, C], B -> [A], C -> [A]
+    let diamond_edges: Vec<(str, Vec<str>)> = [
+        ("A", []),
+        ("B", ["A"]),
+        ("C", ["A"]),
+    ]
+    assert check_dag_acyclic("D", ["B", "C"], diamond_edges.view_of()).is_ok()
+}
+
+test "compute_dependency_lock and find_newly_unlocked_downstream enforce upstream lock/merge rules" {
+    let states: Vec<(str, ColumnState, bool, Option<i64>)> = [
+        ("proto_1", .Merged, true, .None),       // requires_user_lock=true & unlocked -> STILL BLOCKS even if Merged!
+        ("feat_2", .Building, false, .None),     // not merged & not locked -> BLOCKS
+        ("feat_3", .Merged, false, .None),       // merged & no user lock required -> UNBLOCKED
+        ("proto_4", .Proving, true, .Some(999)), // user locked -> UNBLOCKED
+    ]
+
+    let (locked1, blk1) = compute_dependency_lock(["proto_1"], states.view_of())
+    assert locked1
+    assert blk1.len() == 1u64 && blk1[0] == "proto_1"
+
+    let (locked2, blk2) = compute_dependency_lock(["feat_2", "feat_3"], states.view_of())
+    assert locked2
+    assert blk2.len() == 1u64 && blk2[0] == "feat_2"
+
+    let (locked3, blk3) = compute_dependency_lock(["feat_3", "proto_4"], states.view_of())
+    assert !locked3
+    assert blk3.is_empty()
+
+    // Missing upstream ID fails closed
+    let (locked_missing, blk_missing) = compute_dependency_lock(["unknown_card"], states.view_of())
+    assert locked_missing
+    assert blk_missing.len() == 1u64 && blk_missing[0] == "unknown_card"
+
+    // Locking proto_1 unlocks down_only_proto1, but NOT down_both (still blocked by feat_2) or unrelated
+    let all_nodes: Vec<(str, Vec<str>)> = [
+        ("proto_1", []),
+        ("down_only_proto1", ["proto_1"]),
+        ("down_proto1_and_feat3", ["proto_1", "feat_3"]),
+        ("down_both", ["proto_1", "feat_2"]),
+        ("unrelated", ["feat_3"]),
+    ]
+    let unlocked = find_newly_unlocked_downstream("proto_1", all_nodes.view_of(), states.view_of())
+    assert unlocked.len() == 2u64
+    assert unlocked.contains("down_only_proto1")
+    assert unlocked.contains("down_proto1_and_feat3")
+    assert !unlocked.contains("down_both")
+    assert !unlocked.contains("unrelated")
+}
+
+test "decision fork builders populate bilingual labels, blast radius, and concrete tradeoffs" {
+    let b_fork = build_boundary_decision_fork(
+        "fork_1",
+        "fac_1",
+        .Some("card_1"),
+        ["protected path breach: 'contracts/types.ts' matches 'contracts/'"],
+        ["removed HTTP route: 'GET /v1/orders'"],
+        1798690000000i64,
+    )
+    assert b_fork.kind == .BoundaryBreach
+    assert b_fork.status == .Pending
+    assert b_fork.title_zh.is_some()
+    assert b_fork.summary_zh.is_some()
+    assert b_fork.option_a.id == "option_a"
+    assert b_fork.option_a.action_kind == "refactor_within_boundary"
+    assert b_fork.option_a.label_zh.is_some()
+    assert b_fork.option_a.summary_zh.is_some()
+    assert b_fork.option_b.id == "option_b"
+    assert b_fork.option_b.action_kind == "approve_boundary_override"
+    assert b_fork.option_b.label_zh.is_some()
+    assert b_fork.blast_radius.contains("contracts/types.ts")
+
+    let h_fork = build_hypothesis_decision_fork(
+        "fork_2",
+        "fac_1",
+        .Some("card_2"),
+        "Canvas zoom physics feels intuitive on trackpad",
+        ["Full multiplayer cursor sync", "Offline snapshot exporter"],
+        1798690000500i64,
+    )
+    assert h_fork.kind == .UnvalidatedSunkCostHypothesis
+    assert h_fork.status == .Pending
+    assert h_fork.title_zh.is_some()
+    assert h_fork.option_a.action_kind == "prototype_and_lock_first"
+    assert h_fork.option_b.action_kind == "ship_complete_directly"
+    assert h_fork.sunk_cost_risk.contains("Offline snapshot exporter")
+}
+
+// --- Formal pkg/verify model proving dependency_locked cards can never enter Building/Merged
+// without upstream user lock or upstream merge ---
+
+@derive(Copy, Eq, Hash, Show)
+pub struct DepLockSimState {
+    pub upstream_phase: ColumnState
+    pub upstream_requires_user_lock: bool
+    pub upstream_locked_by_user: bool
+    pub downstream_phase: ColumnState
+    pub downstream_locked: bool
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum DepLockAction {
+    UpstreamAdvance
+    UpstreamUserLock
+    DownstreamStartBuild
+    DownstreamAdvance
+    DownstreamDirectMergeAttempt
+}
+
+@derive(Copy)
+pub struct DependencyLockModel {
+    pub mutant_drop_dep_lock_guard: bool
+}
+
+priv fn next_card_phase(p: ColumnState) -> Option<ColumnState> {
+    match p {
+        .Planned => .Some(.Building)
+        .Building => .Some(.Proving)
+        .Proving => .Some(.NeedsYou)
+        .NeedsYou => .Some(.Merged)
+        .Merged => .None
+        .Cancelled => .None
+    }
+}
+
+priv fn recompute_downstream_locked(
+    up_phase: ColumnState,
+    up_requires_lock: bool,
+    up_locked: bool,
+) -> bool {
+    let ts: Option<i64> = if up_locked { .Some(1i64) } else { .None }
+    is_upstream_blocking(up_phase, up_requires_lock, ts)
+}
+
+impl verify.Model<DepLockSimState, DepLockAction> for DependencyLockModel {
+    fn init(_m: Self, mut out: Vec<DepLockSimState>) {
+        // Explore both requires_user_lock = false (standard upstream merge dep)
+        // and requires_user_lock = true (prototype hypothesis requiring explicit user lock).
+        let req_flags: [bool; 2] = [false, true]
+        for req in req_flags {
+            let locked = recompute_downstream_locked(.Planned, req, false)
+            out.push(DepLockSimState {
+                upstream_phase: .Planned,
+                upstream_requires_user_lock: req,
+                upstream_locked_by_user: false,
+                downstream_phase: .Planned,
+                downstream_locked: locked,
+            })
+        }
+    }
+
+    fn actions(_m: Self, s: DepLockSimState, mut out: Vec<DepLockAction>) {
+        if next_card_phase(s.upstream_phase).is_some() {
+            out.push(.UpstreamAdvance)
+        }
+        if !s.upstream_locked_by_user {
+            out.push(.UpstreamUserLock)
+        }
+        if s.downstream_phase == .Planned {
+            out.push(.DownstreamStartBuild)
+            out.push(.DownstreamDirectMergeAttempt)
+        } else if next_card_phase(s.downstream_phase).is_some() {
+            out.push(.DownstreamAdvance)
+        }
+    }
+
+    fn step(m: Self, s: DepLockSimState, a: DepLockAction) -> Option<DepLockSimState> {
+        match a {
+            .UpstreamAdvance => {
+                if next_card_phase(s.upstream_phase) is .Some(next_up) {
+                    let dl = recompute_downstream_locked(
+                        next_up,
+                        s.upstream_requires_user_lock,
+                        s.upstream_locked_by_user,
+                    )
+                    .Some(DepLockSimState {
+                        upstream_phase: next_up,
+                        upstream_requires_user_lock: s.upstream_requires_user_lock,
+                        upstream_locked_by_user: s.upstream_locked_by_user,
+                        downstream_phase: s.downstream_phase,
+                        downstream_locked: dl,
+                    })
+                } else {
+                    .None
+                }
+            }
+            .UpstreamUserLock => {
+                if s.upstream_locked_by_user {
+                    .None
+                } else {
+                    let dl = recompute_downstream_locked(
+                        s.upstream_phase,
+                        s.upstream_requires_user_lock,
+                        true,
+                    )
+                    .Some(DepLockSimState {
+                        upstream_phase: s.upstream_phase,
+                        upstream_requires_user_lock: s.upstream_requires_user_lock,
+                        upstream_locked_by_user: true,
+                        downstream_phase: s.downstream_phase,
+                        downstream_locked: dl,
+                    })
+                }
+            }
+            .DownstreamStartBuild => {
+                if s.downstream_phase != .Planned {
+                    return .None
+                }
+                let allowed = if m.mutant_drop_dep_lock_guard {
+                    true
+                } else {
+                    can_transition_with_dependency_lock(.Building, s.downstream_locked).is_ok()
+                }
+                if allowed {
+                    .Some(DepLockSimState {
+                        upstream_phase: s.upstream_phase,
+                        upstream_requires_user_lock: s.upstream_requires_user_lock,
+                        upstream_locked_by_user: s.upstream_locked_by_user,
+                        downstream_phase: .Building,
+                        downstream_locked: s.downstream_locked,
+                    })
+                } else {
+                    .None
+                }
+            }
+            .DownstreamAdvance => {
+                if next_card_phase(s.downstream_phase) is .Some(next_down) {
+                    let allowed = if m.mutant_drop_dep_lock_guard {
+                        true
+                    } else {
+                        can_transition_with_dependency_lock(next_down, s.downstream_locked).is_ok()
+                    }
+                    if allowed {
+                        .Some(DepLockSimState {
+                            upstream_phase: s.upstream_phase,
+                            upstream_requires_user_lock: s.upstream_requires_user_lock,
+                            upstream_locked_by_user: s.upstream_locked_by_user,
+                            downstream_phase: next_down,
+                            downstream_locked: s.downstream_locked,
+                        })
+                    } else {
+                        .None
+                    }
+                } else {
+                    .None
+                }
+            }
+            .DownstreamDirectMergeAttempt => {
+                if s.downstream_phase != .Planned {
+                    return .None
+                }
+                let allowed = if m.mutant_drop_dep_lock_guard {
+                    true
+                } else {
+                    can_transition_with_dependency_lock(.Merged, s.downstream_locked).is_ok()
+                }
+                if allowed {
+                    .Some(DepLockSimState {
+                        upstream_phase: s.upstream_phase,
+                        upstream_requires_user_lock: s.upstream_requires_user_lock,
+                        upstream_locked_by_user: s.upstream_locked_by_user,
+                        downstream_phase: .Merged,
+                        downstream_locked: s.downstream_locked,
+                    })
+                } else {
+                    .None
+                }
+            }
+        }
+    }
+
+    fn check(_m: Self, s: DepLockSimState, mut broken: Vec<verify.FailureId>) {
+        let upstream_satisfied = !recompute_downstream_locked(
+            s.upstream_phase,
+            s.upstream_requires_user_lock,
+            s.upstream_locked_by_user,
+        )
+        let entered_execution = s.downstream_phase == .Building
+            || s.downstream_phase == .Proving
+            || s.downstream_phase == .NeedsYou
+            || s.downstream_phase == .Merged
+        if entered_execution && !upstream_satisfied {
+            broken.push(verify.FailureId.invariant(
+                "dep_locked_never_enters_building_or_merged",
+                verify.FailureKind.Custom("Downstream dependency_locked card entered Building/Merged without upstream lock or merge"),
+            ))
+        }
+    }
+}
+
+impl verify.Named<DepLockAction> for DependencyLockModel {
+    fn action_name(_m: Self, a: DepLockAction) -> str {
+        match a {
+            .UpstreamAdvance => "UpstreamAdvance"
+            .UpstreamUserLock => "UpstreamUserLock"
+            .DownstreamStartBuild => "DownstreamStartBuild"
+            .DownstreamAdvance => "DownstreamAdvance"
+            .DownstreamDirectMergeAttempt => "DownstreamDirectMergeAttempt"
+        }
+    }
+}
+
+test "formal verify proves dependency_locked card never enters Building or Merged without upstream lock or merge" {
+    let model = DependencyLockModel { mutant_drop_dep_lock_guard: false }
+    let explored = verify.spec(move model).try_explore(verify.ExploreOptions {
+        name: "dependency_lock_gate_safety",
+    })
+    assert explored.space.is_exhausted()
+    match explored.verdict {
+        .Proved { stats } => {
+            match stats {
+                .Graph { states, edges, depth, .. } => {
+                    dbg("VERIFY DEP_LOCK PROVED: states=$states edges=$edges depth=$depth exhausted=true")
+                    assert states > 0
+                    assert edges > 0
+                }
+                _ => assert false
+            }
+        }
+        _ => explored.verdict.assert_proved()
+    }
+}
+
+test "formal verify mutation gate catches dropped dependency_lock guard" {
+    let mutant = DependencyLockModel { mutant_drop_dep_lock_guard: true }
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_dep_lock_guard",
+    })
+    let bv = verify.breaks(
+        "remove_dependency_lock_guard",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("dep_locked_never_enters_building_or_merged") },
+    )
+    dbg("VERIFY DEP_LOCK BREAKS: ${bv.render()}")
+    bv.assert_caught()
+}

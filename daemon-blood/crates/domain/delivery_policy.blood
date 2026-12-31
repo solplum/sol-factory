@@ -1,0 +1,515 @@
+namespace domain
+
+/// Scans text for lazy phasing excuses in both Chinese and English.
+/// Returns the first matched banned phrase if present.
+pub fn detect_lazy_phasing_excuse(text: str) -> Option<str> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let lower = std.text.ascii_lower_str(trimmed)
+    let banned: [str; 16] = [
+        "工作量大",
+        "先做基础版",
+        "先做首版",
+        "二期补齐",
+        "后续再补",
+        "先做mvp",
+        "先做一版",
+        "二期再补",
+        "后面再补",
+        "先上基础版",
+        "mvp first",
+        "too much work",
+        "phase 2 later",
+        "basic version first",
+        "first version only",
+        "defer to phase 2",
+    ]
+    for phrase in banned {
+        if lower.contains(phrase) {
+            return .Some(phrase.clone())
+        }
+    }
+    .None
+}
+
+priv fn count_unicode_chars(s: str) -> u64 {
+    let n: u64 = 0u64
+    for _c in s.chars() {
+        n += 1u64
+    }
+    n
+}
+
+priv fn has_concrete_sunk_cost_asset(assets: [str]) -> bool {
+    for a in assets {
+        if !a.trim().is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+/// Enforces the Orthogonal Delivery Burden of Proof:
+/// - Rejects lazy phasing excuses (CN/EN) across all modes.
+/// - ShipComplete is allowed unless title/description/rationale contains lazy phasing excuses.
+/// - UnvalidatedHypothesis requires a trimmed hypothesis_statement (>= 10 chars),
+///   at least 1 concrete sunk_cost_assets_at_risk item, and non-empty clean rationale.
+/// - ExternalHardBlocker requires a non-empty external_blocker_ref and non-empty clean rationale.
+pub fn validate_staging_proposal(
+    mode: StagingMode,
+    evidence: Option<StagingEvidence>,
+    title: str,
+    description: str,
+) -> Result<bool, TransitionError> {
+    if detect_lazy_phasing_excuse(title) is .Some(excuse) {
+        return .Err(TransitionError {
+            code: "staging_burden_of_proof_failed",
+            message: "Lazy phasing excuse '$excuse' rejected in title; deliver complete feature or prove an unvalidated hypothesis / external hard blocker",
+        })
+    }
+    if detect_lazy_phasing_excuse(description) is .Some(excuse) {
+        return .Err(TransitionError {
+            code: "staging_burden_of_proof_failed",
+            message: "Lazy phasing excuse '$excuse' rejected in description; deliver complete feature or prove an unvalidated hypothesis / external hard blocker",
+        })
+    }
+
+    match mode {
+        .ShipComplete => {
+            if evidence is .Some(ev) {
+                if detect_lazy_phasing_excuse(ev.rationale) is .Some(excuse) {
+                    return .Err(TransitionError {
+                        code: "staging_burden_of_proof_failed",
+                        message: "Lazy phasing excuse '$excuse' rejected in staging rationale under ship_complete mode",
+                    })
+                }
+            }
+            .Ok(true)
+        }
+        .UnvalidatedHypothesis => {
+            let .Some(ev) = evidence else {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "unvalidated_hypothesis staging requires StagingEvidence with hypothesis_statement, sunk_cost_assets_at_risk, and rationale",
+                })
+            }
+            let rat = ev.rationale.trim()
+            if rat.is_empty() {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "unvalidated_hypothesis staging requires a non-empty rationale",
+                })
+            }
+            if detect_lazy_phasing_excuse(rat) is .Some(excuse) {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "Lazy phasing excuse '$excuse' rejected in rationale; staging must protect concrete sunk-cost assets against an unvalidated hypothesis",
+                })
+            }
+            let hyp = match ev.hypothesis_statement {
+                .Some(h) => h.trim()
+                .None => ""
+            }
+            if count_unicode_chars(hyp) < 10u64 {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "unvalidated_hypothesis staging requires hypothesis_statement with at least 10 characters",
+                })
+            }
+            if detect_lazy_phasing_excuse(hyp) is .Some(excuse) {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "Lazy phasing excuse '$excuse' rejected in hypothesis_statement",
+                })
+            }
+            if !has_concrete_sunk_cost_asset(ev.sunk_cost_assets_at_risk.view_of()) {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "unvalidated_hypothesis staging requires at least 1 concrete item in sunk_cost_assets_at_risk",
+                })
+            }
+            .Ok(true)
+        }
+        .ExternalHardBlocker => {
+            let .Some(ev) = evidence else {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "external_hard_blocker staging requires StagingEvidence with external_blocker_ref and rationale",
+                })
+            }
+            let rat = ev.rationale.trim()
+            if rat.is_empty() {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "external_hard_blocker staging requires a non-empty rationale",
+                })
+            }
+            if detect_lazy_phasing_excuse(rat) is .Some(excuse) {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "Lazy phasing excuse '$excuse' rejected in rationale under external_hard_blocker mode",
+                })
+            }
+            let blocker_ref = match ev.external_blocker_ref {
+                .Some(r) => r.trim()
+                .None => ""
+            }
+            if blocker_ref.is_empty() {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "external_hard_blocker staging requires a non-empty external_blocker_ref",
+                })
+            }
+            if detect_lazy_phasing_excuse(blocker_ref) is .Some(excuse) {
+                return .Err(TransitionError {
+                    code: "staging_burden_of_proof_failed",
+                    message: "Lazy phasing excuse '$excuse' rejected in external_blocker_ref",
+                })
+            }
+            .Ok(true)
+        }
+    }
+}
+
+priv fn dfs_has_cycle(
+    node: str,
+    adj: std.Map<str, Vec<str>>,
+    mut color: std.Map<str, u8>,
+) -> Option<str> {
+    color.insert(node.clone(), 1u8)
+    let neighbors: Vec<str> = if adj.get_view(node) is .Some(ns) {
+        let copy: Vec<str> = []
+        for n in ns {
+            copy.push(n.clone())
+        }
+        copy
+    } else {
+        []
+    }
+    for next in neighbors {
+        let st = color.lookup(next) ?? 0u8
+        if st == 1u8 {
+            return .Some(next.clone())
+        }
+        if st == 0u8 {
+            if dfs_has_cycle(next, adj, mut color) is .Some(hit) {
+                return .Some(hit)
+            }
+        }
+    }
+    color.insert(node.clone(), 2u8)
+    .None
+}
+
+/// Validates that adding/updating `card_id -> depends_on` into `edges` introduces no self-loop or transitive cycle.
+pub fn check_dag_acyclic(
+    card_id: str,
+    depends_on: [str],
+    edges: [(str, Vec<str>)],
+) -> Result<bool, TransitionError> {
+    for dep in depends_on {
+        if dep == card_id {
+            return .Err(TransitionError {
+                code: "dependency_cycle_detected",
+                message: "Self-loop detected: card '$card_id' cannot depend on itself",
+            })
+        }
+    }
+
+    let adj: std.Map<str, Vec<str>> = std.Map.new()
+    for pair in edges {
+        let copied: Vec<str> = []
+        for d in pair.1 {
+            copied.push(d.clone())
+        }
+        adj.insert(pair.0.clone(), copied)
+    }
+    let card_deps: Vec<str> = []
+    for d in depends_on {
+        if !d.trim().is_empty() {
+            card_deps.push(d.clone())
+        }
+    }
+    adj.insert(card_id.clone(), card_deps)
+
+    let color: std.Map<str, u8> = std.Map.new()
+    if dfs_has_cycle(card_id, adj, mut color) is .Some(cycle_node) {
+        return .Err(TransitionError {
+            code: "dependency_cycle_detected",
+            message: "Transitive dependency cycle detected involving card '$card_id' and '$cycle_node'",
+        })
+    }
+
+    .Ok(true)
+}
+
+/// Returns true if an upstream card state blocks downstream execution.
+/// Tuple fields: (column_state, requires_user_lock, locked_by_user_at).
+pub fn is_upstream_blocking(
+    column_state: ColumnState,
+    requires_user_lock: bool,
+    locked_by_user_at: Option<i64>,
+) -> bool {
+    (requires_user_lock && locked_by_user_at.is_none())
+        || (column_state != .Merged && locked_by_user_at.is_none())
+}
+
+/// Computes whether a card with `depends_on` is dependency-locked given `upstream_states`.
+/// Tuple fields: (card_id, column_state, requires_user_lock, locked_by_user_at).
+/// Missing upstream IDs fail-closed and remain blocking.
+pub fn compute_dependency_lock(
+    depends_on: [str],
+    upstream_states: [(str, ColumnState, bool, Option<i64>)],
+) -> (bool, Vec<str>) {
+    let blocking: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+
+    for dep in depends_on {
+        let dep_clean = dep.trim()
+        if dep_clean.is_empty() || seen.contains(dep_clean) {
+            continue
+        }
+        let found = false
+        let is_blocked = true
+        for st in upstream_states {
+            if st.0 == dep_clean {
+                found = true
+                is_blocked = is_upstream_blocking(st.1, st.2, st.3)
+                break
+            }
+        }
+        if !found || is_blocked {
+            seen.insert(dep_clean.clone())
+            blocking.push(dep_clean)
+        }
+    }
+
+    (!blocking.is_empty(), blocking)
+}
+
+/// Enforces that a dependency-locked card cannot enter Building, Proving, NeedsYou, or Merged.
+pub fn can_transition_with_dependency_lock(
+    to: ColumnState,
+    dependency_locked: bool,
+) -> Result<bool, TransitionError> {
+    if !dependency_locked {
+        return .Ok(true)
+    }
+    match to {
+        .Planned | .Cancelled => .Ok(true)
+        .Building | .Proving | .NeedsYou | .Merged => .Err(TransitionError {
+            code: "dependency_locked",
+            message: "Card is locked by unsatisfied upstream dependencies and cannot transition to ${column_state_to_wire(to)}",
+        })
+    }
+}
+
+/// Finds all downstream card IDs depending on `locked_card_id` that become fully unlocked
+/// once `locked_card_id` is locked by the user.
+pub fn find_newly_unlocked_downstream(
+    locked_card_id: str,
+    all_nodes: [(str, Vec<str>)],
+    upstream_states: [(str, ColumnState, bool, Option<i64>)],
+) -> Vec<str> {
+    // Ensure locked_card_id reflects locked state even if caller passed pre-update snapshot.
+    let effective_states: Vec<(str, ColumnState, bool, Option<i64>)> = []
+    let saw_locked = false
+    for st in upstream_states {
+        if st.0 == locked_card_id {
+            saw_locked = true
+            let ts: Option<i64> = match st.3 {
+                .Some(t) => .Some(t)
+                .None => .Some(1i64)
+            }
+            effective_states.push((st.0.clone(), st.1, st.2, ts))
+        } else {
+            effective_states.push((st.0.clone(), st.1, st.2, st.3))
+        }
+    }
+    if !saw_locked {
+        effective_states.push((locked_card_id.clone(), .Planned, true, .Some(1i64)))
+    }
+
+    let unlocked: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    for node in all_nodes {
+        let nid = node.0.clone()
+        if nid == locked_card_id || seen.contains(nid) {
+            continue
+        }
+        let depends_on_locked = for dep in node.1 {
+            if dep == locked_card_id {
+                break true
+            }
+        } else {
+            false
+        }
+        if !depends_on_locked {
+            continue
+        }
+        let (still_locked, _) = compute_dependency_lock(
+            node.1.view_of(),
+            effective_states.view_of(),
+        )
+        if !still_locked {
+            seen.insert(nid.clone())
+            unlocked.push(nid)
+        }
+    }
+    unlocked
+}
+
+priv fn join_brief_items(items: [str], empty_fallback: str) -> str {
+    if items.is_empty() {
+        return empty_fallback.clone()
+    }
+    let out = ""
+    let count: u64 = 0u64
+    for item in items {
+        let t = item.trim()
+        if t.is_empty() {
+            continue
+        }
+        if count > 0u64 {
+            out.push("; ")
+        }
+        out.push(t)
+        count += 1u64
+        if count >= 4u64 {
+            if items.len() > 4u64 {
+                out.push(" (+${items.len() - 4u64} more)")
+            }
+            break
+        }
+    }
+    if out.is_empty() { empty_fallback.clone() } else { out }
+}
+
+/// Builds a bilingual 10-second binary DecisionForkCard when a card hits protected paths or online-compat violations.
+pub fn build_boundary_decision_fork(
+    id: str,
+    factory_id: str,
+    card_id: Option<str>,
+    breaches: [str],
+    compat_violations: [str],
+    created_at: i64,
+) -> DecisionForkCard {
+    let breach_count = breaches.len()
+    let compat_count = compat_violations.len()
+    let breach_summary = join_brief_items(breaches, "none")
+    let compat_summary = join_brief_items(compat_violations, "none")
+
+    let blast_radius = "Protected path breaches ($breach_count): $breach_summary | Online-compat violations ($compat_count): $compat_summary"
+    let sunk_cost_risk = "Overriding protected contracts can break live callers, require coordinated schema/API rollback, or force rework across dependent modules."
+
+    let title = "Protected boundary or online contract impact detected"
+    let title_zh = "检测到受保护边界或在线兼容性变更"
+    let summary = "This change touches $breach_count protected path(s) and $compat_count online-compatibility contract rule(s). Choose whether to refactor safely inside the boundary or explicitly approve a boundary override."
+    let summary_zh = "当前改动涉及 $breach_count 处受保护路径与 $compat_count 项在线兼容契约风险。请决策：在受保护边界内重构（保留兼容），或显式批准突破边界。"
+
+    let option_a = DecisionForkOption {
+        id: "option_a",
+        label: "Refactor within protected boundary",
+        label_zh: .Some("在受保护边界内重构"),
+        summary: "Keep public API/schema contracts backward-compatible and isolate changes inside internal modules.",
+        summary_zh: .Some("保持对外接口与表结构向后兼容，仅在内部模块完成重构与增量扩展。"),
+        blast_radius: "Contained to internal implementation; zero breaking public contract exposure.",
+        sunk_cost_impact: "Low: preserves existing callers and avoids emergency migration rollback.",
+        action_kind: "refactor_within_boundary",
+    }
+
+    let option_b = DecisionForkOption {
+        id: "option_b",
+        label: "Approve explicit boundary override",
+        label_zh: .Some("批准显式突破受保护边界"),
+        summary: "Acknowledge the breaking contract/protected path impact and proceed under High-Redline human review.",
+        summary_zh: .Some("确认接受该受保护路径或破坏性契约变更，并在高风险红线人工审核下继续推进。"),
+        blast_radius: blast_radius.clone(),
+        sunk_cost_impact: "High: requires downstream caller coordination or rollback plan if production contract breaks.",
+        action_kind: "approve_boundary_override",
+    }
+
+    DecisionForkCard {
+        id: id.clone(),
+        factory_id: factory_id.clone(),
+        card_id: card_id.clone(),
+        kind: .BoundaryBreach,
+        title,
+        title_zh: .Some(title_zh),
+        summary,
+        summary_zh: .Some(summary_zh),
+        blast_radius,
+        sunk_cost_risk,
+        option_a,
+        option_b,
+        status: .Pending,
+        chosen_option_id: .None,
+        resolved_at: .None,
+        created_at,
+    }
+}
+
+/// Builds a bilingual 10-second binary DecisionForkCard for an unvalidated hypothesis carrying high sunk-cost risk.
+pub fn build_hypothesis_decision_fork(
+    id: str,
+    factory_id: str,
+    card_id: Option<str>,
+    hypothesis_statement: str,
+    sunk_cost_assets: [str],
+    created_at: i64,
+) -> DecisionForkCard {
+    let hyp = hypothesis_statement.trim()
+    let assets_summary = join_brief_items(sunk_cost_assets, "downstream implementation assets")
+    let asset_count = sunk_cost_assets.len()
+
+    let blast_radius = "$asset_count downstream asset(s) coupled to unvalidated hypothesis: $assets_summary"
+    let sunk_cost_risk = "Shipping full implementation before locking '$hyp' risks scrapping or rewriting: $assets_summary."
+
+    let title = "Lock direction hypothesis before committing sunk cost?"
+    let title_zh = "是否先验证并锁定方向假设，再投入沉没成本？"
+    let summary = "Hypothesis to validate: $hyp. Assets at risk ($asset_count): $assets_summary."
+    let summary_zh = "待验证核心假设：$hyp。若方向调整，面临返工的下游资产（$asset_count 项）：$assets_summary。"
+
+    let option_a = DecisionForkOption {
+        id: "option_a",
+        label: "Prototype & lock direction first",
+        label_zh: .Some("先做原型验证并由我锁定"),
+        summary: "Build a focused validation card first and hold downstream cards locked until you confirm the direction.",
+        summary_zh: .Some("先交付可验证原型并保持下游卡片锁定，待你确认方向后一键解锁下游。"),
+        blast_radius: "Isolated to upstream validation prototype; downstream assets stay untouched until locked.",
+        sunk_cost_impact: "Minimal: protects $assets_summary from wasted full-scale rework.",
+        action_kind: "prototype_and_lock_first",
+    }
+
+    let option_b = DecisionForkOption {
+        id: "option_b",
+        label: "Ship complete directly",
+        label_zh: .Some("跳过原型直接完整交付"),
+        summary: "Treat the direction as settled and deliver the complete feature end-to-end in one pass.",
+        summary_zh: .Some("确认方向已定，不拆分原型阶段，直接一次性完成端到端完整交付。"),
+        blast_radius: blast_radius.clone(),
+        sunk_cost_impact: "High if hypothesis fails: may require reworking $assets_summary.",
+        action_kind: "ship_complete_directly",
+    }
+
+    DecisionForkCard {
+        id: id.clone(),
+        factory_id: factory_id.clone(),
+        card_id: card_id.clone(),
+        kind: .UnvalidatedSunkCostHypothesis,
+        title,
+        title_zh: .Some(title_zh),
+        summary,
+        summary_zh: .Some(summary_zh),
+        blast_radius,
+        sunk_cost_risk,
+        option_a,
+        option_b,
+        status: .Pending,
+        chosen_option_id: .None,
+        resolved_at: .None,
+        created_at,
+    }
+}
