@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  FileWarning,
   GitBranch,
   History,
   MessageSquareWarning,
@@ -13,19 +16,73 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { LiveSessionPanel } from '@/components/LiveSessionPanel';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
-import { localizeArtifactKind, localizeColumn } from '@/i18n';
+import {
+  localizeArtifactKind,
+  localizeAuditAction,
+  localizeAuditActor,
+  localizeAuditDetail,
+  localizeBreakerCheck,
+  localizeBreakerDetail,
+  localizeColumn,
+  localizeExternalOp,
+  localizeGatekeeperNotes,
+  localizeGatekeeperStatus,
+  localizeRiskReason,
+} from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { diffStats, parseUnifiedDiff, tokenizeCodeLine } from '@/lib/diff';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
 import { useFactoryStore } from '@/store/factoryStore';
+import type { ActiveView, Card, FactoryDetailResponse, MorningBriefingResponse } from '@/types';
+
+export function buildReviewQueue(
+  activeView: ActiveView,
+  factoryDetail: FactoryDetailResponse | null,
+  briefing: MorningBriefingResponse | null,
+  selectedCardId: string | null,
+): string[] {
+  const boardNeedsYou = (factoryDetail?.cards ?? [])
+    .filter((c) => c.columnState === 'needs_you')
+    .map((c) => c.id);
+  const briefingNeedsYou = (briefing?.pendingRedlines ?? []).map((c) => c.id);
+
+  if (activeView === 'briefing' && briefingNeedsYou.length > 0) {
+    return briefingNeedsYou;
+  }
+  if (boardNeedsYou.length > 0 && (!selectedCardId || boardNeedsYou.includes(selectedCardId))) {
+    return boardNeedsYou;
+  }
+  if (briefingNeedsYou.length > 0 && (!selectedCardId || briefingNeedsYou.includes(selectedCardId))) {
+    return briefingNeedsYou;
+  }
+  return boardNeedsYou;
+}
+
+export function canShortcutApproveCard(card: Card | undefined | null): boolean {
+  return Boolean(card && card.riskLevel === 'low' && card.columnState === 'needs_you');
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+    return true;
+  }
+  return Boolean(target.closest('.xterm'));
+}
 
 export function ApprovalCinema() {
   const { locale, t } = useI18n();
   const api = useFactoryStore((s) => s.api);
+  const activeView = useFactoryStore((s) => s.activeView);
+  const factoryDetail = useFactoryStore((s) => s.factoryDetail);
+  const briefing = useFactoryStore((s) => s.briefing);
   const selectedCardId = useFactoryStore((s) => s.selectedCardId);
   const cardDetail = useFactoryStore((s) => s.cardDetail);
   const cardLoading = useFactoryStore((s) => s.cardLoading);
+  const openCard = useFactoryStore((s) => s.openCard);
   const closeCard = useFactoryStore((s) => s.closeCard);
   const approveCard = useFactoryStore((s) => s.approveCard);
   const rejectCard = useFactoryStore((s) => s.rejectCard);
@@ -42,14 +99,120 @@ export function ApprovalCinema() {
     setFeedback('');
   }, [selectedCardId]);
 
+  const reviewQueue = useMemo(
+    () => buildReviewQueue(activeView, factoryDetail, briefing, selectedCardId),
+    [activeView, factoryDetail, briefing, selectedCardId],
+  );
+
+  const queueIndex = selectedCardId ? reviewQueue.indexOf(selectedCardId) : -1;
+  const inReviewQueue = queueIndex !== -1 && reviewQueue.length > 0;
+
+  const goRelative = useCallback(
+    (delta: number) => {
+      if (!inReviewQueue || reviewQueue.length <= 1) return;
+      const nextIdx = (queueIndex + delta + reviewQueue.length) % reviewQueue.length;
+      void openCard(reviewQueue[nextIdx]);
+    },
+    [inReviewQueue, openCard, queueIndex, reviewQueue],
+  );
+
+  const advanceAfterResolution = useCallback(
+    (resolvedId: string) => {
+      const remaining = reviewQueue.filter((id) => id !== resolvedId);
+      if (remaining.length > 0) {
+        const nextIdx = Math.min(Math.max(0, queueIndex), remaining.length - 1);
+        void openCard(remaining[nextIdx]);
+      } else {
+        closeCard();
+      }
+    },
+    [closeCard, openCard, queueIndex, reviewQueue],
+  );
+
+  const card = cardDetail?.card;
+  const isRedline = card?.riskLevel === 'high_redline';
+  const canApprove = Boolean(
+    card &&
+      card.columnState !== 'merged' &&
+      card.columnState !== 'cancelled' &&
+      (!isRedline || explicitConfirm),
+  );
+
+  const handleApprove = useCallback(
+    async (explicitFlag?: boolean) => {
+      if (!card || busy) return;
+      const confirmed = explicitFlag ?? (isRedline ? explicitConfirm : false);
+      if (isRedline && !confirmed) return;
+      if (card.columnState === 'merged' || card.columnState === 'cancelled') return;
+      setBusy(true);
+      try {
+        await approveCard(card.id, confirmed);
+        if (inReviewQueue) {
+          advanceAfterResolution(card.id);
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [advanceAfterResolution, approveCard, busy, card, explicitConfirm, inReviewQueue, isRedline],
+  );
+
+  const handleReject = async () => {
+    if (!card || !feedback.trim() || busy) return;
+    setBusy(true);
+    try {
+      await rejectCard(card.id, feedback.trim());
+      setRejectOpen(false);
+      setFeedback('');
+      if (inReviewQueue) {
+        advanceAfterResolution(card.id);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollback = async () => {
+    if (!card || busy) return;
+    setBusy(true);
+    try {
+      await rollbackCard(card.id);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (!selectedCardId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeCard();
+      if (isEditableTarget(e.target)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCard();
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === 'j') {
+          e.preventDefault();
+          goRelative(1);
+          return;
+        }
+        if (e.key === 'k') {
+          e.preventDefault();
+          goRelative(-1);
+          return;
+        }
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        if (canShortcutApproveCard(card)) {
+          e.preventDefault();
+          void handleApprove(false);
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedCardId, closeCard]);
+  }, [card, closeCard, goRelative, handleApprove, selectedCardId]);
 
   const diffLines = useMemo(
     () => parseUnifiedDiff(cardDetail?.diffPatch ?? ''),
@@ -77,46 +240,27 @@ export function ApprovalCinema() {
     };
   }, [api, cardDetail]);
 
-  const card = cardDetail?.card;
-  const isRedline = card?.riskLevel === 'high_redline';
-  const canApprove = Boolean(
-    card &&
-      card.columnState !== 'merged' &&
-      card.columnState !== 'cancelled' &&
-      (!isRedline || explicitConfirm),
+  const hasMedia = Boolean(
+    media.before || media.after || media.proof || media.shotBefore || media.shotAfter,
   );
 
-  const handleApprove = async () => {
-    if (!card || !canApprove || busy) return;
-    setBusy(true);
-    try {
-      await approveCard(card.id, isRedline ? explicitConfirm : false);
-    } finally {
-      setBusy(false);
+  const liveRuns = useMemo(() => {
+    const runs = cardDetail?.runs ?? [];
+    const active = runs.filter(
+      (r) => r.status === 'starting' || r.status === 'running' || r.status === 'waiting_human',
+    );
+    if (!card) return [];
+    if (card.columnState === 'building' || card.columnState === 'proving') {
+      return active.length > 0 ? active : runs;
     }
-  };
+    if (card.columnState === 'needs_you' && active.length > 0) {
+      return active;
+    }
+    return [];
+  }, [card, cardDetail?.runs]);
 
-  const handleReject = async () => {
-    if (!card || !feedback.trim() || busy) return;
-    setBusy(true);
-    try {
-      await rejectCard(card.id, feedback.trim());
-      setRejectOpen(false);
-      setFeedback('');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRollback = async () => {
-    if (!card || busy) return;
-    setBusy(true);
-    try {
-      await rollbackCard(card.id);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const externalChanges = card?.externalChanges ?? [];
+  const subRepoCommits = card?.subRepoCommits ?? [];
 
   return (
     <AnimatePresence>
@@ -131,6 +275,7 @@ export function ApprovalCinema() {
           />
 
           <motion.aside
+            data-testid="card-drawer"
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
@@ -145,7 +290,7 @@ export function ApprovalCinema() {
                       #{card.seqNumber}
                     </span>
                   )}
-                  <span className="rounded-full border border-[var(--border-card)] bg-white/5 px-2 py-0.5 text-[10px] font-medium uppercase text-[var(--text-secondary)]">
+                  <span className="rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-2 py-0.5 text-[10px] font-medium uppercase text-[var(--text-secondary)]">
                     {card ? localizeColumn(locale, card.columnState) : t('common.loading')}
                   </span>
                   {isRedline && (
@@ -167,7 +312,9 @@ export function ApprovalCinema() {
                             : 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
                       }`}
                     >
-                      {t('approval.gatekeeperLabel', { status: card.gatekeeperStatus })}
+                      {t('approval.gatekeeperLabel', {
+                        status: localizeGatekeeperStatus(locale, card.gatekeeperStatus),
+                      })}
                     </span>
                   )}
                 </div>
@@ -187,14 +334,47 @@ export function ApprovalCinema() {
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={closeCard}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                aria-label={t('approval.closeAria')}
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {inReviewQueue && (
+                  <div
+                    data-testid="review-queue-nav"
+                    className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-1"
+                  >
+                    <button
+                      type="button"
+                      disabled={reviewQueue.length <= 1}
+                      onClick={() => goRelative(-1)}
+                      title={t('approval.prevCard')}
+                      aria-label={t('approval.prevCard')}
+                      className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="tabular-nums px-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                      {queueIndex + 1} / {reviewQueue.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={reviewQueue.length <= 1}
+                      onClick={() => goRelative(1)}
+                      title={t('approval.nextCard')}
+                      aria-label={t('approval.nextCard')}
+                      className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={closeCard}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  aria-label={t('approval.closeAria')}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
@@ -204,34 +384,73 @@ export function ApprovalCinema() {
                 </div>
               ) : cardDetail ? (
                 <>
-                  <section>
-                    <div className="mb-2 flex items-center justify-between">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        {t('approval.proofCinemaHeading')}
-                      </h3>
-                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                        {t('approval.artifactsCount', {
-                          count: cardDetail.artifacts.length,
-                          artifactWord:
-                            cardDetail.artifacts.length === 1
-                              ? t('approval.artifactSingular')
-                              : t('approval.artifactPlural'),
-                        })}
-                      </span>
-                    </div>
-                    <SyncedVideoCompare
-                      beforeUrl={media.before}
-                      afterUrl={media.after}
-                      proofUrl={media.proof}
-                      beforePoster={media.shotBefore}
-                      afterPoster={media.shotAfter}
-                      durationMs={media.durationMs}
-                      label={t('video.recordedProofLabel')}
-                    />
-                  </section>
+                  {liveRuns.length > 0 && <LiveSessionPanel runs={liveRuns} />}
 
-                  {isRedline && card && (
-                    <section className="rounded-2xl border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/8 p-4">
+                  {hasMedia && (
+                    <section data-testid="proof-cinema-section">
+                      <div className="mb-2 flex items-center justify-between">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          {t('approval.proofCinemaHeading')}
+                        </h3>
+                        <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                          {t('approval.artifactsCount', {
+                            count: cardDetail.artifacts.length,
+                            artifactWord:
+                              cardDetail.artifacts.length === 1
+                                ? t('approval.artifactSingular')
+                                : t('approval.artifactPlural'),
+                          })}
+                        </span>
+                      </div>
+                      <SyncedVideoCompare
+                        beforeUrl={media.before}
+                        afterUrl={media.after}
+                        proofUrl={media.proof}
+                        beforePoster={media.shotBefore}
+                        afterPoster={media.shotAfter}
+                        durationMs={media.durationMs}
+                        label={t('video.recordedProofLabel')}
+                      />
+                    </section>
+                  )}
+
+                  {isRedline && card && card.columnState === 'merged' && (
+                    <section
+                      data-testid="redline-merged-section"
+                      className="rounded-2xl border border-[var(--color-success)]/35 bg-[var(--color-success)]/8 p-4"
+                    >
+                      <div className="flex items-start gap-3">
+                        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-success)]" />
+                        <div className="flex-1">
+                          <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-success)]">
+                            {t('approval.redlineMergedHeading')}
+                          </h3>
+                          <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                            {t('approval.redlineMergedDesc')}
+                          </p>
+                          {card.riskReasons.length > 0 && (
+                            <ul className="mt-2.5 space-y-1">
+                              {card.riskReasons.map((reason, idx) => (
+                                <li
+                                  key={idx}
+                                  className="flex items-center gap-2 rounded-lg bg-[var(--bg-surface-subtle)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-secondary)]"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
+                                  <span>{localizeRiskReason(locale, reason)}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+                  )}
+
+                  {isRedline && card && card.columnState !== 'merged' && (
+                    <section
+                      data-testid="redline-gate-section"
+                      className="rounded-2xl border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/8 p-4"
+                    >
                       <div className="flex items-start gap-3">
                         <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-redline)]" />
                         <div className="flex-1">
@@ -248,35 +467,118 @@ export function ApprovalCinema() {
                             ).map((reason, idx) => (
                               <li
                                 key={idx}
-                                className="flex items-center gap-2 rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] text-[var(--color-redline)]"
+                                className="flex items-center gap-2 rounded-lg bg-[var(--bg-surface-subtle)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--color-redline)]"
                               >
                                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                                <span>{reason}</span>
+                                <span>{localizeRiskReason(locale, reason)}</span>
                               </li>
                             ))}
                           </ul>
 
-                          {card.columnState !== 'merged' && (
-                            <label className="mt-3 flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--color-redline)]/40 bg-black/30 px-3 py-2.5 text-xs font-medium text-[var(--text-primary)]">
-                              <input
-                                type="checkbox"
-                                checked={explicitConfirm}
-                                onChange={(e) => setExplicitConfirm(e.target.checked)}
-                                className="h-4 w-4 accent-[var(--color-redline)]"
-                              />
-                              <span>{t('approval.redlineCheckbox')}</span>
-                            </label>
-                          )}
+                          <label className="mt-3 flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--color-redline)]/40 bg-[var(--bg-surface-subtle)] px-3 py-2.5 text-xs font-medium text-[var(--text-primary)]">
+                            <input
+                              type="checkbox"
+                              checked={explicitConfirm}
+                              onChange={(e) => setExplicitConfirm(e.target.checked)}
+                              className="h-4 w-4 accent-[var(--color-redline)]"
+                            />
+                            <span>{t('approval.redlineCheckbox')}</span>
+                          </label>
                         </div>
                       </div>
                     </section>
                   )}
 
-                  <section>
-                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      {t('approval.breakerHeading')}
-                    </h3>
-                    {cardDetail.breakerReport ? (
+                  {externalChanges.length > 0 && (
+                    <section data-testid="external-changes-section">
+                      <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <FileWarning className="h-3.5 w-3.5" />
+                        {t('approval.externalChangesHeading')}
+                      </h3>
+                      <div className="space-y-1.5">
+                        {externalChanges.map((chg, idx) => {
+                          const escalated =
+                            chg.sensitive || chg.op !== 'create' || chg.existsAtTarget || Boolean(chg.reasonCode);
+                          return (
+                            <div
+                              key={`${chg.targetPath}-${idx}`}
+                              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                                escalated
+                                  ? 'border-[var(--color-redline)]/40 bg-[var(--color-redline)]/8'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      escalated
+                                        ? 'bg-[var(--color-redline)]/15 text-[var(--color-redline)]'
+                                        : 'bg-[var(--bg-pill)] text-[var(--text-secondary)]'
+                                    }`}
+                                  >
+                                    {localizeExternalOp(locale, chg.op)}
+                                  </span>
+                                  <span className="truncate font-mono text-[var(--text-primary)]">
+                                    {chg.targetPath}
+                                  </span>
+                                </div>
+                                {chg.reasonCode && (
+                                  <div className="mt-1 text-[10px] text-[var(--color-redline)]">
+                                    {localizeRiskReason(locale, chg.reasonCode)}
+                                  </div>
+                                )}
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  escalated
+                                    ? 'bg-[var(--color-redline)]/15 text-[var(--color-redline)]'
+                                    : 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
+                                }`}
+                              >
+                                {escalated
+                                  ? t('approval.externalRedlineBadge')
+                                  : t('approval.externalSafeBadge')}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                  {subRepoCommits.length > 0 && (
+                    <section data-testid="sub-repo-commits-section">
+                      <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <GitBranch className="h-3.5 w-3.5" />
+                        {t('approval.subRepoCommitsHeading')}
+                      </h3>
+                      <div className="space-y-1.5">
+                        {subRepoCommits.map((sub, idx) => (
+                          <div
+                            key={`${sub.relPath}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 font-mono text-[11px]"
+                          >
+                            <div className="flex items-center gap-2 text-[var(--text-primary)]">
+                              <span>{sub.relPath}</span>
+                              <span className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                                {sub.targetBranch}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-[var(--color-success)]">
+                              {sub.baseSha.slice(0, 7)} → {sub.mergeSha.slice(0, 7)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {cardDetail.breakerReport && (
+                    <section data-testid="breaker-section">
+                      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        {t('approval.breakerHeading')}
+                      </h3>
                       <div className="forge-surface rounded-2xl p-4">
                         <div className="mb-3 flex flex-wrap items-center gap-2">
                           <span
@@ -295,17 +597,17 @@ export function ApprovalCinema() {
                               ? t('approval.breakerPassed')
                               : t('approval.breakerFailed')}
                           </span>
-                          <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-white/5 px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
+                          <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
                             {t('approval.consoleErrors', {
                               count: cardDetail.breakerReport.consoleErrors.length,
                             })}
                           </span>
-                          <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-white/5 px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
+                          <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
                             {t('approval.pageErrors', {
                               count: cardDetail.breakerReport.pageErrors.length,
                             })}
                           </span>
-                          <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-white/5 px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
+                          <span className="tabular-nums rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-2.5 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
                             {t('approval.failedRequests', {
                               count: cardDetail.breakerReport.failedRequests.length,
                             })}
@@ -315,7 +617,7 @@ export function ApprovalCinema() {
                           {cardDetail.breakerReport.checks.map((chk, idx) => (
                             <div
                               key={idx}
-                              className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-terminal)] px-2.5 py-2 text-[11px]"
+                              className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-2 text-[11px]"
                             >
                               {chk.status === 'pass' ? (
                                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
@@ -326,22 +628,18 @@ export function ApprovalCinema() {
                               )}
                               <div className="min-w-0">
                                 <div className="font-medium text-[var(--text-primary)]">
-                                  {chk.check}
+                                  {localizeBreakerCheck(locale, chk.check)}
                                 </div>
                                 <div className="text-[10px] text-[var(--text-muted)]">
-                                  {chk.detail}
+                                  {localizeBreakerDetail(locale, chk.check, chk.detail)}
                                 </div>
                               </div>
                             </div>
                           ))}
                         </div>
                       </div>
-                    ) : (
-                      <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-3 text-xs text-[var(--text-muted)]">
-                        {t('approval.breakerEmpty')}
-                      </div>
-                    )}
-                  </section>
+                    </section>
+                  )}
 
                   {(card?.description || card?.gatekeeperNotes) && (
                     <section className="space-y-2">
@@ -355,32 +653,28 @@ export function ApprovalCinema() {
                           <span className="font-semibold text-[var(--color-link)]">
                             {t('approval.gatekeeperNotes')}{' '}
                           </span>
-                          {card.gatekeeperNotes}
+                          {localizeGatekeeperNotes(locale, card.gatekeeperNotes)}
                         </div>
                       )}
                     </section>
                   )}
 
-                  <section>
-                    <div className="mb-2 flex items-center justify-between">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        {t('approval.diffHeading')}
-                      </h3>
-                      <div className="tabular-nums flex items-center gap-2 font-mono text-[10px]">
-                        <span style={{ color: 'var(--syntax-inserted)' }}>+{stats.added}</span>
-                        <span style={{ color: 'var(--syntax-deleted)' }}>-{stats.deleted}</span>
-                        <span className="text-[var(--text-muted)]">
-                          {t('approval.diffFiles', { count: stats.files })}
-                        </span>
+                  {diffLines.length > 0 && (
+                    <section data-testid="unified-diff-section">
+                      <div className="mb-2 flex items-center justify-between">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          {t('approval.diffHeading')}
+                        </h3>
+                        <div className="tabular-nums flex items-center gap-2 font-mono text-[10px]">
+                          <span style={{ color: 'var(--syntax-inserted)' }}>+{stats.added}</span>
+                          <span style={{ color: 'var(--syntax-deleted)' }}>-{stats.deleted}</span>
+                          <span className="text-[var(--text-muted)]">
+                            {t('approval.diffFiles', { count: stats.files })}
+                          </span>
+                        </div>
                       </div>
-                    </div>
 
-                    {diffLines.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-4 text-xs text-[var(--text-muted)]">
-                        {t('approval.diffEmpty')}
-                      </div>
-                    ) : (
-                      <div className="overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] font-mono text-[11px]">
+                      <div className="overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] font-mono text-[11px] text-[var(--text-terminal)]">
                         <div className="max-h-[380px] overflow-auto">
                           {diffLines.map((line, i) => {
                             if (line.kind === 'meta' || line.kind === 'hunk') {
@@ -389,8 +683,8 @@ export function ApprovalCinema() {
                                   key={i}
                                   className={`px-3 py-0.5 text-[10px] ${
                                     line.kind === 'hunk'
-                                      ? 'bg-[var(--color-link)]/10 text-[var(--color-link)]'
-                                      : 'bg-white/4 text-[var(--text-muted)]'
+                                      ? 'bg-[var(--color-link)]/15 text-[var(--color-link)]'
+                                      : 'bg-[#141820] text-[var(--text-terminal-muted)]'
                                   }`}
                                 >
                                   {line.text}
@@ -401,9 +695,9 @@ export function ApprovalCinema() {
                             const tokens = tokenizeCodeLine(line.text);
                             const bg =
                               line.kind === 'add'
-                                ? 'color-mix(in srgb, var(--syntax-inserted) 12%, transparent)'
+                                ? 'color-mix(in srgb, var(--syntax-inserted) 14%, transparent)'
                                 : line.kind === 'del'
-                                  ? 'color-mix(in srgb, var(--syntax-deleted) 12%, transparent)'
+                                  ? 'color-mix(in srgb, var(--syntax-deleted) 14%, transparent)'
                                   : 'transparent';
                             const sign = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ';
                             const signColor =
@@ -411,7 +705,7 @@ export function ApprovalCinema() {
                                 ? 'var(--syntax-inserted)'
                                 : line.kind === 'del'
                                   ? 'var(--syntax-deleted)'
-                                  : 'var(--text-muted)';
+                                  : 'var(--text-terminal-muted)';
 
                             return (
                               <div
@@ -419,10 +713,10 @@ export function ApprovalCinema() {
                                 className="flex whitespace-pre leading-5"
                                 style={{ backgroundColor: bg }}
                               >
-                                <span className="tabular-nums w-10 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-muted)]">
+                                <span className="tabular-nums w-10 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-terminal-muted)]">
                                   {line.oldNum ?? ''}
                                 </span>
-                                <span className="tabular-nums w-10 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-muted)]">
+                                <span className="tabular-nums w-10 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-terminal-muted)]">
                                   {line.newNum ?? ''}
                                 </span>
                                 <span
@@ -446,11 +740,11 @@ export function ApprovalCinema() {
                           })}
                         </div>
                       </div>
-                    )}
-                  </section>
+                    </section>
+                  )}
 
                   {cardDetail.artifacts.length > 0 && (
-                    <section>
+                    <section data-testid="captured-artifacts-section">
                       <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         {t('approval.capturedArtifacts')}
                       </h3>
@@ -484,14 +778,16 @@ export function ApprovalCinema() {
                           >
                             <div>
                               <span className="font-semibold text-[var(--text-primary)]">
-                                {evt.action}
+                                {localizeAuditAction(locale, evt.action)}
                               </span>{' '}
                               <span className="text-[var(--text-muted)]">
-                                {t('approval.auditBy', { actor: evt.actor })}
+                                {t('approval.auditBy', {
+                                  actor: localizeAuditActor(locale, evt.actor),
+                                })}
                               </span>
                               {evt.detail && (
                                 <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
-                                  {evt.detail}
+                                  {localizeAuditDetail(locale, evt.action, evt.detail)}
                                 </div>
                               )}
                             </div>
@@ -520,7 +816,7 @@ export function ApprovalCinema() {
                       value={feedback}
                       onChange={(e) => setFeedback(e.target.value)}
                       placeholder={t('approval.rejectPlaceholder')}
-                      className="w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                      className="w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                     />
                     <div className="flex justify-end gap-2">
                       <button
@@ -566,6 +862,12 @@ export function ApprovalCinema() {
                         {t('approval.rejectBtn')}
                       </button>
                     )}
+
+                    {inReviewQueue && (
+                      <span className="hidden text-[10px] text-[var(--text-muted)] sm:inline">
+                        {t('approval.shortcutHint')}
+                      </span>
+                    )}
                   </div>
 
                   {card.columnState !== 'merged' && card.columnState !== 'cancelled' && (
@@ -576,7 +878,7 @@ export function ApprovalCinema() {
                       className="flex items-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-xs font-semibold transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                       style={{
                         backgroundColor: isRedline ? 'var(--color-redline)' : 'var(--accent-primary)',
-                        color: isRedline ? '#FFFFFF' : '#0B0C0F',
+                        color: isRedline ? '#FFFFFF' : 'var(--accent-primary-fg)',
                       }}
                     >
                       <Check className="h-4 w-4" />

@@ -11,6 +11,7 @@ export interface TrayLocaleReport {
   working: number;
   needsYou: number;
   redlines: number;
+  sleepGuardActive?: boolean;
 }
 
 export function isTauriRuntime(): boolean {
@@ -144,9 +145,22 @@ export async function sendNativeNotification(payload: {
   title: string;
   body: string;
   cardId?: string;
+  isRedline?: boolean;
+  prevNeedsYou?: number;
+  nextNeedsYou?: number;
 }): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke<void>('send_native_notification', payload);
+}
+
+export async function pickDirectory(opts?: {
+  title?: string;
+  defaultPath?: string;
+}): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    throw new Error(tCurrent('error.tauriPickDirectory'));
+  }
+  return invoke<string | null>('pick_directory', opts ?? {});
 }
 
 export async function setNightShiftPowerGuard(enabled: boolean): Promise<{ active: boolean }> {

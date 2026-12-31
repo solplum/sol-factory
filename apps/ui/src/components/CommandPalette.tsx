@@ -113,7 +113,7 @@ export function CommandPalette() {
       {
         id: 'act-night-shift',
         group: t('palette.group.actions'),
-        label: t('palette.toggleNightShift'),
+        label: t('palette.toggleSleepGuard'),
         icon: Moon,
         run: () => void toggleNightShift(),
       },
@@ -209,8 +209,8 @@ export function CommandPalette() {
                 placeholder={t('palette.placeholder')}
                 className="flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
               />
-              <kbd className="rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                ESC
+              <kbd className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                {t('common.escKey')}
               </kbd>
             </div>
 
@@ -247,7 +247,7 @@ export function CommandPalette() {
                         action.run();
                         setOpen(false);
                       }}
-                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-white/6"
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-[var(--bg-pill-hover)]"
                     >
                       <Icon className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                       <div className="min-w-0 flex-1">

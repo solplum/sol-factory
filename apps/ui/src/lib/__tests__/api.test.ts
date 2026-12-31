@@ -61,12 +61,19 @@ describe('SolFactoryApi', () => {
     expect(headers.get('Authorization')).toBe('Bearer secret-token-abc');
   });
 
-  it('throws ApiError on 403 redline rejection without swallowing', async () => {
+  it('throws ApiError with structured code/params on 403 redline rejection without swallowing', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: 'explicitRedlineConfirm required' }), {
-        status: 403,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+      new Response(
+        JSON.stringify({
+          error: 'redline_confirmation_required',
+          message: 'explicitRedlineConfirm required',
+          params: { cardId: 'card-red' },
+        }),
+        {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
     );
 
     const api = new SolFactoryApi(TEST_CONN);
@@ -74,9 +81,43 @@ describe('SolFactoryApi', () => {
       return (
         err instanceof ApiError &&
         err.status === 403 &&
-        err.detail.includes('explicitRedlineConfirm')
+        err.code === 'redline_confirmation_required' &&
+        err.detail.includes('explicitRedlineConfirm') &&
+        err.params?.cardId === 'card-red'
       );
     });
+  });
+
+  it('calls inspectProject, createCardSandbox, and stageExternalFile endpoints', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ workspaceKind: 'plain_dir', exists: true, isDir: true, subRepos: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(makeCard({ sandboxMode: 'apfs_sandbox' })), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(makeCard()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+    const api = new SolFactoryApi(TEST_CONN);
+    await api.inspectProject('/tmp/plain');
+    await api.createCardSandbox('card-1');
+    await api.stageExternalFile('card-1', { targetPath: '/tmp/out.txt', op: 'create', content: 'hi' });
+
+    expect(fetchSpy.mock.calls[0][0]).toBe('http://127.0.0.1:51234/v1/projects/inspect');
+    expect(fetchSpy.mock.calls[1][0]).toBe('http://127.0.0.1:51234/v1/cards/card-1/sandbox');
+    expect(fetchSpy.mock.calls[2][0]).toBe('http://127.0.0.1:51234/v1/cards/card-1/stage-external');
   });
 
   it('builds HTTP 206 stream URLs with token query parameter', () => {

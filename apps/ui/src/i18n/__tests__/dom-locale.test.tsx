@@ -1,0 +1,702 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AddRepoModal } from '@/components/AddRepoModal';
+import { ApprovalCinema } from '@/components/ApprovalCinema';
+import { CommandPalette } from '@/components/CommandPalette';
+import { ComplianceSettings } from '@/components/ComplianceSettings';
+import { ConnectionScreen } from '@/components/ConnectionScreen';
+import { FactoryBoardView } from '@/components/FactoryBoardView';
+import { FactoryMapView } from '@/components/FactoryMapView';
+import { IconRail } from '@/components/IconRail';
+import { MorningBriefing } from '@/components/MorningBriefing';
+import { NewFactoryModal } from '@/components/NewFactoryModal';
+import { RuleStewardView } from '@/components/RuleStewardView';
+import { ThemeStudioModal } from '@/components/ThemeStudioModal';
+import { ToastStack } from '@/components/ToastStack';
+import { TopBar } from '@/components/TopBar';
+import { setActiveLocaleRef, type Locale } from '@/i18n';
+import { SolFactoryApi } from '@/lib/api';
+import { DEFAULT_OBSIDIAN_THEME } from '@/lib/theme';
+import { useFactoryStore } from '@/store/factoryStore';
+import type {
+  Card,
+  CardDetailResponse,
+  DashboardResponse,
+  Factory,
+  FactoryDetailResponse,
+  HealthResponse,
+  MemoryRule,
+  MorningBriefingResponse,
+  Repo,
+} from '@/types';
+
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    rows = 24;
+    cols = 80;
+    loadAddon() {}
+    open() {}
+    onData() {
+      return { dispose() {} };
+    }
+    reset() {}
+    write() {}
+    writeln() {}
+    dispose() {}
+  },
+}));
+
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}));
+
+const ZH_ALLOWED_LATIN = new Set([
+  'Sol',
+  'Software',
+  'Factory',
+  'Antigravity',
+  'OpenAI',
+  'Codex',
+  'Claude',
+  'Code',
+  'ZCode',
+  'CLI',
+  'ACP',
+  'JSON',
+  'RPC',
+  'API',
+  'Key',
+  'PTY',
+  'WCAG',
+  'AA',
+  'Git',
+  'PR',
+  'Diff',
+  'Lint',
+  'Web',
+  'URL',
+  'Esc',
+  'GH',
+  'GitHub',
+  'macOS',
+  'Keychain',
+  'APFS',
+  'Bot',
+  'UI',
+  'DOM',
+  'HTTP',
+  'SSH',
+  'English',
+  'Daifuku',
+  'Crumb',
+  'Matcha',
+  'Gyoza',
+  'Katsu',
+  'ANTHROPIC',
+  'OPENAI',
+  'AGENTS',
+  'md',
+  'sol',
+  'factory',
+  'daemon',
+  'blood',
+  'pid',
+  'stdin',
+  'agy',
+  'headless',
+  'acp',
+  'codex',
+  'claude',
+  'zcode',
+  'stdio',
+  'process',
+  'per',
+  'session',
+  'output',
+  'format',
+  'stream',
+  'json',
+  'exec',
+  'cd',
+  'worktree',
+  'review',
+  'max',
+  'budget',
+  'usd',
+  'app',
+  'server',
+  'prompt',
+  'cwd',
+  'git',
+  'init',
+  'push',
+  'force',
+  'obsidian',
+  'forge',
+  'dark',
+  'daylight',
+  'studio',
+  'light',
+  'theme',
+  'themes',
+  'pnpm',
+  'dev',
+  'test',
+  'lint',
+  'main',
+  'Users',
+  'you',
+  'workspace',
+  'my',
+  'src',
+  'auth',
+  'ts',
+  'billing',
+  'notes',
+  'tmp',
+  'out',
+  'txt',
+  'abc',
+  'def',
+  'KB',
+  'MB',
+  'ms',
+  'btn',
+  'button',
+  'px',
+  'const',
+  'return',
+  'ok',
+  'v',
+  'j',
+  'k',
+  'SQLite',
+  'GET',
+  'Anthropic',
+  'diff',
+  'sub',
+  'web',
+]);
+
+const SAMPLE_REPO: Repo = {
+  id: 'repo-1',
+  name: '核心应用',
+  rootPath: '/Users/you/workspace/my-app',
+  defaultBranch: 'main',
+  repoKind: 'web',
+  workspaceKind: 'mixed_workspace',
+  extraDirs: ['/Users/you/workspace/shared'],
+  devCommand: 'pnpm dev',
+  devUrl: 'http://127.0.0.1:3000',
+  testCommand: 'pnpm test',
+  lintCommand: 'pnpm lint',
+  deliveryPolicy: { targetBranch: 'main', autoCommit: true, autoPush: false, openPr: false },
+  createdAt: 1000,
+};
+
+const SAMPLE_FACTORY: Factory = {
+  id: 'fac-1',
+  repoId: 'repo-1',
+  name: '主构建工厂',
+  preset: 'build_loop',
+  leadName: 'Daifuku',
+  leadAvatar: 'daifuku',
+  leadRole: 'Lead',
+  goal: '修复结账页布局问题',
+  status: 'running',
+  approvalMode: 'human_gate',
+  maxConcurrency: 2,
+  spec: {
+    goal: 'Build, prove, and safely merge scoped software changes',
+    roles: [
+      {
+        roleName: 'Lead',
+        engine: 'agy_acp',
+        model: 'gemini-2.5-pro',
+        effort: 'high',
+        readOnly: false,
+        responsibility: '',
+      },
+      {
+        roleName: 'Builder',
+        engine: 'codex',
+        model: 'codex-default',
+        effort: 'high',
+        readOnly: false,
+        responsibility: '',
+      },
+      {
+        roleName: 'Prover',
+        engine: 'agy_headless',
+        model: 'gemini-2.5-flash',
+        effort: 'medium',
+        readOnly: true,
+        responsibility: '',
+      },
+      {
+        roleName: 'Gatekeeper',
+        engine: 'claude',
+        model: 'claude-sonnet-4-20250514',
+        effort: 'high',
+        readOnly: true,
+        responsibility: '',
+      },
+    ],
+    workflow: ['1. Intake splits tasks into Planned cards'],
+    checks: ['Deterministic static redline diff scan'],
+    limits: ['Hard ban on git push --force'],
+    brain: ['AGENTS.md project conventions'],
+  },
+  workingCount: 1,
+  needsYouCount: 1,
+  redlineCount: 1,
+  mergedToday: 2,
+  activeActivity: 'Monitoring worktrees & proof queue',
+  createdAt: 1000,
+};
+
+const SAMPLE_CARD: Card = {
+  id: 'card-1',
+  factoryId: 'fac-1',
+  repoId: 'repo-1',
+  seqNumber: 7,
+  title: '修复认证跳转',
+  description: '',
+  columnState: 'needs_you',
+  assignedRole: 'builder',
+  worktreePath: '/tmp/wt',
+  branchName: 'sol/card-7',
+  externalChanges: [
+    {
+      targetPath: '/tmp/out.txt',
+      stagedPath: '/tmp/staged',
+      op: 'create',
+      sensitive: false,
+      existsAtTarget: false,
+      reasonCode: null,
+    },
+  ],
+  subRepoCommits: [
+    {
+      relPath: 'sub-web',
+      rootPath: '/Users/you/workspace/my-app/sub-web',
+      targetBranch: 'main',
+      baseSha: 'abc1234',
+      mergeSha: 'def5678',
+    },
+  ],
+  riskLevel: 'high_redline',
+  riskReasons: [
+    "path 'src/auth.ts' matches redline pattern 'auth'",
+    'changed file count (20) exceeds limit (15)',
+    'sandbox_git_init:sub-web/.git',
+  ],
+  retryCount: 0,
+  baseSha: 'abc1234',
+  mergeSha: null,
+  prUrl: null,
+  gatekeeperStatus: 'RISK',
+  gatekeeperNotes:
+    "Independent Gatekeeper (claude): High-Redline detected (path 'src/auth.ts' matches redline pattern 'auth'). Explicit single-card human approval required.",
+  explicitHumanApproved: false,
+  reverted: false,
+  createdAt: Date.now() - 60_000,
+  updatedAt: Date.now() - 30_000,
+};
+
+const SAMPLE_RULE: MemoryRule = {
+  id: 'rule-1',
+  repoId: 'repo-1',
+  factoryId: 'fac-1',
+  sourceCardId: 'card-1',
+  ruleText: '提交前执行类型检查',
+  targetFile: 'AGENTS.md',
+  verdict: 'NEEDS_YOU',
+  reason: 'Rule touches high-impact security, schema, payment, or architecture policy and requires human approval',
+  status: 'pending',
+  appliedPatch: null,
+  createdAt: Date.now() - 60_000,
+};
+
+const SAMPLE_DASHBOARD: DashboardResponse = {
+  mergedTotal: 12,
+  mergedThisMonth: 8,
+  rollbackRatePct: 0,
+  throughputSeries: [
+    { date: '2026-12-28', label: '2026-12-28', count: 2 },
+    { date: '2026-12-29', label: '2026-12-29', count: 3 },
+    { date: '2026-12-30', label: '2026-12-30', count: 1 },
+    { date: '2026-12-31', label: '2026-12-31', count: 2 },
+  ],
+  repos: [SAMPLE_REPO],
+  factories: [SAMPLE_FACTORY],
+  leadBots: [],
+  workingCount: 1,
+  needsYouCount: 1,
+  redlineCount: 1,
+  totalAgents: 4,
+  brainAssets: [],
+};
+
+const SAMPLE_HEALTH: HealthResponse = {
+  ok: true,
+  version: '0.1.0',
+  bloodVersion: '0.0.28',
+  protocolVersion: '1.0',
+  dataDir: '/tmp',
+  pid: 1234,
+  uptimeMs: 5000,
+  engines: [
+    {
+      id: 'agy_acp',
+      label: 'Antigravity CLI (ACP)',
+      binaryPath: '/usr/local/bin/agy',
+      version: '1.0.0',
+      available: true,
+      authMode: 'acp_session',
+      nightShiftAllowed: true,
+      complianceNote: 'Official unmodified agy acp',
+      complianceCode: 'agy_acp_official',
+    },
+    {
+      id: 'agy_headless',
+      label: 'Antigravity CLI (Headless)',
+      binaryPath: '/usr/local/bin/agy',
+      version: '1.0.0',
+      available: true,
+      authMode: 'cli_login',
+      nightShiftAllowed: true,
+      complianceNote: 'Official unmodified agy headless',
+      complianceCode: 'agy_headless_official',
+    },
+    {
+      id: 'claude',
+      label: 'Claude Code CLI',
+      binaryPath: '/usr/local/bin/claude',
+      version: '1.0.0',
+      available: true,
+      authMode: 'cli_login',
+      nightShiftAllowed: false,
+      complianceNote: 'Consumer CLI login detected',
+      complianceCode: 'claude_consumer_blocked',
+    },
+  ],
+};
+
+const SAMPLE_FACTORY_DETAIL: FactoryDetailResponse = {
+  factory: SAMPLE_FACTORY,
+  repo: SAMPLE_REPO,
+  cards: [SAMPLE_CARD],
+  activeRuns: [],
+  memoryRules: [SAMPLE_RULE],
+  leadMessages: [
+    { id: 'm1', factoryId: 'fac-1', role: 'lead', text: '正在处理队列任务', ts: Date.now() - 10_000 },
+  ],
+};
+
+const SAMPLE_CARD_DETAIL: CardDetailResponse = {
+  card: SAMPLE_CARD,
+  artifacts: [
+    {
+      id: 'art-1',
+      cardId: 'card-1',
+      runId: 'run-1',
+      kind: 'breaker_json',
+      filePath: '/tmp/breaker.json',
+      mimeType: 'application/json',
+      byteSize: 2048,
+      durationMs: null,
+      gatekeeperStatus: 'RISK',
+      gatekeeperNotes: null,
+      streamUrl: '/v1/artifacts/art-1/stream',
+      createdAt: Date.now() - 30_000,
+    },
+  ],
+  breakerReport: {
+    url: 'http://127.0.0.1:3000',
+    consoleErrors: [],
+    pageErrors: [],
+    failedRequests: [],
+    checks: [
+      {
+        check: 'empty_state',
+        status: 'pass',
+        detail: 'Rendered 42 elements, 512 chars text, 8 interactive controls',
+      },
+      {
+        check: 'rapid_reload',
+        status: 'pass',
+        detail: 'Survived 2 rapid reloads cleanly (textLen=512)',
+      },
+      {
+        check: 'double_click',
+        status: 'pass',
+        detail: 'No enabled button found to double-click (static/non-interactive page)',
+      },
+      {
+        check: 'viewport_resize',
+        status: 'pass',
+        detail: 'Tested 768x640, 1440x900, 1920x1080 with no major horizontal overflow',
+      },
+    ],
+    passed: true,
+    capturedAt: Date.now(),
+  },
+  diffPatch: 'diff --git a/src/auth.ts b/src/auth.ts\n@@ -1,1 +1,1 @@\n-const ok = 1;\n+const ok = 2;',
+  runs: [],
+  auditEvents: [
+    {
+      id: 'aud-1',
+      entityType: 'card',
+      entityId: 'card-1',
+      action: 'worktree_created',
+      actor: 'daemon',
+      detail: 'Created worktree at /tmp/wt',
+      ts: Date.now() - 20_000,
+    },
+  ],
+};
+
+const SAMPLE_BRIEFING: MorningBriefingResponse = {
+  autoMerged: [],
+  pendingRedlines: [SAMPLE_CARD],
+  pendingRules: [SAMPLE_RULE],
+  rejectedNoiseCount: 2,
+  generatedAt: Date.now(),
+};
+
+function seedStore(locale: Locale) {
+  setActiveLocaleRef(locale);
+  const conn = {
+    baseUrl: 'http://127.0.0.1:51234',
+    wsUrl: 'ws://127.0.0.1:51234/v1/ws',
+    token: 'tok',
+    port: 51234,
+    pid: 1234,
+  };
+  const localizedSampleRepo: Repo =
+    locale === 'en-US' ? { ...SAMPLE_REPO, name: 'Core App' } : SAMPLE_REPO;
+  const localizedFactory: Factory =
+    locale === 'en-US'
+      ? { ...SAMPLE_FACTORY, name: 'Main Build Factory', goal: 'Fix checkout layout bugs' }
+      : SAMPLE_FACTORY;
+  const localizedCard: Card =
+    locale === 'en-US' ? { ...SAMPLE_CARD, title: 'Fix auth redirect' } : SAMPLE_CARD;
+  const localizedRule: MemoryRule =
+    locale === 'en-US' ? { ...SAMPLE_RULE, ruleText: 'Run typecheck before merge' } : SAMPLE_RULE;
+
+  useFactoryStore.setState({
+    locale,
+    conn,
+    api: new SolFactoryApi(conn),
+    wsStatus: 'reconnecting',
+    connecting: false,
+    connectionError: null,
+    activeView: 'map',
+    selectedFactoryId: 'fac-1',
+    selectedCardId: 'card-1',
+    newFactoryOpen: true,
+    addRepoOpen: true,
+    themeStudioOpen: true,
+    commandPaletteOpen: true,
+    activeTheme: DEFAULT_OBSIDIAN_THEME,
+    themes: [
+      {
+        id: 'obsidian-forge-dark',
+        label: 'Obsidian Forge',
+        mode: 'dark',
+        primary: '#F97316',
+        background: '#0B0C0F',
+        passed: true,
+      },
+      {
+        id: 'daylight-studio-light',
+        label: 'Daylight Studio',
+        mode: 'light',
+        primary: '#EA580C',
+        background: '#F7F8FA',
+        passed: true,
+      },
+    ],
+    health: SAMPLE_HEALTH,
+    dashboard: {
+      ...SAMPLE_DASHBOARD,
+      repos: [localizedSampleRepo],
+      factories: [localizedFactory],
+    },
+    factoryDetail: {
+      ...SAMPLE_FACTORY_DETAIL,
+      factory: localizedFactory,
+      repo: localizedSampleRepo,
+      cards: [localizedCard],
+      memoryRules: [localizedRule],
+      leadMessages: [
+        {
+          id: 'm1',
+          factoryId: 'fac-1',
+          role: 'lead',
+          text: locale === 'en-US' ? 'Processing queued cards' : '正在处理队列任务',
+          ts: Date.now() - 10_000,
+        },
+      ],
+    },
+    cardDetail: {
+      ...SAMPLE_CARD_DETAIL,
+      card: localizedCard,
+    },
+    cardLoading: false,
+    briefing: {
+      ...SAMPLE_BRIEFING,
+      pendingRedlines: [localizedCard],
+      pendingRules: [localizedRule],
+    },
+    rules: [localizedRule],
+    redlines: {
+      pathPatterns: ['auth', 'billing'],
+      contentPatterns: ['SECRET_KEY'],
+      maxFiles: 15,
+      maxChangedLines: 800,
+    },
+    routing: {
+      routes: [
+        { role: 'lead', engine: 'agy_acp', model: 'gemini-2.5-pro', effort: 'high' },
+        { role: 'builder', engine: 'codex', model: 'codex-default', effort: 'high' },
+      ],
+    },
+    toasts: [
+      {
+        id: 't1',
+        tone: 'info',
+        title: locale === 'en-US' ? 'Action completed' : '操作已完成',
+        ts: Date.now(),
+      },
+    ],
+  });
+}
+
+function extractLeafText(root: HTMLElement): string {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const parts: string[] = [];
+  let node = walker.nextNode();
+  while (node) {
+    const val = node.nodeValue?.trim();
+    if (val) parts.push(val);
+    node = walker.nextNode();
+  }
+  return parts.join('\n');
+}
+
+function collectUnexpectedEnglishTokens(text: string): string[] {
+  const sanitized = text
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/~?\/[\w./-]+/g, ' ')
+    .replace(/\b[0-9a-f]{7,40}\b/gi, ' ')
+    .replace(/\b(gemini|claude|codex|zcode)[\w.-]*\b/gi, ' ')
+    .replace(/\b(sol\/[\w-]+)\b/gi, ' ');
+
+  const words = sanitized.match(/\b[A-Za-z]{2,}\b/g) ?? [];
+  const bad: string[] = [];
+  for (const w of words) {
+    if (ZH_ALLOWED_LATIN.has(w) || ZH_ALLOWED_LATIN.has(w.toLowerCase())) continue;
+    bad.push(w);
+  }
+  return [...new Set(bad)];
+}
+
+function collectUnexpectedCjk(text: string): string[] {
+  const stripped = text.replace(/简体中文/g, '');
+  const matches = stripped.match(/[\u4e00-\u9fff]+/g) ?? [];
+  return [...new Set(matches)];
+}
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('runtime DOM locale closure guard', () => {
+  it('renders every screen and modal in zh-CN with zero unexpected English residue', async () => {
+    seedStore('zh-CN');
+
+    const { container, getByTestId } = render(
+      <div>
+        <TopBar />
+        <IconRail />
+        <FactoryMapView />
+        <FactoryBoardView />
+        <ApprovalCinema />
+        <MorningBriefing />
+        <RuleStewardView />
+        <ComplianceSettings />
+        <AddRepoModal />
+        <NewFactoryModal />
+        <ThemeStudioModal />
+        <ConnectionScreen />
+        <CommandPalette />
+        <ToastStack />
+      </div>,
+    );
+
+    await act(async () => {
+      fireEvent.click(getByTestId('factory-info-toggle'));
+    });
+    const tabGeneralText = extractLeafText(container);
+
+    await act(async () => {
+      fireEvent.click(getByTestId('settings-tab-engines'));
+    });
+    const tabEnginesText = extractLeafText(container);
+
+    await act(async () => {
+      fireEvent.click(getByTestId('settings-tab-redlines'));
+    });
+    const tabRedlinesText = extractLeafText(container);
+
+    const combined = `${tabGeneralText}\n${tabEnginesText}\n${tabRedlinesText}`;
+    const unexpected = collectUnexpectedEnglishTokens(combined);
+    expect(unexpected).toEqual([]);
+  });
+
+  it('renders every screen and modal in en-US with zero CJK leakage (excluding 简体中文 option)', async () => {
+    seedStore('en-US');
+
+    const { container, getByTestId } = render(
+      <div>
+        <TopBar />
+        <IconRail />
+        <FactoryMapView />
+        <FactoryBoardView />
+        <ApprovalCinema />
+        <MorningBriefing />
+        <RuleStewardView />
+        <ComplianceSettings />
+        <AddRepoModal />
+        <NewFactoryModal />
+        <ThemeStudioModal />
+        <ConnectionScreen />
+        <CommandPalette />
+        <ToastStack />
+      </div>,
+    );
+
+    await act(async () => {
+      fireEvent.click(getByTestId('factory-info-toggle'));
+    });
+    const tabGeneralText = extractLeafText(container);
+
+    await act(async () => {
+      fireEvent.click(getByTestId('settings-tab-engines'));
+    });
+    const tabEnginesText = extractLeafText(container);
+
+    await act(async () => {
+      fireEvent.click(getByTestId('settings-tab-redlines'));
+    });
+    const tabRedlinesText = extractLeafText(container);
+
+    const combined = `${tabGeneralText}\n${tabEnginesText}\n${tabRedlinesText}`;
+    const cjkLeaks = collectUnexpectedCjk(combined);
+    expect(cjkLeaks).toEqual([]);
+  });
+});

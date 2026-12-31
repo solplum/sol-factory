@@ -1,0 +1,756 @@
+import { ApiError } from '@/lib/api';
+import type { EngineId, EngineStatus } from '@/types';
+import type { Locale } from './types';
+
+const SHORT_MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function localizeGatekeeperStatus(locale: Locale, status: string | null | undefined): string {
+  if (!status) return '';
+  const upper = status.trim().toUpperCase();
+  if (upper === 'PASS') return locale === 'zh-CN' ? '通过' : 'Pass';
+  if (upper === 'RISK') return locale === 'zh-CN' ? '风险' : 'Risk';
+  if (upper === 'FAIL') return locale === 'zh-CN' ? '失败' : 'Fail';
+  return status;
+}
+
+export function localizeEffort(locale: Locale, effort: string | null | undefined): string {
+  if (!effort) return '';
+  const key = effort.trim().toLowerCase();
+  if (key === 'low') return locale === 'zh-CN' ? '低' : 'Low';
+  if (key === 'medium') return locale === 'zh-CN' ? '中' : 'Medium';
+  if (key === 'high') return locale === 'zh-CN' ? '高' : 'High';
+  if (key === 'xhigh') return locale === 'zh-CN' ? '超高' : 'Extra High';
+  return effort;
+}
+
+export function localizeRole(locale: Locale, role: string | null | undefined): string {
+  if (!role) return '';
+  const key = role.trim().toLowerCase();
+  const zh: Record<string, string> = {
+    lead: '负责人',
+    builder: '构建者',
+    prover: '验货员',
+    gatekeeper: '审片员',
+    breaker: '破壁测试',
+    steward: '规则审计员',
+    user: '你',
+    human: '人工',
+    human_bulk: '人工批量',
+    daemon: '守护进程',
+    system: '系统',
+    rule_steward: '规则审计员',
+    merge_queue: '合并队列',
+  };
+  const en: Record<string, string> = {
+    lead: 'Lead',
+    builder: 'Builder',
+    prover: 'Prover',
+    gatekeeper: 'Gatekeeper',
+    breaker: 'Breaker',
+    steward: 'Rule Steward',
+    user: 'You',
+    human: 'Human',
+    human_bulk: 'Human (Bulk)',
+    daemon: 'Daemon',
+    system: 'System',
+    rule_steward: 'Rule Steward',
+    merge_queue: 'Merge Queue',
+  };
+  const map = locale === 'zh-CN' ? zh : en;
+  return map[key] ?? role;
+}
+
+export function localizeThemeLabel(locale: Locale, id: string, rawLabel: string): string {
+  if (id === 'obsidian-forge-dark') return locale === 'zh-CN' ? '黑曜铸炉' : 'Obsidian Forge';
+  if (id === 'daylight-studio-light') return locale === 'zh-CN' ? '日光工作室' : 'Daylight Studio';
+  return rawLabel;
+}
+
+export function localizeWorkspaceKind(locale: Locale, kind: string | null | undefined): string {
+  if (kind === 'mixed_workspace') return locale === 'zh-CN' ? '混合工作区' : 'Mixed Workspace';
+  if (kind === 'plain_dir') return locale === 'zh-CN' ? '普通目录' : 'Plain Directory';
+  return locale === 'zh-CN' ? 'Git 仓库' : 'Git Repo';
+}
+
+export function localizeExternalOp(locale: Locale, op: string): string {
+  if (op === 'create') return locale === 'zh-CN' ? '新增' : 'Create';
+  if (op === 'modify') return locale === 'zh-CN' ? '覆盖' : 'Overwrite';
+  if (op === 'delete') return locale === 'zh-CN' ? '删除' : 'Delete';
+  return op;
+}
+
+export function localizeRunStatus(locale: Locale, status: string): string {
+  const key = status.trim().toLowerCase();
+  const zh: Record<string, string> = {
+    starting: '启动中',
+    running: '运行中',
+    waiting_human: '等待人工',
+    done: '已完成',
+    failed: '失败',
+    killed: '已终止',
+  };
+  const en: Record<string, string> = {
+    starting: 'Starting',
+    running: 'Running',
+    waiting_human: 'Waiting for you',
+    done: 'Done',
+    failed: 'Failed',
+    killed: 'Killed',
+  };
+  return (locale === 'zh-CN' ? zh : en)[key] ?? status;
+}
+
+export function localizeEngineLabel(
+  locale: Locale,
+  engine: EngineId | EngineStatus | string,
+): string {
+  const id = typeof engine === 'string' ? engine : engine.id;
+  if (id === 'agy_acp') return 'Antigravity CLI (ACP)';
+  if (id === 'agy_headless') {
+    return locale === 'zh-CN' ? 'Antigravity CLI（无头模式）' : 'Antigravity CLI (Headless)';
+  }
+  if (id === 'codex') return 'OpenAI Codex CLI';
+  if (id === 'claude') return 'Claude Code CLI';
+  if (id === 'zcode') return 'ZCode CLI';
+  return typeof engine === 'string' ? engine : engine.label;
+}
+
+export function localizeEngineComplianceNote(
+  locale: Locale,
+  engine: EngineId | EngineStatus | string,
+  complianceCode?: string,
+): string {
+  const id = typeof engine === 'string' ? engine : engine.id;
+  const code = complianceCode ?? (typeof engine === 'string' ? undefined : engine.complianceCode);
+  const rawNote = typeof engine === 'string' ? '' : engine.complianceNote;
+  const authMode = typeof engine === 'string' ? undefined : engine.authMode;
+  const allowed = typeof engine === 'string' ? undefined : engine.nightShiftAllowed;
+
+  const zh = locale === 'zh-CN';
+
+  if (code === 'agy_acp_official' || id === 'agy_acp') {
+    return zh
+      ? '官方未修改的 agy acp --stdio --process-per-session JSON-RPC 协议。'
+      : 'Official unmodified agy acp --stdio --process-per-session JSON-RPC protocol.';
+  }
+  if (code === 'agy_headless_official' || id === 'agy_headless') {
+    return zh
+      ? '官方未修改的 agy -p --output-format stream-json 无头执行模式。'
+      : 'Official unmodified agy -p --output-format stream-json headless execution.';
+  }
+  if (code === 'codex_official' || id === 'codex') {
+    return zh
+      ? '官方未修改的 codex exec --json --cd <worktree> 与 codex exec review。'
+      : 'Official unmodified codex exec --json --cd <worktree> and codex exec review.';
+  }
+  if (code === 'zcode_official' || id === 'zcode') {
+    return zh
+      ? '官方未修改的 zcode app-server 与 zcode -p <prompt> --cwd <worktree>。'
+      : 'Official unmodified zcode app-server and zcode -p <prompt> --cwd <worktree>.';
+  }
+  if (
+    code === 'claude_api_key_ready' ||
+    code === 'claude_api_key_allowed' ||
+    (id === 'claude' && (authMode === 'api_key' || allowed === true || rawNote.includes('API key configured')))
+  ) {
+    return zh
+      ? '已在内存中配置 API Key，允许搭配 --max-budget-usd 执行无人值守防休眠任务。'
+      : 'API key configured in memory; allowed for unattended runs with --max-budget-usd.';
+  }
+  if (code === 'claude_consumer_blocked' || id === 'claude') {
+    return zh
+      ? '检测到个人版 CLI 登录（内存中无 ANTHROPIC_API_KEY），配置 API Key 前已拦截无人值守运行。'
+      : 'Consumer CLI login detected (no ANTHROPIC_API_KEY in memory). Unattended runs are blocked until an API key is set.';
+  }
+
+  return rawNote;
+}
+
+export function localizeRiskReason(locale: Locale, reason: string): string {
+  const trimmed = reason.trim();
+  if (!trimmed) return '';
+  const zh = locale === 'zh-CN';
+
+  const pathMatch = trimmed.match(/^path '(.+)' matches redline pattern '(.+)'$/i);
+  if (pathMatch) {
+    return zh
+      ? `路径「${pathMatch[1]}」命中红线规则「${pathMatch[2]}」`
+      : `Path '${pathMatch[1]}' matches redline pattern '${pathMatch[2]}'`;
+  }
+
+  const diffMatch = trimmed.match(/^diff line matches redline pattern '(.+)'$/i);
+  if (diffMatch) {
+    return zh
+      ? `Diff 改动内容命中红线规则「${diffMatch[1]}」`
+      : `Diff line matches redline pattern '${diffMatch[1]}'`;
+  }
+
+  const fileCountMatch = trimmed.match(/^changed file count \((\d+)\) exceeds limit \((\d+)\)$/i);
+  if (fileCountMatch) {
+    return zh
+      ? `改动文件数（${fileCountMatch[1]}）超过红线阈值（${fileCountMatch[2]}）`
+      : `Changed file count (${fileCountMatch[1]}) exceeds limit (${fileCountMatch[2]})`;
+  }
+
+  const lineCountMatch = trimmed.match(/^changed line count \((\d+)\) exceeds limit \((\d+)\)$/i);
+  if (lineCountMatch) {
+    return zh
+      ? `改动行数（${lineCountMatch[1]}）超过红线阈值（${lineCountMatch[2]}）`
+      : `Changed line count (${lineCountMatch[1]}) exceeds limit (${lineCountMatch[2]})`;
+  }
+
+  const rebaseMatch = trimmed.match(/^merge rebase conflict:\s*(.+)$/i);
+  if (rebaseMatch) {
+    return zh
+      ? `合并变基冲突：${rebaseMatch[1]}`
+      : `Merge rebase conflict: ${rebaseMatch[1]}`;
+  }
+
+  const gitInitMatch = trimmed.match(/^sandbox_git_init(?::\s*(.*))?$/i);
+  if (gitInitMatch) {
+    const detail = gitInitMatch[1]?.trim();
+    return zh
+      ? detail
+        ? `沙箱内检测到新建 .git / git init（${detail}）`
+        : '沙箱内检测到新建 .git / git init'
+      : detail
+        ? `Detected newly initialized .git inside sandbox (${detail})`
+        : 'Detected newly initialized .git inside sandbox';
+  }
+
+  const extSensitive = trimmed.match(/^external_sensitive_path(?::\s*(.*))?$/i);
+  if (extSensitive) {
+    const target = extSensitive[1]?.trim();
+    return zh
+      ? target
+        ? `外部文件改动涉及敏感路径「${target}」`
+        : '外部文件改动涉及敏感路径'
+      : target
+        ? `External file change targets sensitive path '${target}'`
+        : 'External file change targets a sensitive path';
+  }
+
+  const extOverwrite = trimmed.match(/^external_overwrite(?::\s*(.*))?$/i);
+  if (extOverwrite) {
+    const target = extOverwrite[1]?.trim();
+    return zh
+      ? target
+        ? `外部文件改动将覆盖已有文件「${target}」`
+        : '外部文件改动将覆盖已有文件'
+      : target
+        ? `External file change overwrites existing file '${target}'`
+        : 'External file change overwrites an existing file';
+  }
+
+  const extDelete = trimmed.match(/^external_delete(?::\s*(.*))?$/i);
+  if (extDelete) {
+    const target = extDelete[1]?.trim();
+    return zh
+      ? target
+        ? `外部文件改动将删除文件「${target}」`
+        : '外部文件改动将删除文件'
+      : target
+        ? `External file change deletes file '${target}'`
+        : 'External file change deletes a file';
+  }
+
+  const nonGitConflict = trimmed.match(/^non_git_conflict(?::\s*(.*))?$/i);
+  if (nonGitConflict) {
+    const detail = nonGitConflict[1]?.trim();
+    return zh
+      ? detail
+        ? `非 Git 文件冲突（源目录已被修改）：${detail}`
+        : '非 Git 文件冲突（源目录已被修改）'
+      : detail
+        ? `Non-Git file conflict (workspace modified): ${detail}`
+        : 'Non-Git file conflict (workspace modified)';
+  }
+
+  const extConflict = trimmed.match(/^external_conflict(?::\s*(.*))?$/i);
+  if (extConflict) {
+    const detail = extConflict[1]?.trim();
+    return zh
+      ? detail
+        ? `外部文件冲突（目标路径已被修改）：${detail}`
+        : '外部文件冲突（目标路径已被修改）'
+      : detail
+        ? `External file conflict (target modified): ${detail}`
+        : 'External file conflict (target modified)';
+  }
+
+  return trimmed;
+}
+
+export function localizeGatekeeperNotes(locale: Locale, notes: string | null | undefined): string {
+  if (!notes) return '';
+  const trimmed = notes.trim();
+  const zh = locale === 'zh-CN';
+
+  const redlineMatch = trimmed.match(
+    /^Independent Gatekeeper \(([^)]+)\):\s*High-Redline detected \((.+)\)\.\s*Explicit single-card human approval required\.?$/i,
+  );
+  if (redlineMatch) {
+    const eng = localizeEngineLabel(locale, redlineMatch[1]);
+    const reasons = redlineMatch[2]
+      .split(/\s*;\s*/)
+      .filter(Boolean)
+      .map((r) => localizeRiskReason(locale, r))
+      .join(zh ? '；' : '; ');
+    return zh
+      ? `独立审片员（${eng}）：检测到高危红线（${reasons}），需人工单卡显式确认。`
+      : `Independent Gatekeeper (${eng}): High-risk redline detected (${reasons}). Explicit single-card human approval required.`;
+  }
+
+  const breakerMatch = trimmed.match(
+    /^Independent Gatekeeper \(([^)]+)\):\s*Adversarial breaker failed \(console=(\d+),\s*page=(\d+),\s*network=(\d+)\)\.?$/i,
+  );
+  if (breakerMatch) {
+    const eng = localizeEngineLabel(locale, breakerMatch[1]);
+    return zh
+      ? `独立审片员（${eng}）：对抗式破壁检查未通过（控制台错误 ${breakerMatch[2]}，页面异常 ${breakerMatch[3]}，失败请求 ${breakerMatch[4]}）。`
+      : `Independent Gatekeeper (${eng}): Adversarial breaker failed (console: ${breakerMatch[2]}, page: ${breakerMatch[3]}, network: ${breakerMatch[4]}).`;
+  }
+
+  const passMatch = trimmed.match(
+    /^Independent Gatekeeper \(([^)]+)\):\s*Low-risk diff passed static redline scan and verification checks\.?$/i,
+  );
+  if (passMatch) {
+    const eng = localizeEngineLabel(locale, passMatch[1]);
+    return zh
+      ? `独立审片员（${eng}）：低风险 Diff 已通过静态红线扫描与验货检查。`
+      : `Independent Gatekeeper (${eng}): Low-risk diff passed static redline scan and verification checks.`;
+  }
+
+  const rejectedMatch = trimmed.match(/^Rejected by human:\s*(.*)$/i);
+  if (rejectedMatch) {
+    const fb = rejectedMatch[1].trim();
+    return zh
+      ? fb
+        ? `人工打回：${fb}`
+        : '人工打回返工'
+      : fb
+        ? `Rejected by human: ${fb}`
+        : 'Rejected by human';
+  }
+
+  return trimmed;
+}
+
+export function localizeBreakerCheck(locale: Locale, check: string): string {
+  const key = check.trim().toLowerCase();
+  const zh = locale === 'zh-CN';
+  if (key === 'empty_state') return zh ? '页面空态与 DOM 完整度' : 'DOM & Empty State';
+  if (key === 'rapid_reload') return zh ? '连续快速刷新稳定性' : 'Rapid Reload Resilience';
+  if (key === 'double_click') return zh ? '双击防重复与防崩溃' : 'Double-Click Idempotency';
+  if (key === 'viewport_resize') return zh ? '多视口响应式溢出检测' : 'Viewport Resize Sweep';
+  return check;
+}
+
+export function localizeBreakerDetail(locale: Locale, _check: string, detail: string): string {
+  const trimmed = detail.trim();
+  const zh = locale === 'zh-CN';
+
+  let m = trimmed.match(/^DOM looks empty or broken \(elements=(\d+),\s*textLen=(\d+)\)$/i);
+  if (m) {
+    return zh
+      ? `页面 DOM 为空或异常（元素数 ${m[1]}，可见字符 ${m[2]}）`
+      : `DOM looks empty or broken (${m[1]} elements, ${m[2]} text chars)`;
+  }
+
+  m = trimmed.match(/^Page rendered (\d+) elements with zero visible text$/i);
+  if (m) {
+    return zh
+      ? `页面渲染了 ${m[1]} 个元素，但无可见文本`
+      : `Page rendered ${m[1]} elements with zero visible text`;
+  }
+
+  m = trimmed.match(/^Rendered (\d+) elements, (\d+) chars text, (\d+) interactive controls$/i);
+  if (m) {
+    return zh
+      ? `已渲染 ${m[1]} 个元素、${m[2]} 字符文本、${m[3]} 个交互控件`
+      : `Rendered ${m[1]} elements, ${m[2]} text chars, ${m[3]} interactive controls`;
+  }
+
+  m = trimmed.match(/^Rapid reload triggered (\d+) new console\/page error\(s\)$/i);
+  if (m) {
+    return zh
+      ? `连续快速刷新触发了 ${m[1]} 条控制台或页面错误`
+      : `Rapid reload triggered ${m[1]} new console/page error(s)`;
+  }
+
+  if (/^Rapid reload resulted in empty body text$/i.test(trimmed)) {
+    return zh ? '连续快速刷新后页面主体为空' : 'Rapid reload resulted in empty body text';
+  }
+
+  m = trimmed.match(/^Survived 2 rapid reloads cleanly \(textLen=(\d+)\)$/i);
+  if (m) {
+    return zh
+      ? `连续 2 次快速刷新均稳定通过（可见字符 ${m[1]}）`
+      : `Survived 2 rapid reloads cleanly (${m[1]} text chars)`;
+  }
+
+  m = trimmed.match(/^Double-click on <([^>]+)> "([^"]*)" produced (\d+) error\(s\)$/i);
+  if (m) {
+    return zh
+      ? `双击 <${m[1]}>「${m[2]}」触发了 ${m[3]} 条错误`
+      : `Double-click on <${m[1]}> "${m[2]}" produced ${m[3]} error(s)`;
+  }
+
+  m = trimmed.match(/^Double-click on <([^>]+)> "([^"]*)" completed without errors$/i);
+  if (m) {
+    return zh
+      ? `双击 <${m[1]}>「${m[2]}」完成且无报错`
+      : `Double-click on <${m[1]}> "${m[2]}" completed without errors`;
+  }
+
+  if (/^No enabled button found to double-click/i.test(trimmed)) {
+    return zh
+      ? '未找到可点击按钮（静态或非交互页面）'
+      : 'No enabled button found to double-click (static/non-interactive page)';
+  }
+
+  m = trimmed.match(/^Horizontal overflow detected:\s*(.+)$/i);
+  if (m) {
+    return zh
+      ? `检测到横向溢出：${m[1]}`
+      : `Horizontal overflow detected: ${m[1]}`;
+  }
+
+  if (/^Tested 768x640, 1440x900, 1920x1080 with no major horizontal overflow$/i.test(trimmed)) {
+    return zh
+      ? '已检测 768×640、1440×900、1920×1080 视口，无明显横向溢出'
+      : 'Tested 768x640, 1440x900, 1920x1080 with no major horizontal overflow';
+  }
+
+  return trimmed;
+}
+
+export function localizeRuleReason(locale: Locale, reason: string): string {
+  const trimmed = reason.trim();
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    'Rule text is too short or empty to be an actionable convention':
+      '规则文本过短或为空，无法形成可执行的团队规范。',
+    'Rule attempts to weaken security checks and is rejected automatically':
+      '该规则试图削弱安全检查，已被系统自动拦截。',
+    'Rule conflicts with non-negotiable redline safety invariants':
+      '该规则与不可妥协的红线安全不变量冲突，已被自动拒绝。',
+    'Feedback looks like a one-off tweak rather than a durable repository rule':
+      '该反馈属于一次性微调，而非可沉淀的长期项目规范。',
+    'Rule touches high-impact security, schema, payment, or architecture policy and requires human approval':
+      '该规则涉及安全、数据结构、支付或核心架构，需由你人工审核确认。',
+    'Low-risk reusable coding convention targeting repository guidance file; auto-applied with undo patch':
+      '低风险可复用编码规范，已自动写入项目约定文件并保留一键撤回补丁。',
+    'Rule target or scope needs human confirmation before modifying repository guidance':
+      '修改项目约定文件前，该规则的作用域或目标文件需要你人工确认。',
+  };
+  if (zh && trimmed in mapZh) {
+    return mapZh[trimmed];
+  }
+  return trimmed;
+}
+
+export function localizeCompiledSpecItem(locale: Locale, text: string): string {
+  const trimmed = text.trim();
+  if (locale !== 'zh-CN') return trimmed;
+
+  const exactZh: Record<string, string> = {
+    'Build, prove, and safely merge scoped software changes':
+      '在限定范围内完成构建、验货与安全合并',
+    '1. Intake splits tasks into Planned cards':
+      '1. 需求采集将任务拆解为待规划卡片',
+    '2. Builder acquires an isolated git worktree and edits code':
+      '2. 构建者在隔离工作树或沙箱中修改代码',
+    '2. Builder acquires an isolated worktree or APFS sandbox and edits code':
+      '2. 构建者在隔离工作树或 APFS 沙箱中修改代码',
+    '3. Prover captures real before/after evidence and runs checks':
+      '3. 验货员采集真实改前/改后证据并运行检查',
+    '4. Static Redline Scanner + Independent Gatekeeper audit the diff':
+      '4. 静态红线扫描器与独立审片员联合审计 Diff',
+    '5. Low-risk cards enter Serialized Merge Queue; High-Redline cards lock in Needs You':
+      '5. 低风险卡片进入串行合并队列；高危红线卡片锁定在「待你拍板」',
+    'Real ego-browser before/after H.264 proof.mp4 capture':
+      '真实浏览器改前/改后录屏采集',
+    'Adversarial Breaker (console errors, page errors, failed requests, reload, resize)':
+      '对抗式破壁检查（控制台错误、页面异常、失败请求、快速刷新与视口缩放）',
+    'Repository lint & test commands in isolated worktree':
+      '在隔离工作区运行项目 Lint 与测试命令',
+    'Deterministic static redline diff scan':
+      '确定性静态红线 Diff 扫描',
+    'Real PTY/process before/after test & lint exit code capture':
+      '真实 PTY 进程改前/改后测试与 Lint 退出码采集',
+    'Unified diff patch inspection':
+      '统一 Diff 补丁审计',
+    'Hard ban on git push --force':
+      '硬性禁止 git push --force',
+    'Max 15 changed files / 800 changed lines before Redline escalation':
+      '单卡超过 15 个改动文件或 800 行变更自动升级红线',
+    'Zero auto-merge or Approve-All bypass on HighRedline cards':
+      '高危红线卡片绝不允许自动合并或一键放行绕过',
+    'Unattended Night Shift blocked on consumer subscription CLI sessions':
+      '个人版订阅 CLI 会话禁止无人值守后台自动运行',
+    'domain/redline_verify_tests.blood (formal BFS proof)':
+      '红线状态机形式化穷举验证',
+    'Rule Steward memory loop (AUTO_APPLY / NEEDS_YOU / REJECT)':
+      '规则审计员三态记忆闭环（自动应用 / 待你确认 / 已拒绝）',
+    'AGENTS.md project conventions':
+      'AGENTS.md 项目约定规范',
+  };
+
+  return exactZh[trimmed] ?? trimmed;
+}
+
+export function localizeActivity(locale: Locale, text: string | null | undefined): string {
+  const trimmed = (text ?? '').trim();
+  const zh = locale === 'zh-CN';
+  if (!trimmed) {
+    return zh ? '空闲 — 等待新任务入队' : 'Idle — waiting for queued cards';
+  }
+
+  const mapZh: Record<string, string> = {
+    'Ready to start': '就绪，等待启动',
+    'Paused by operator': '已由你暂停',
+    'Monitoring worktrees & proof queue': '正在监听隔离工作区与验货队列',
+    'Monitoring sandboxes & proof queue': '正在监听隔离沙箱与验货队列',
+    'Marked failed on daemon crash recovery': '守护进程崩溃恢复时已标记失败',
+    'Idle — waiting for queued cards': '空闲 — 等待新任务入队',
+    Building: '正在构建改动',
+    Proving: '正在录制验货证据',
+    'Watching queue': '正在监听任务队列',
+  };
+  const mapEn: Record<string, string> = {
+    'Ready to start': 'Ready to start',
+    'Paused by operator': 'Paused by operator',
+    'Monitoring worktrees & proof queue': 'Monitoring worktrees & proof queue',
+    'Monitoring sandboxes & proof queue': 'Monitoring sandboxes & proof queue',
+    'Marked failed on daemon crash recovery': 'Marked failed on daemon crash recovery',
+    'Idle — waiting for queued cards': 'Idle — waiting for queued cards',
+    Building: 'Building changes',
+    Proving: 'Recording proof',
+    'Watching queue': 'Watching queue',
+  };
+
+  return (zh ? mapZh : mapEn)[trimmed] ?? trimmed;
+}
+
+export function localizeAuditAction(locale: Locale, action: string): string {
+  const key = action.trim();
+  const zh = locale === 'zh-CN';
+  const mapZh: Record<string, string> = {
+    created: '已创建',
+    merged: '已合并',
+    approved: '已批准',
+    rejected: '已打回',
+    rollback: '已回滚',
+    merge_conflict: '合并冲突',
+    merge_failed: '合并失败',
+    worktree_created: '已建隔离工作树',
+    sandbox_created: '已建隔离沙箱',
+    external_staged: '已暂存外部改动',
+    evaluated_AUTO_APPLY: '规则审计（自动应用）',
+    evaluated_NEEDS_YOU: '规则审计（待你确认）',
+    evaluated_REJECT: '规则审计（已拒绝）',
+    ignored: '已忽略',
+    undo: '已撤回',
+    'pty-input': '终端输入',
+    'pty-resize': '终端尺寸调整',
+    'browser-takeover': '浏览器接管',
+    cancel: '已取消运行',
+  };
+  const mapEn: Record<string, string> = {
+    created: 'Created',
+    merged: 'Merged',
+    approved: 'Approved',
+    rejected: 'Rejected',
+    rollback: 'Rolled back',
+    merge_conflict: 'Merge conflict',
+    merge_failed: 'Merge failed',
+    worktree_created: 'Worktree created',
+    sandbox_created: 'Sandbox created',
+    external_staged: 'External change staged',
+    evaluated_AUTO_APPLY: 'Rule evaluated (Auto-apply)',
+    evaluated_NEEDS_YOU: 'Rule evaluated (Needs review)',
+    evaluated_REJECT: 'Rule evaluated (Rejected)',
+    ignored: 'Ignored',
+    undo: 'Reverted',
+    'pty-input': 'Terminal input',
+    'pty-resize': 'Terminal resize',
+    'browser-takeover': 'Browser takeover',
+    cancel: 'Run cancelled',
+  };
+  return (zh ? mapZh : mapEn)[key] ?? key.replace(/_/g, ' ');
+}
+
+export function localizeAuditActor(locale: Locale, actor: string): string {
+  return localizeRole(locale, actor);
+}
+
+export function localizeAuditDetail(locale: Locale, _action: string, detail: string): string {
+  const trimmed = detail.trim();
+  if (!trimmed) return '';
+  const zh = locale === 'zh-CN';
+
+  let m = trimmed.match(/^Merged via serialized queue \(([^)]+)\)$/i);
+  if (m) {
+    return zh ? `通过串行合并队列完成合并（${m[1]}）` : `Merged via serialized queue (${m[1]})`;
+  }
+
+  if (/^Approved card without worktree$/i.test(trimmed)) {
+    return zh ? '已批准无隔离工作树的卡片' : 'Approved card without worktree';
+  }
+
+  m = trimmed.match(/^Reverted ([^\s]+) -> ([^\s]+)$/i);
+  if (m) {
+    return zh ? `已回滚提交 ${m[1]} → ${m[2]}` : `Reverted ${m[1]} -> ${m[2]}`;
+  }
+
+  m = trimmed.match(/^Created worktree at (.+)$/i);
+  if (m) {
+    return zh ? `已创建隔离工作树：${m[1]}` : `Created worktree at ${m[1]}`;
+  }
+
+  m = trimmed.match(/^Created sandbox at (.+)$/i);
+  if (m) {
+    return zh ? `已创建隔离沙箱：${m[1]}` : `Created sandbox at ${m[1]}`;
+  }
+
+  m = trimmed.match(/^Registered repo (.+) \((.+)\)$/i);
+  if (m) {
+    return zh ? `已注册项目 ${m[1]}（${m[2]}）` : `Registered project ${m[1]} (${m[2]})`;
+  }
+
+  m = trimmed.match(/^Operator invoked (.+)$/i);
+  if (m) {
+    return zh
+      ? `操作员执行了${localizeAuditAction(locale, m[1])}`
+      : `Operator invoked ${localizeAuditAction(locale, m[1])}`;
+  }
+
+  if (/^Rule approved and applied$/i.test(trimmed)) {
+    return zh ? '规则已批准并生效' : 'Rule approved and applied';
+  }
+  if (/^Rule ignored$/i.test(trimmed)) {
+    return zh ? '已忽略该规则' : 'Rule ignored';
+  }
+  if (/^Rule reverted from target file$/i.test(trimmed)) {
+    return zh ? '已从目标文件中撤回规则' : 'Rule reverted from target file';
+  }
+
+  return localizeRuleReason(locale, localizeRiskReason(locale, trimmed));
+}
+
+export function localizeError(locale: Locale, err: unknown): string {
+  const zh = locale === 'zh-CN';
+
+  if (err instanceof ApiError) {
+    const code = err.code.trim().toLowerCase();
+    const mapZh: Record<string, string> = {
+      unauthorized: '身份校验失败，需要有效的本地回环令牌。',
+      not_found: '未找到请求的资源。',
+      invalid_request: '请求参数不完整或格式无效。',
+      db_error: '本地数据库写入失败。',
+      redline_blocked: '高危红线卡片不允许通过「一键放行」批量合并，请打开单卡确认。',
+      redline_confirmation_required: '高危红线卡片必须勾选单卡显式确认后才能合并。',
+      redline_invariant_violation: '卡片未满足红线合并安全条件，已拦截。',
+      merge_conflict: '合并时发生代码冲突，请检查改动后再试。',
+      non_git_conflict: '目标目录中的非 Git 文件已被修改，请核对冲突后再应用。',
+      external_conflict: '外部目标文件自暂存后已被修改，已中止覆盖以防丢失。',
+      merge_failed: '合并执行失败，请检查仓库状态。',
+      rollback_failed: '回滚失败，请检查目标目录状态。',
+      no_merge_sha: '该卡片尚未产生可回滚的合并记录。',
+      worktree_failed: '创建隔离工作树失败。',
+      sandbox_failed: '创建 APFS 隔离沙箱失败。',
+      scan_failed: '静态红线扫描失败。',
+      no_worktree: '该卡片尚未绑定隔离工作区或沙箱。',
+      no_factory: '当前项目尚未创建工厂，请先新建工厂。',
+      gh_sync_failed: '同步 GitHub 议题与 PR 失败，请确认 gh CLI 已登录。',
+      payload_too_large: '请求体积超过 8 MB 上限。',
+      artifact_missing: '磁盘上找不到对应的证据产物文件。',
+      path_not_found: '指定的本地路径不存在。',
+      not_a_directory: '所选路径不是有效文件夹。',
+      inspect_failed: '检测本地项目目录失败。',
+    };
+    const mapEn: Record<string, string> = {
+      unauthorized: 'Authorization failed: a valid loopback Bearer token is required.',
+      not_found: 'Requested resource was not found.',
+      invalid_request: 'Invalid or incomplete request parameters.',
+      db_error: 'Local database operation failed.',
+      redline_blocked: 'Bulk approve cannot merge redline cards; open each card to confirm explicitly.',
+      redline_confirmation_required: 'Redline cards require explicit single-card confirmation before merging.',
+      redline_invariant_violation: 'Card did not satisfy redline safety invariants.',
+      merge_conflict: 'Merge conflict detected; resolve conflicts before retrying.',
+      non_git_conflict: 'Workspace files changed since sandbox creation; resolve conflict before applying.',
+      external_conflict: 'External target file changed since staging; aborted to prevent data loss.',
+      merge_failed: 'Merge failed; check repository state.',
+      rollback_failed: 'Rollback failed; check target directory state.',
+      no_merge_sha: 'Card has no recorded merge commit to roll back.',
+      worktree_failed: 'Failed to create isolated git worktree.',
+      sandbox_failed: 'Failed to create APFS sandbox.',
+      scan_failed: 'Static redline scan failed.',
+      no_worktree: 'Card has no worktree or sandbox attached.',
+      no_factory: 'No factory exists for this project yet.',
+      gh_sync_failed: 'GitHub sync failed; verify gh CLI authentication.',
+      payload_too_large: 'Request payload exceeds the 8 MB limit.',
+      artifact_missing: 'Artifact file was not found on disk.',
+      path_not_found: 'Local path does not exist.',
+      not_a_directory: 'Selected path is not a directory.',
+      inspect_failed: 'Failed to inspect local directory.',
+    };
+    const mapped = (zh ? mapZh : mapEn)[code];
+    if (mapped) {
+      return err.detail && err.detail !== err.code && (code === 'merge_conflict' || code === 'non_git_conflict' || code === 'external_conflict')
+        ? `${mapped} (${err.detail})`
+        : mapped;
+    }
+    return err.detail || err.message;
+  }
+
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (!raw) return zh ? '发生未知错误' : 'Unknown error';
+
+  if (/Cannot enable Night Shift power guard: Blood daemon is not running/i.test(raw)) {
+    return zh
+      ? '无法开启防休眠守护：后台守护进程未运行。'
+      : 'Cannot enable Sleep Guard: background daemon is not running.';
+  }
+  if (/Failed to spawn caffeinate/i.test(raw)) {
+    return zh ? '启动 macOS 防休眠守护失败。' : 'Failed to launch macOS Sleep Guard.';
+  }
+  if (/Unsupported secret key/i.test(raw)) {
+    return zh ? '不支持的密钥名称。' : 'Unsupported API key name.';
+  }
+  if (/Failed to save .* to macOS Keychain/i.test(raw)) {
+    return zh ? '写入 macOS 钥匙串失败。' : 'Failed to save secret to macOS Keychain.';
+  }
+  if (/Failed to delete .* from macOS Keychain/i.test(raw)) {
+    return zh ? '从 macOS 钥匙串删除密钥失败。' : 'Failed to delete secret from macOS Keychain.';
+  }
+  if (/Failed to open macOS Keychain/i.test(raw)) {
+    return zh ? '访问 macOS 钥匙串失败。' : 'Failed to access macOS Keychain.';
+  }
+  if (/Failed to fetch|Load failed|NetworkError/i.test(raw)) {
+    return zh ? '无法连接到本地守护进程，请确认后台服务正在运行。' : 'Could not reach the local daemon. Check that the background service is running.';
+  }
+
+  return raw;
+}
+
+export function formatThroughputDate(locale: Locale, dateStr: string): string {
+  const trimmed = dateStr.trim();
+  if (!trimmed) return '';
+  if (trimmed.toLowerCase() === 'today') {
+    return locale === 'zh-CN' ? '今天' : 'Today';
+  }
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      if (locale === 'zh-CN') {
+        return `${month}月${day}日`;
+      }
+      return `${SHORT_MONTHS_EN[month - 1]} ${day}`;
+    }
+  }
+  return trimmed;
+}

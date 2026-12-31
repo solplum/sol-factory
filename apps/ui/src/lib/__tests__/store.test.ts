@@ -1,10 +1,49 @@
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    rows = 24;
+    cols = 80;
+    loadAddon() {}
+    open() {}
+    onData() {
+      return { dispose() {} };
+    }
+    reset() {}
+    write() {}
+    writeln() {}
+    dispose() {}
+  },
+}));
+
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}));
 import {
+  TOAST_DURATION_MS,
+  TOAST_ERROR_DURATION_MS,
   applyWsEnvelopeToDashboard,
   applyWsEnvelopeToFactoryDetail,
   moveCardInList,
+  shouldDispatchNativeNotification,
   upsertCardInList,
+  useFactoryStore,
 } from '@/store/factoryStore';
+import {
+  ApprovalCinema,
+  buildReviewQueue,
+  canShortcutApproveCard,
+} from '@/components/ApprovalCinema';
+import {
+  FactoryMapView,
+  getRollbackRateColor,
+  shouldShowMiniThroughputChart,
+} from '@/components/FactoryMapView';
+import { IconRail } from '@/components/IconRail';
 import { resolveCompareMode } from '@/components/SyncedVideoCompare';
 import { diffStats, parseUnifiedDiff, tokenizeCodeLine } from '@/lib/diff';
 import type { Card, DashboardResponse, FactoryDetailResponse } from '@/types';
@@ -166,5 +205,164 @@ describe('SyncedVideoCompare & diff utilities', () => {
     const tokens = tokenizeCodeLine('const x = "hello"; // note');
     expect(tokens.some((t) => t.colorVar === 'var(--syntax-keyword)' && t.text === 'const')).toBe(true);
     expect(tokens.some((t) => t.colorVar === 'var(--syntax-string)' && t.text === '"hello"')).toBe(true);
+  });
+});
+
+describe('UI UX invariants: rapid-review queue, safe shortcuts, toast policy, KPI & empty states', () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('enforces max-1 toast replacement and 2.8s normal / 6s error auto-dismiss timers', () => {
+    vi.useFakeTimers();
+    useFactoryStore.setState({ toasts: [] });
+
+    useFactoryStore.getState().pushToast({ tone: 'info', title: 'First' });
+    expect(useFactoryStore.getState().toasts).toHaveLength(1);
+    expect(useFactoryStore.getState().toasts[0].title).toBe('First');
+
+    useFactoryStore.getState().pushToast({ tone: 'success', title: 'Second' });
+    expect(useFactoryStore.getState().toasts).toHaveLength(1);
+    expect(useFactoryStore.getState().toasts[0].title).toBe('Second');
+
+    vi.advanceTimersByTime(TOAST_DURATION_MS - 10);
+    expect(useFactoryStore.getState().toasts).toHaveLength(1);
+    vi.advanceTimersByTime(20);
+    expect(useFactoryStore.getState().toasts).toHaveLength(0);
+
+    useFactoryStore.getState().pushToast({ tone: 'error', title: 'Error toast' });
+    vi.advanceTimersByTime(TOAST_DURATION_MS + 100);
+    expect(useFactoryStore.getState().toasts).toHaveLength(1);
+    vi.advanceTimersByTime(TOAST_ERROR_DURATION_MS - TOAST_DURATION_MS);
+    expect(useFactoryStore.getState().toasts).toHaveLength(0);
+  });
+
+  it('gates native notifications strictly to unfocused window + (redline or 0->1 transition)', () => {
+    expect(shouldDispatchNativeNotification({ isFocused: true, isRedline: true, prevNeedsYou: 0 })).toBe(false);
+    expect(shouldDispatchNativeNotification({ isFocused: false, isRedline: false, prevNeedsYou: 0 })).toBe(true);
+    expect(shouldDispatchNativeNotification({ isFocused: false, isRedline: false, prevNeedsYou: 2 })).toBe(false);
+    expect(shouldDispatchNativeNotification({ isFocused: false, isRedline: true, prevNeedsYou: 3 })).toBe(true);
+  });
+
+  it('enforces rollback rate color thresholds and >=3 merge days mini-chart threshold', () => {
+    expect(getRollbackRateColor(0)).toBe('var(--color-success)');
+    expect(getRollbackRateColor(12.5)).toBe('var(--color-warning)');
+    expect(getRollbackRateColor(20)).toBe('var(--color-redline)');
+    expect(getRollbackRateColor(45)).toBe('var(--color-redline)');
+
+    expect(
+      shouldShowMiniThroughputChart([
+        { date: '2026-12-29', label: '2026-12-29', count: 1 },
+        { date: '2026-12-30', label: '2026-12-30', count: 0 },
+        { date: '2026-12-31', label: '2026-12-31', count: 2 },
+      ]),
+    ).toBe(false);
+
+    expect(
+      shouldShowMiniThroughputChart([
+        { date: '2026-12-29', label: '2026-12-29', count: 1 },
+        { date: '2026-12-30', label: '2026-12-30', count: 1 },
+        { date: '2026-12-31', label: '2026-12-31', count: 2 },
+      ]),
+    ).toBe(true);
+  });
+
+  it('renders 0-project onboarding CTA and disables Board icon when 0 factories exist', () => {
+    useFactoryStore.setState({
+      dashboard: {
+        mergedTotal: 0,
+        mergedThisMonth: 0,
+        rollbackRatePct: 0,
+        throughputSeries: [],
+        repos: [],
+        factories: [],
+        leadBots: [],
+        workingCount: 0,
+        needsYouCount: 0,
+        redlineCount: 0,
+        totalAgents: 0,
+        brainAssets: [],
+      },
+      activeView: 'map',
+    });
+
+    const { getByTestId } = render(
+      createElement('div', null, createElement(IconRail), createElement(FactoryMapView)),
+    );
+
+    expect(getByTestId('empty-projects-onboarding')).toBeInTheDocument();
+    expect(getByTestId('empty-add-project-cta')).toBeInTheDocument();
+    expect(getByTestId('rail-board')).toBeDisabled();
+  });
+
+  it('rapid-review queue builds needs_you queue and ⌘↵ approves low-risk only (strictly NO-OP on high_redline)', async () => {
+    const lowCard: Card = { ...BASE_CARD, id: 'c-low', columnState: 'needs_you', riskLevel: 'low' };
+    const redCard: Card = {
+      ...BASE_CARD,
+      id: 'c-red',
+      columnState: 'needs_you',
+      riskLevel: 'high_redline',
+      riskReasons: ["path 'auth.ts' matches redline pattern 'auth'"],
+    };
+
+    expect(canShortcutApproveCard(lowCard)).toBe(true);
+    expect(canShortcutApproveCard(redCard)).toBe(false);
+    expect(canShortcutApproveCard({ ...lowCard, columnState: 'building' })).toBe(false);
+
+    const queue = buildReviewQueue(
+      'board',
+      { ...BASE_DETAIL, cards: [lowCard, redCard, { ...BASE_CARD, id: 'c-merged', columnState: 'merged' }] },
+      null,
+      'c-low',
+    );
+    expect(queue).toEqual(['c-low', 'c-red']);
+
+    const approveSpy = vi.fn().mockResolvedValue(undefined);
+    const openSpy = vi.fn().mockResolvedValue(undefined);
+
+    // 1. Redline card: ⌘↵ must strictly NO-OP
+    useFactoryStore.setState({
+      activeView: 'board',
+      factoryDetail: { ...BASE_DETAIL, cards: [lowCard, redCard] },
+      selectedCardId: 'c-red',
+      cardDetail: {
+        card: redCard,
+        artifacts: [],
+        breakerReport: null,
+        diffPatch: '',
+        runs: [],
+        auditEvents: [],
+      },
+      cardLoading: false,
+      approveCard: approveSpy,
+      openCard: openSpy,
+    });
+
+    const { rerender } = render(createElement(ApprovalCinema));
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+    });
+    expect(approveSpy).not.toHaveBeenCalled();
+
+    // 2. Low-risk card: ⌘↵ triggers approveCard(id, false)
+    useFactoryStore.setState({
+      selectedCardId: 'c-low',
+      cardDetail: {
+        card: lowCard,
+        artifacts: [],
+        breakerReport: null,
+        diffPatch: '',
+        runs: [],
+        auditEvents: [],
+      },
+    });
+    rerender(createElement(ApprovalCinema));
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+    });
+    expect(approveSpy).toHaveBeenCalledTimes(1);
+    expect(approveSpy).toHaveBeenCalledWith('c-low', false);
   });
 });

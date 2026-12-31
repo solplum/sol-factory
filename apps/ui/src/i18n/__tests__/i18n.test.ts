@@ -6,11 +6,30 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DICTIONARIES,
   LOCALE_STORAGE_KEY,
+  formatThroughputDate,
+  localizeActivity,
+  localizeAuditAction,
+  localizeAuditActor,
+  localizeAuditDetail,
+  localizeBreakerCheck,
+  localizeBreakerDetail,
+  localizeCompiledSpecItem,
+  localizeEffort,
+  localizeEngineComplianceNote,
+  localizeEngineLabel,
+  localizeError,
+  localizeGatekeeperNotes,
+  localizeGatekeeperStatus,
+  localizeRiskReason,
+  localizeRole,
+  localizeRuleReason,
+  localizeThemeLabel,
   setActiveLocaleRef,
   tCurrent,
   translate,
   type MessageKey,
 } from '@/i18n';
+import { ApiError } from '@/lib/api';
 import { computeThroughputMultiplier, formatRelativeTime } from '@/lib/format';
 import { useFactoryStore } from '@/store/factoryStore';
 
@@ -19,17 +38,10 @@ const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 const ALLOWED_JSX_TEXT = new Set([
   'Sol Software Factory',
   '⌘K',
-  'ESC',
-  'H.264 206',
   'sol-factory-daemon',
   '~/.sol-factory/themes/',
   'AGENTS.md',
-  'autoCommit',
-  'autoPush',
-  'openPr',
   '⇄',
-  '中',
-  'EN',
 ]);
 
 const ALLOWED_ATTR_LITERALS = new Set([
@@ -105,6 +117,53 @@ describe('i18n dictionaries', () => {
     expect(formatRelativeTime(Date.now() - 2_000, 'zh-CN')).toBe('刚刚');
     expect(computeThroughputMultiplier([{ count: 2 }, { count: 4 }], 'en-US')).toBe('3.0/d');
     expect(computeThroughputMultiplier([{ count: 2 }, { count: 4 }], 'zh-CN')).toBe('3.0/天');
+  });
+
+  it('localizes semantic backend records, codes, and ISO throughput dates across both locales', () => {
+    expect(localizeGatekeeperStatus('zh-CN', 'PASS')).toBe('通过');
+    expect(localizeGatekeeperStatus('en-US', 'RISK')).toBe('Risk');
+    expect(localizeEffort('zh-CN', 'xhigh')).toBe('超高');
+    expect(localizeEffort('en-US', 'medium')).toBe('Medium');
+    expect(localizeRole('zh-CN', 'Gatekeeper')).toBe('审片员');
+    expect(localizeRole('en-US', 'merge_queue')).toBe('Merge Queue');
+    expect(localizeThemeLabel('zh-CN', 'obsidian-forge-dark', 'Obsidian Forge')).toBe('黑曜铸炉');
+    expect(localizeThemeLabel('zh-CN', 'daylight-studio-light', 'Daylight Studio')).toBe('日光工作室');
+    expect(localizeThemeLabel('zh-CN', 'custom-neon', 'Neon Mint')).toBe('Neon Mint');
+    expect(localizeEngineLabel('zh-CN', 'agy_headless')).toBe('Antigravity CLI（无头模式）');
+    expect(localizeEngineComplianceNote('zh-CN', 'claude', 'claude_consumer_blocked')).toContain('个人版');
+    expect(localizeEngineComplianceNote('zh-CN', 'claude', 'claude_api_key_ready')).toContain('API Key');
+    expect(localizeRiskReason('zh-CN', "path 'src/auth.ts' matches redline pattern 'auth'")).toContain('src/auth.ts');
+    expect(localizeRiskReason('zh-CN', 'sandbox_git_init:nested/.git')).toContain('git init');
+    expect(localizeRiskReason('zh-CN', 'external_sensitive_path:~/.ssh/config')).toContain('敏感路径');
+    expect(localizeRiskReason('zh-CN', 'external_overwrite:/tmp/a.txt')).toContain('覆盖');
+    expect(localizeRiskReason('zh-CN', 'external_delete:/tmp/b.txt')).toContain('删除');
+    expect(localizeRiskReason('zh-CN', 'non_git_conflict:notes.md')).toContain('非 Git 文件冲突');
+    expect(localizeRiskReason('zh-CN', 'external_conflict:/tmp/c.txt')).toContain('外部文件冲突');
+    expect(
+      localizeGatekeeperNotes(
+        'zh-CN',
+        "Independent Gatekeeper (claude): High-Redline detected (path 'billing.ts' matches redline pattern 'billing'). Explicit single-card human approval required.",
+      ),
+    ).toContain('独立审片员');
+    expect(localizeBreakerCheck('zh-CN', 'rapid_reload')).toBe('连续快速刷新稳定性');
+    expect(
+      localizeBreakerDetail('zh-CN', 'rapid_reload', 'Survived 2 rapid reloads cleanly (textLen=420)'),
+    ).toContain('连续 2 次快速刷新');
+    expect(
+      localizeRuleReason(
+        'zh-CN',
+        'Low-risk reusable coding convention targeting repository guidance file; auto-applied with undo patch',
+      ),
+    ).toContain('低风险可复用编码规范');
+    expect(localizeCompiledSpecItem('zh-CN', 'Hard ban on git push --force')).toContain('硬性禁止');
+    expect(localizeActivity('zh-CN', 'Monitoring worktrees & proof queue')).toContain('正在监听');
+    expect(localizeAuditAction('zh-CN', 'worktree_created')).toBe('已建隔离工作树');
+    expect(localizeAuditActor('zh-CN', 'human_bulk')).toBe('人工批量');
+    expect(localizeAuditDetail('zh-CN', 'merged', 'Merged via serialized queue (abc1234)')).toContain('abc1234');
+    expect(localizeError('zh-CN', new ApiError(403, '/v1/cards/c1/approve', 'msg', 'redline_confirmation_required'))).toContain('单卡显式确认');
+    expect(formatThroughputDate('zh-CN', '2026-12-31')).toBe('12月31日');
+    expect(formatThroughputDate('en-US', '2026-12-31')).toBe('Dec 31');
+    expect(formatThroughputDate('zh-CN', 'Today')).toBe('今天');
   });
 });
 

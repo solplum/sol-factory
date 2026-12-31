@@ -78,6 +78,9 @@ export function themeToCssVariables(theme: LoadedTheme): Record<string, string> 
     '--bg-elevated': isLight
       ? `color-mix(in srgb, ${s.card} 96%, white 4%)`
       : `color-mix(in srgb, ${s.card} 88%, white 12%)`,
+    '--bg-surface-subtle': isLight ? '#EEF1F6' : '#181C24',
+    '--bg-pill': isLight ? 'rgba(15,23,42,0.07)' : 'rgba(255,255,255,0.08)',
+    '--bg-pill-hover': isLight ? 'rgba(15,23,42,0.12)' : 'rgba(255,255,255,0.14)',
     '--border-subtle': s.border,
     '--border-card': s.cardBorder,
     '--needs-you-bg': s.needsYouBg,
@@ -87,6 +90,8 @@ export function themeToCssVariables(theme: LoadedTheme): Record<string, string> 
     '--color-warning': s.warning,
     '--color-link': s.link,
     '--bg-terminal': s.terminalBg,
+    '--text-terminal': '#F2F3F5',
+    '--text-terminal-muted': '#9CA3AF',
     '--color-glow': s.glow,
     '--syntax-comment': syn.comment,
     '--syntax-keyword': syn.keyword,

@@ -10,8 +10,8 @@ interface BotAvatarProps {
 }
 
 const BOT_COLORS: Record<string, string> = {
-  daifuku: '#F97316',
-  crumb: '#F59E0B',
+  daifuku: '#F59E0B',
+  crumb: '#F97316',
   matcha: '#22C55E',
   gyoza: '#38BDF8',
   katsu: '#A78BFA',
@@ -37,7 +37,7 @@ export const BotAvatar = memo(function BotAvatar({
 }: BotAvatarProps) {
   const key = name.trim().toLowerCase();
   const accent = color || BOT_COLORS[key] || hashColor(key);
-  const ringColor = needsYou ? 'var(--accent-primary)' : active ? 'var(--color-success)' : 'rgba(255,255,255,0.12)';
+  const ringColor = needsYou ? 'var(--accent-primary)' : active ? 'var(--color-success)' : 'var(--border-card)';
 
   const eyeVariant =
     key === 'daifuku'

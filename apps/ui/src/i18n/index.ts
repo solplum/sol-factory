@@ -4,6 +4,29 @@ import { LOCALE_STORAGE_KEY, type Locale, type MessageParams } from './types';
 
 export type { Locale, MessageKey, MessageParams };
 export { LOCALE_STORAGE_KEY, SUPPORTED_LOCALES } from './types';
+export {
+  formatThroughputDate,
+  localizeActivity,
+  localizeAuditAction,
+  localizeAuditActor,
+  localizeAuditDetail,
+  localizeBreakerCheck,
+  localizeBreakerDetail,
+  localizeCompiledSpecItem,
+  localizeEffort,
+  localizeEngineComplianceNote,
+  localizeEngineLabel,
+  localizeError,
+  localizeExternalOp,
+  localizeGatekeeperNotes,
+  localizeGatekeeperStatus,
+  localizeRiskReason,
+  localizeRole,
+  localizeRuleReason,
+  localizeRunStatus,
+  localizeThemeLabel,
+  localizeWorkspaceKind,
+} from './semantic';
 
 export const DICTIONARIES: Record<Locale, Record<MessageKey, string>> = {
   'en-US': enUS,
@@ -137,10 +160,6 @@ export function localizeAuthMode(locale: Locale, value: string): string {
 
 export function localizePane(locale: Locale, value: string): string {
   return localizeEnum(locale, 'enum.pane', value);
-}
-
-export function localizeRole(locale: Locale, value: string): string {
-  return localizeEnum(locale, 'enum.role', value);
 }
 
 export function localizeThemeMode(locale: Locale, value: string): string {

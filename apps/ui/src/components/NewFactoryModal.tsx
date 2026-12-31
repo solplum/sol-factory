@@ -11,7 +11,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { localizePreset } from '@/i18n';
+import {
+  localizeCompiledSpecItem,
+  localizeEffort,
+  localizeEngineLabel,
+  localizeError,
+  localizePreset,
+  localizeRole,
+} from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { CompiledFactorySpec, FactoryPreset } from '@/types';
@@ -66,7 +73,7 @@ export function NewFactoryModal() {
       pushToast({
         tone: 'error',
         title: t('toast.compileFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(locale, err),
       });
     } finally {
       setCompiling(false);
@@ -82,6 +89,7 @@ export function NewFactoryModal() {
         name: name.trim() || t('newFactory.defaultName'),
         preset,
         leadName: leadName.trim() || 'Daifuku',
+        leadAvatar: (leadName.trim() || 'Daifuku').toLowerCase(),
         goal: compiled.goal,
         spec: compiled,
       });
@@ -91,7 +99,7 @@ export function NewFactoryModal() {
       pushToast({
         tone: 'error',
         title: t('toast.startFactoryFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(locale, err),
       });
     } finally {
       setStarting(false);
@@ -100,16 +108,39 @@ export function NewFactoryModal() {
 
   const boxes = compiled
     ? [
-        { title: t('newFactory.box.goal'), icon: Target, items: [compiled.goal] },
+        {
+          title: t('newFactory.box.goal'),
+          icon: Target,
+          items: [localizeCompiledSpecItem(locale, compiled.goal)],
+        },
         {
           title: t('newFactory.box.roles'),
           icon: Users,
-          items: compiled.roles.map((r) => `${r.roleName} (${r.engine} · ${r.effort})`),
+          items: compiled.roles.map(
+            (r) =>
+              `${localizeRole(locale, r.roleName)} (${localizeEngineLabel(locale, r.engine)} · ${localizeEffort(locale, r.effort)})`,
+          ),
         },
-        { title: t('newFactory.box.workflow'), icon: GitBranch, items: compiled.workflow },
-        { title: t('newFactory.box.checks'), icon: CheckCircle2, items: compiled.checks },
-        { title: t('newFactory.box.limits'), icon: Shield, items: compiled.limits },
-        { title: t('newFactory.box.brain'), icon: Brain, items: compiled.brain },
+        {
+          title: t('newFactory.box.workflow'),
+          icon: GitBranch,
+          items: compiled.workflow.map((line) => localizeCompiledSpecItem(locale, line)),
+        },
+        {
+          title: t('newFactory.box.checks'),
+          icon: CheckCircle2,
+          items: compiled.checks.map((line) => localizeCompiledSpecItem(locale, line)),
+        },
+        {
+          title: t('newFactory.box.limits'),
+          icon: Shield,
+          items: compiled.limits.map((line) => localizeCompiledSpecItem(locale, line)),
+        },
+        {
+          title: t('newFactory.box.brain'),
+          icon: Brain,
+          items: compiled.brain.map((line) => localizeCompiledSpecItem(locale, line)),
+        },
       ]
     : [];
 
@@ -160,7 +191,7 @@ export function NewFactoryModal() {
                     <select
                       value={effectiveRepoId}
                       onChange={(e) => setRepoId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none"
                     >
                       {dashboard?.repos.length ? (
                         dashboard.repos.map((r) => (
@@ -181,7 +212,7 @@ export function NewFactoryModal() {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder={t('newFactory.factoryNamePlaceholder')}
-                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                     />
                   </label>
 
@@ -190,7 +221,7 @@ export function NewFactoryModal() {
                     <select
                       value={leadName}
                       onChange={(e) => setLeadName(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-2.5 py-2 text-xs text-[var(--text-primary)] outline-none"
                     >
                       {['Daifuku', 'Crumb', 'Matcha', 'Gyoza', 'Katsu'].map((b) => (
                         <option key={b} value={b}>
@@ -228,7 +259,7 @@ export function NewFactoryModal() {
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
                     placeholder={t('newFactory.promptPlaceholder')}
-                    className="mt-1 w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] px-3 py-2.5 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                    className="mt-1 w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-3 py-2.5 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                   />
                 </label>
 
@@ -236,7 +267,7 @@ export function NewFactoryModal() {
                   <button
                     type="submit"
                     disabled={!prompt.trim() || !effectiveRepoId || compiling}
-                    className="flex items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
+                    className="flex items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
                     style={{ backgroundColor: 'var(--accent-primary)' }}
                   >
                     {compiling ? (
@@ -262,8 +293,13 @@ export function NewFactoryModal() {
                           key={box.title}
                           initial={{ opacity: 0, y: 14, scale: 0.96 }}
                           animate={{ opacity: 1, y: 0, scale: 1 }}
-                          transition={{ delay: idx * 0.07, type: 'spring', stiffness: 360, damping: 28 }}
-                          className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] p-3"
+                          transition={{
+                            delay: idx * 0.07,
+                            type: 'spring',
+                            stiffness: 360,
+                            damping: 28,
+                          }}
+                          className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] p-3"
                         >
                           <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--accent-primary)]">
                             <Icon className="h-3.5 w-3.5" />
@@ -298,7 +334,7 @@ export function NewFactoryModal() {
                   type="button"
                   disabled={starting}
                   onClick={() => void handleStart()}
-                  className="flex items-center gap-2 rounded-xl px-5 py-2 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
+                  className="flex items-center gap-2 rounded-xl px-5 py-2 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
                   style={{ backgroundColor: 'var(--color-success)' }}
                 >
                   {starting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

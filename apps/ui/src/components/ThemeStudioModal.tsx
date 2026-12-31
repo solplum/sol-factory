@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, Copy, FolderOpen, Palette, ShieldAlert, ShieldCheck, X } from 'lucide-react';
-import { localizeThemeMode } from '@/i18n';
+import { localizeError, localizeThemeLabel, localizeThemeMode } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { isTauriRuntime, openThemesDir } from '@/lib/tauri';
 import { useFactoryStore } from '@/store/factoryStore';
@@ -37,7 +37,7 @@ export function ThemeStudioModal() {
       pushToast({
         tone: 'error',
         title: t('toast.openThemesFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(locale, err),
       });
     }
   };
@@ -83,14 +83,14 @@ export function ThemeStudioModal() {
             </div>
 
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
-              <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-terminal)] p-4">
+              <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                       {t('theme.activeLabel')}
                     </div>
                     <div className="mt-0.5 text-sm font-semibold text-[var(--text-primary)]">
-                      {activeTheme.label}{' '}
+                      {localizeThemeLabel(locale, activeTheme.id, activeTheme.label)}{' '}
                       <span className="font-mono text-[11px] font-normal text-[var(--text-muted)]">
                         ({localizeThemeMode(locale, activeTheme.mode)})
                       </span>
@@ -177,7 +177,7 @@ export function ThemeStudioModal() {
                         >
                           <div className="flex items-center gap-3">
                             <div
-                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/15"
+                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-card)]"
                               style={{ backgroundColor: th.background }}
                             >
                               <span
@@ -187,7 +187,7 @@ export function ThemeStudioModal() {
                             </div>
                             <div>
                               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                                {th.label}
+                                {localizeThemeLabel(locale, th.id, th.label)}
                               </div>
                               <div className="font-mono text-[10px] text-[var(--text-muted)]">
                                 {th.id} · {localizeThemeMode(locale, th.mode)}
@@ -232,7 +232,7 @@ export function ThemeStudioModal() {
                     {copied ? t('common.copied') : t('common.copyPrompt')}
                   </button>
                 </div>
-                <pre className="whitespace-pre-wrap rounded-lg bg-[var(--bg-terminal)] p-2.5 font-mono text-[10px] leading-relaxed text-[var(--text-secondary)]">
+                <pre className="whitespace-pre-wrap rounded-lg bg-[var(--bg-surface-subtle)] p-2.5 font-mono text-[10px] leading-relaxed text-[var(--text-secondary)]">
                   {factoryThemePrompt}
                 </pre>
               </div>

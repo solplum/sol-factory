@@ -121,7 +121,7 @@ export function SyncedVideoCompare({
   if (!hasPair && !singleSrc) {
     return (
       <div
-        className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-terminal)] text-center ${
+        className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-surface-subtle)] text-center ${
           compact ? 'h-full min-h-[110px] p-3' : 'h-56 p-6'
         }`}
       >
@@ -176,7 +176,7 @@ export function SyncedVideoCompare({
               className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-[var(--accent-primary)] shadow-[0_0_12px_var(--accent-primary)]"
               style={{ left: `${splitPct}%` }}
             >
-              <div className="absolute top-1/2 left-1/2 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/40 bg-[var(--accent-primary)] text-[9px] font-bold text-[#0B0C0F] shadow-lg">
+              <div className="absolute top-1/2 left-1/2 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/40 bg-[var(--accent-primary)] text-[9px] font-bold text-[var(--accent-primary-fg)] shadow-lg">
                 ⇄
               </div>
             </div>
@@ -185,7 +185,7 @@ export function SyncedVideoCompare({
               {t('video.before')}
             </span>
             <span
-              className="pointer-events-none absolute top-2 right-2 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[#0B0C0F] backdrop-blur"
+              className="pointer-events-none absolute top-2 right-2 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--accent-primary-fg)] backdrop-blur"
               style={{ backgroundColor: 'var(--accent-primary)' }}
             >
               {t('video.after')}
@@ -232,7 +232,7 @@ export function SyncedVideoCompare({
                 className="h-full w-full object-contain"
               />
               <span
-                className="absolute top-1.5 right-1.5 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[#0B0C0F]"
+                className="absolute top-1.5 right-1.5 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--accent-primary-fg)]"
                 style={{ backgroundColor: 'var(--accent-primary)' }}
               >
                 {t('video.after')}
@@ -267,7 +267,7 @@ export function SyncedVideoCompare({
         <button
           type="button"
           onClick={togglePlay}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--accent-primary)] hover:text-[#0B0C0F]"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--accent-primary-fg)]"
           aria-label={playing ? t('video.pauseAria') : t('video.playAria')}
         >
           {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
@@ -306,7 +306,7 @@ export function SyncedVideoCompare({
               onClick={() => setMode('split')}
               className={`rounded px-1.5 py-0.5 text-[10px] ${
                 mode === 'split'
-                  ? 'bg-[var(--accent-primary)] text-[#0B0C0F]'
+                  ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
               title={t('video.splitModeTitle')}
@@ -318,7 +318,7 @@ export function SyncedVideoCompare({
               onClick={() => setMode('side-by-side')}
               className={`rounded px-1.5 py-0.5 text-[10px] ${
                 mode === 'side-by-side'
-                  ? 'bg-[var(--accent-primary)] text-[#0B0C0F]'
+                  ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
               title={t('video.sideBySideTitle')}

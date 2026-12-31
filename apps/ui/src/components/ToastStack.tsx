@@ -7,57 +7,61 @@ export function ToastStack() {
   const { t } = useI18n();
   const toasts = useFactoryStore((s) => s.toasts);
   const dismissToast = useFactoryStore((s) => s.dismissToast);
+  const current = toasts[0];
 
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-[90] flex w-80 flex-col gap-2">
-      <AnimatePresence initial={false}>
-        {toasts.map((toast) => {
+    <div
+      data-testid="toast-stack"
+      className="pointer-events-none fixed top-14 left-1/2 z-[90] w-[360px] max-w-[calc(100vw-2rem)] -translate-x-1/2"
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        {current && (() => {
           const border =
-            toast.tone === 'success'
-              ? 'border-[var(--color-success)]/40'
-              : toast.tone === 'warning'
+            current.tone === 'success'
+              ? 'border-[var(--color-success)]/45'
+              : current.tone === 'warning'
                 ? 'border-[var(--accent-primary)]/45'
-                : toast.tone === 'error'
+                : current.tone === 'error'
                   ? 'border-[var(--color-redline)]/45'
                   : 'border-[var(--border-card)]';
           const Icon =
-            toast.tone === 'success'
+            current.tone === 'success'
               ? CheckCircle2
-              : toast.tone === 'warning'
+              : current.tone === 'warning'
                 ? ShieldAlert
-                : toast.tone === 'error'
+                : current.tone === 'error'
                   ? AlertCircle
                   : Info;
           const iconColor =
-            toast.tone === 'success'
+            current.tone === 'success'
               ? 'text-[var(--color-success)]'
-              : toast.tone === 'warning'
+              : current.tone === 'warning'
                 ? 'text-[var(--accent-primary)]'
-                : toast.tone === 'error'
+                : current.tone === 'error'
                   ? 'text-[var(--color-redline)]'
                   : 'text-[var(--color-link)]';
 
           return (
             <motion.div
-              key={toast.id}
-              initial={{ opacity: 0, y: 12, scale: 0.96 }}
+              key={current.id}
+              initial={{ opacity: 0, y: -10, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 6, scale: 0.96 }}
+              exit={{ opacity: 0, y: -8, scale: 0.96 }}
               transition={{ type: 'spring', stiffness: 420, damping: 32 }}
               className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border ${border} bg-[var(--bg-elevated)]/95 p-3 shadow-2xl backdrop-blur-md`}
             >
               <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} />
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">{toast.title}</div>
-                {toast.detail && (
+                <div className="text-xs font-semibold text-[var(--text-primary)]">{current.title}</div>
+                {current.detail && (
                   <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                    {toast.detail}
+                    {current.detail}
                   </div>
                 )}
               </div>
               <button
                 type="button"
-                onClick={() => dismissToast(toast.id)}
+                onClick={() => dismissToast(current.id)}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 aria-label={t('common.dismissNotification')}
               >
@@ -65,7 +69,7 @@ export function ToastStack() {
               </button>
             </motion.div>
           );
-        })}
+        })()}
       </AnimatePresence>
     </div>
   );

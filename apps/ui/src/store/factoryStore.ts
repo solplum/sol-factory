@@ -1,7 +1,10 @@
 import { create } from 'zustand';
 import {
   detectInitialLocale,
-  localeDisplayLabel,
+  localizeError,
+  localizeRiskReason,
+  localizeRuleReason,
+  localizeVerdict,
   persistLocaleLocal,
   readUrlLocaleOverride,
   setActiveLocaleRef,
@@ -342,7 +345,7 @@ interface FactoryStoreState {
   applyThemeById: (id: string) => Promise<void>;
 
   // Mutations
-  createRepo: (body: CreateRepoRequest) => Promise<void>;
+  createRepo: (body: CreateRepoRequest, opts?: { silent?: boolean }) => Promise<void>;
   updateRepo: (id: string, body: Partial<CreateRepoRequest>) => Promise<void>;
   deleteRepo: (id: string) => Promise<void>;
   createFactory: (body: CreateFactoryRequest) => Promise<Factory>;
@@ -373,9 +376,22 @@ interface FactoryStoreState {
 const initialLocale = detectInitialLocale();
 setActiveLocaleRef(initialLocale);
 
+export function shouldDispatchNativeNotification(opts: {
+  isFocused: boolean;
+  isRedline: boolean;
+  prevNeedsYou: number;
+}): boolean {
+  if (opts.isFocused) return false;
+  return opts.isRedline || opts.prevNeedsYou === 0;
+}
+
+export const TOAST_DURATION_MS = 2800;
+export const TOAST_ERROR_DURATION_MS = 6000;
+
 let unlistenThemesFn: (() => void) | null = null;
 let unlistenLocaleFn: (() => void) | null = null;
 let toastCounter = 0;
+let toastTimer: number | null = null;
 
 export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   locale: initialLocale,
@@ -399,16 +415,9 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         get().pushToast({
           tone: 'error',
           title: tCurrent('toast.localeSyncFailed'),
-          detail: err instanceof Error ? err.message : String(err),
+          detail: localizeError(get().locale, err),
         });
       }
-    }
-
-    if (!opts?.silent) {
-      get().pushToast({
-        tone: 'info',
-        title: tCurrent('toast.languageSwitched', { label: localeDisplayLabel(locale) }),
-      });
     }
   },
 
@@ -452,13 +461,19 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   toasts: [],
 
   pushToast: (toast) => {
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
     toastCounter += 1;
     const id = `toast-${toastCounter}-${Date.now()}`;
     const item: ToastItem = { ...toast, id, ts: Date.now() };
-    set((s) => ({ toasts: [...s.toasts.slice(-4), item] }));
-    window.setTimeout(() => {
+    set({ toasts: [item] });
+    const duration = toast.tone === 'error' ? TOAST_ERROR_DURATION_MS : TOAST_DURATION_MS;
+    toastTimer = window.setTimeout(() => {
+      toastTimer = null;
       get().dismissToast(id);
-    }, 6500);
+    }, duration);
   },
 
   dismissToast: (id) => {
@@ -559,11 +574,26 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
           if (envelope.type === 'approval.requested') {
             const payload = envelope.payload as ApprovalRequestedPayload;
             const isRedline = payload.riskLevel === 'high_redline';
-            void sendNativeNotification({
-              title: isRedline ? tCurrent('notif.redlineTitle') : tCurrent('notif.approvalTitle'),
-              body: `${payload.title}${isRedline && payload.riskReasons.length > 0 ? ` — ${payload.riskReasons[0]}` : ''}`,
-              cardId: payload.cardId,
-            });
+            const prevNeedsYou = state.dashboard?.needsYouCount ?? 0;
+            const nextNeedsYou = prevNeedsYou + 1;
+            const isFocused =
+              typeof document !== 'undefined' &&
+              typeof document.hasFocus === 'function' &&
+              document.hasFocus();
+            if (shouldDispatchNativeNotification({ isFocused, isRedline, prevNeedsYou })) {
+              const reasonSuffix =
+                isRedline && payload.riskReasons.length > 0
+                  ? ` — ${localizeRiskReason(state.locale, payload.riskReasons[0])}`
+                  : '';
+              void sendNativeNotification({
+                title: isRedline ? tCurrent('notif.redlineTitle') : tCurrent('notif.approvalTitle'),
+                body: `${payload.title}${reasonSuffix}`,
+                cardId: payload.cardId,
+                isRedline,
+                prevNeedsYou,
+                nextNeedsYou,
+              });
+            }
             state.pushToast({
               tone: isRedline ? 'error' : 'warning',
               title: isRedline ? tCurrent('notif.redlineTitle') : tCurrent('notif.approvalTitle'),
@@ -617,7 +647,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         redlines: dashboard.redlineCount,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = localizeError(get().locale, err);
       set({
         connecting: false,
         connectionError: msg,
@@ -671,7 +701,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.cardLoadFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -698,7 +728,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         redlines: dashboard.redlineCount,
       });
     } catch (err) {
-      set({ dataError: err instanceof Error ? err.message : String(err) });
+      set({ dataError: localizeError(get().locale, err) });
     }
   },
 
@@ -712,7 +742,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.healthFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -724,7 +754,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       const detail = await api.getFactory(factoryId);
       set({ factoryDetail: detail, dataError: null });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = localizeError(get().locale, err);
       set({ dataError: msg });
       get().pushToast({ tone: 'error', title: tCurrent('toast.factoryLoadFailed'), detail: msg });
     }
@@ -740,7 +770,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.briefingFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -755,7 +785,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.rulesLoadFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -770,7 +800,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.settingsLoadFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -781,7 +811,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       applyThemeToDocument(theme);
       set({ activeTheme: theme, themes, themeError: null });
     } catch (err) {
-      set({ themeError: err instanceof Error ? err.message : String(err) });
+      set({ themeError: localizeError(get().locale, err) });
     }
   },
 
@@ -790,19 +820,20 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       const theme = await setActiveTheme(id);
       applyThemeToDocument(theme);
       set({ activeTheme: theme, themeError: null });
-      get().pushToast({ tone: 'success', title: tCurrent('toast.themeApplied', { label: theme.label }) });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = localizeError(get().locale, err);
       set({ themeError: msg });
       get().pushToast({ tone: 'error', title: tCurrent('toast.themeApplyFailed'), detail: msg });
     }
   },
 
-  createRepo: async (body) => {
+  createRepo: async (body, opts) => {
     const api = get().api;
     if (!api) return;
     const repo = await api.createRepo(body);
-    get().pushToast({ tone: 'success', title: tCurrent('toast.repoRegistered', { name: repo.name }) });
+    if (!opts?.silent) {
+      get().pushToast({ tone: 'success', title: tCurrent('toast.repoRegistered', { name: repo.name }) });
+    }
     await get().refreshDashboard();
   },
 
@@ -839,20 +870,17 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     try {
       if (factory.status === 'running') {
         await api.pauseFactory(factory.id);
-        get().pushToast({ tone: 'info', title: tCurrent('toast.factoryPaused', { name: factory.name }) });
       } else if (factory.status === 'paused') {
         await api.resumeFactory(factory.id);
-        get().pushToast({ tone: 'success', title: tCurrent('toast.factoryResumed', { name: factory.name }) });
       } else {
         await api.startFactory(factory.id);
-        get().pushToast({ tone: 'success', title: tCurrent('toast.factoryStarted', { name: factory.name }) });
       }
       await Promise.all([get().refreshFactory(factory.id), get().refreshDashboard()]);
     } catch (err) {
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.factoryStateFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -864,19 +892,12 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       factory.approvalMode === 'human_gate' ? 'ai_gatekeeper_low_risk' : 'human_gate';
     try {
       await api.updateFactory(factory.id, { approvalMode: nextMode });
-      get().pushToast({
-        tone: 'info',
-        title:
-          nextMode === 'ai_gatekeeper_low_risk'
-            ? tCurrent('toast.modeAiEnabled')
-            : tCurrent('toast.modeHumanEnabled'),
-      });
       await Promise.all([get().refreshFactory(factory.id), get().refreshDashboard()]);
     } catch (err) {
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.modeSwitchFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -924,7 +945,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.githubSyncFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -949,7 +970,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.approvalBlocked'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
       throw err;
     }
@@ -974,7 +995,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.rejectFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
       throw err;
     }
@@ -1000,7 +1021,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.rollbackFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
       throw err;
     }
@@ -1033,7 +1054,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.approveAllFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -1064,7 +1085,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.approveAllFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },
@@ -1090,7 +1111,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.leadMsgFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
       throw err;
     }
@@ -1101,10 +1122,11 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     if (!api) throw new Error(tCurrent('error.notConnected'));
     const rule = await api.evaluateRule(body);
     await get().refreshRules();
+    const loc = get().locale;
     get().pushToast({
       tone: rule.verdict === 'AUTO_APPLY' ? 'success' : rule.verdict === 'NEEDS_YOU' ? 'warning' : 'info',
-      title: tCurrent('toast.ruleEvaluated', { verdict: rule.verdict }),
-      detail: rule.reason,
+      title: tCurrent('toast.ruleEvaluated', { verdict: localizeVerdict(loc, rule.verdict) }),
+      detail: localizeRuleReason(loc, rule.reason),
     });
     return rule;
   },
@@ -1165,15 +1187,11 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     try {
       const res = await setNightShiftPowerGuard(next);
       set({ nightShiftActive: res.active });
-      get().pushToast({
-        tone: res.active ? 'success' : 'info',
-        title: res.active ? tCurrent('toast.nightShiftArmed') : tCurrent('toast.nightShiftDisarmed'),
-      });
     } catch (err) {
       get().pushToast({
         tone: 'error',
         title: tCurrent('toast.powerGuardFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(get().locale, err),
       });
     }
   },

@@ -1,24 +1,36 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { motion } from 'framer-motion';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  Activity,
   ArrowLeft,
   CheckCheck,
   GitBranch,
+  Info,
   Pause,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Undo2,
+  X,
   Zap,
 } from 'lucide-react';
 import { BotAvatar } from '@/components/BotAvatar';
-import { ComputersStrip } from '@/components/ComputersStrip';
-import { localizeApprovalMode, localizeColumn } from '@/i18n';
+import {
+  localizeApprovalMode,
+  localizeColumn,
+  localizeError,
+  localizeGatekeeperStatus,
+  localizeRiskReason,
+  localizeRole,
+  localizeRuleReason,
+  localizeWorkspaceKind,
+} from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { computeApproveAllPlan } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
@@ -70,7 +82,10 @@ function KanbanCard({
             <span
               className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase"
               style={{ color: 'var(--color-redline)' }}
-              title={card.riskReasons.join('; ') || t('board.redlineDefaultTooltip')}
+              title={
+                card.riskReasons.map((r) => localizeRiskReason(locale, r)).join('; ') ||
+                t('board.redlineDefaultTooltip')
+              }
             >
               <ShieldAlert className="h-2.5 w-2.5" />
               {t('enum.risk.high_redline')}
@@ -86,11 +101,11 @@ function KanbanCard({
                     : 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
               }`}
             >
-              {card.gatekeeperStatus}
+              {localizeGatekeeperStatus(locale, card.gatekeeperStatus)}
             </span>
           )}
           {card.reverted && (
-            <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-white/8 px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-[var(--bg-pill)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
               <RotateCcw className="h-2.5 w-2.5" />
               {t('board.reverted')}
             </span>
@@ -104,7 +119,9 @@ function KanbanCard({
 
       <div className="mt-2.5 flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
         <span className="truncate font-mono">
-          {card.assignedRole ?? card.branchName ?? t('board.unassigned')}
+          {card.assignedRole
+            ? localizeRole(locale, card.assignedRole)
+            : card.branchName ?? t('board.unassigned')}
         </span>
         <span className="shrink-0 whitespace-nowrap">
           {formatRelativeTime(card.updatedAt, locale)}
@@ -168,7 +185,7 @@ function KanbanColumn({
               {redlineCount}
             </span>
           )}
-          <span className="tabular-nums rounded-full bg-white/6 px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+          <span className="tabular-nums rounded-full bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
             {cards.length}
           </span>
         </div>
@@ -226,11 +243,22 @@ export function FactoryBoardView() {
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
   const undoRule = useFactoryStore((s) => s.undoRule);
+  const sendLeadMessage = useFactoryStore((s) => s.sendLeadMessage);
   const pushToast = useFactoryStore((s) => s.pushToast);
 
   const [quickInput, setQuickInput] = useState('');
   const [quickMode, setQuickMode] = useState<'card' | 'drop'>('card');
   const [submitting, setSubmitting] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [leadDraft, setLeadDraft] = useState('');
+  const [sendingLead, setSendingLead] = useState(false);
+  const chatRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (infoOpen && chatRef.current) {
+      chatRef.current.scrollTop = chatRef.current.scrollHeight;
+    }
+  }, [infoOpen, factoryDetail?.leadMessages.length]);
 
   const grouped = useMemo(() => {
     const map: Record<ColumnState, Card[]> = {
@@ -267,7 +295,9 @@ export function FactoryBoardView() {
     );
   }
 
-  const { factory, repo, activeRuns, memoryRules, leadMessages } = factoryDetail;
+  const { factory, repo, memoryRules, leadMessages } = factoryDetail;
+  const recentAutoRules = memoryRules.filter((r) => r.verdict === 'AUTO_APPLY' && r.status === 'active');
+  const pendingRules = memoryRules.filter((r) => r.status === 'pending');
 
   const handleQuickSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -285,15 +315,24 @@ export function FactoryBoardView() {
       pushToast({
         tone: 'error',
         title: t('toast.queueFailed'),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: localizeError(locale, err),
       });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const recentAutoRules = memoryRules.filter((r) => r.verdict === 'AUTO_APPLY' && r.status === 'active');
-  const pendingRules = memoryRules.filter((r) => r.status === 'pending');
+  const handleLeadSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!leadDraft.trim() || sendingLead) return;
+    setSendingLead(true);
+    try {
+      await sendLeadMessage(factory.id, leadDraft);
+      setLeadDraft('');
+    } finally {
+      setSendingLead(false);
+    }
+  };
 
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
@@ -317,7 +356,7 @@ export function FactoryBoardView() {
           </button>
 
           <BotAvatar
-            name={factory.leadName}
+            name={factory.leadAvatar || factory.leadName}
             size={32}
             active={factory.workingCount > 0}
             needsYou={factory.needsYouCount > 0}
@@ -328,7 +367,7 @@ export function FactoryBoardView() {
               <h1 className="truncate text-sm font-semibold text-[var(--text-primary)]">
                 {factory.name}
               </h1>
-              <span className="truncate rounded-full border border-[var(--border-subtle)] bg-white/5 px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+              <span className="truncate rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                 {factory.leadName} · {repo.name}
               </span>
             </div>
@@ -357,6 +396,28 @@ export function FactoryBoardView() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            data-testid="factory-info-toggle"
+            onClick={() => setInfoOpen((v) => !v)}
+            className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+              infoOpen
+                ? 'border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/12 text-[var(--accent-primary)]'
+                : 'border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Info className="h-3.5 w-3.5" />
+            {t('board.factoryInfo')}
+            {pendingRules.length > 0 && (
+              <span
+                className="tabular-nums rounded-full px-1.5 py-0.5 text-[9px] font-semibold text-[var(--accent-primary-fg)]"
+                style={{ backgroundColor: 'var(--accent-primary)' }}
+              >
+                {pendingRules.length}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => void toggleFactoryApprovalMode(factory)}
@@ -397,7 +458,7 @@ export function FactoryBoardView() {
             type="button"
             disabled={approvePlan.eligibleCount === 0}
             onClick={() => void approveAllFactory(factory.id)}
-            className="flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[11px] font-semibold text-[#0B0C0F] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             style={{ backgroundColor: 'var(--accent-primary)' }}
             title={
               approvePlan.skippedRedlineCount > 0
@@ -413,7 +474,7 @@ export function FactoryBoardView() {
               {t('board.approveAll', { count: approvePlan.eligibleCount })}
             </span>
             {approvePlan.skippedRedlineCount > 0 && (
-              <span className="rounded-full bg-black/20 px-1.5 py-0.5 text-[9px]">
+              <span className="rounded-full bg-black/15 px-1.5 py-0.5 text-[9px]">
                 {t('board.skipRedline', { count: approvePlan.skippedRedlineCount })}
               </span>
             )}
@@ -421,215 +482,271 @@ export function FactoryBoardView() {
         </div>
       </div>
 
-      <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
-        <aside className="hidden w-64 shrink-0 flex-col gap-4 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 p-3.5 lg:flex">
-          <section>
-            <h2 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              {t('board.goal')}
-            </h2>
-            <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-              {factory.goal}
-            </p>
-            <div className="mt-1.5 flex items-center gap-1.5 px-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-              <GitBranch className="h-3 w-3" />
-              <span className="truncate">{repo.deliveryPolicy.targetBranch}</span>
-            </div>
-          </section>
-
-          <section>
-            <div className="mb-1.5 flex items-center justify-between">
-              <h2 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {t('board.memory', { count: memoryRules.length })}
-              </h2>
-            </div>
-            <div className="space-y-2">
-              {pendingRules.map((rule) => (
-                <div
-                  key={rule.id}
-                  className="rounded-xl border border-[var(--accent-primary)]/35 bg-[var(--accent-primary)]/8 p-2.5"
-                >
-                  <div className="mb-1 flex items-center justify-between gap-1">
-                    <span className="whitespace-nowrap rounded bg-[var(--accent-primary)]/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--accent-primary)]">
-                      {t('board.needsYouBadge')}
-                    </span>
-                    <span className="truncate font-mono text-[9px] text-[var(--text-muted)]">
-                      {rule.targetFile ?? 'AGENTS.md'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] leading-snug text-[var(--text-primary)]">
-                    {rule.ruleText}
-                  </p>
-                  <div className="mt-2 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void approveRule(rule.id)}
-                      className="flex-1 rounded-md bg-[var(--accent-primary)] px-2 py-1 text-[10px] font-semibold text-[#0B0C0F]"
-                    >
-                      {t('common.approve')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void ignoreRule(rule.id)}
-                      className="rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
-                    >
-                      {t('common.ignore')}
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {recentAutoRules.map((rule) => (
-                <div
-                  key={rule.id}
-                  className="rounded-xl border border-[var(--color-success)]/30 bg-[var(--bg-card)] p-2.5"
-                >
-                  <div className="mb-1 flex items-center justify-between gap-1">
-                    <span className="whitespace-nowrap rounded bg-[var(--color-success)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--color-success)]">
-                      {t('board.newAutoBadge')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void undoRule(rule.id)}
-                      className="inline-flex items-center gap-0.5 whitespace-nowrap text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--color-warning)]"
-                    >
-                      <Undo2 className="h-2.5 w-2.5" />
-                      {t('common.undo')}
-                    </button>
-                  </div>
-                  <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
-                    {rule.ruleText}
-                  </p>
-                </div>
-              ))}
-
-              {pendingRules.length === 0 && recentAutoRules.length === 0 && (
-                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-2.5 text-[10px] text-[var(--text-muted)]">
-                  {t('board.memoryEmpty')}
-                </div>
-              )}
-            </div>
-          </section>
-
-          <section>
-            <h2 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              {t('board.workingHere', { count: activeRuns.length })}
-            </h2>
-            <div className="space-y-1.5">
-              {activeRuns.length === 0 ? (
-                <div className="text-[10px] text-[var(--text-muted)]">
-                  {t('board.noActiveRuns')}
-                </div>
-              ) : (
-                activeRuns.map((run) => (
-                  <div
-                    key={run.id}
-                    className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2"
-                  >
-                    <BotAvatar
-                      name={run.roleName}
-                      size={26}
-                      active={run.status === 'running'}
-                      needsYou={run.status === 'waiting_human'}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
-                          {run.roleName}
-                        </span>
-                        <span className="rounded bg-white/6 px-1 py-0.5 font-mono text-[8px] text-[var(--text-muted)]">
-                          {run.engine}
-                        </span>
-                      </div>
-                      <div className="truncate text-[10px] text-[var(--text-muted)]">
-                        {run.activity || run.status}
-                      </div>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
-        </aside>
-
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-3">
-          <form onSubmit={(e) => void handleQuickSubmit(e)} className="mb-3 flex items-center gap-2">
-            <div className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5 text-[10px]">
-              <button
-                type="button"
-                onClick={() => setQuickMode('card')}
-                className={`whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors ${
-                  quickMode === 'card'
-                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                {t('board.addCard')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickMode('drop')}
-                className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors ${
-                  quickMode === 'drop'
-                    ? 'bg-[var(--accent-primary)]/18 text-[var(--accent-primary)]'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                <Sparkles className="h-2.5 w-2.5" />
-                {t('board.quickDrop')}
-              </button>
-            </div>
-            <input
-              type="text"
-              value={quickInput}
-              onChange={(e) => setQuickInput(e.target.value)}
-              placeholder={
-                quickMode === 'drop'
-                  ? t('board.quickDropPlaceholder')
-                  : t('board.addCardPlaceholder')
-              }
-              className="flex-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
-            />
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden p-3">
+        <form onSubmit={(e) => void handleQuickSubmit(e)} className="mb-3 flex items-center gap-2">
+          <div className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5 text-[10px]">
             <button
-              type="submit"
-              disabled={!quickInput.trim() || submitting}
-              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold text-[#0B0C0F] disabled:opacity-40"
-              style={{ backgroundColor: 'var(--accent-primary)' }}
+              type="button"
+              onClick={() => setQuickMode('card')}
+              className={`whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors ${
+                quickMode === 'card'
+                  ? 'bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-muted)]'
+              }`}
             >
-              <Plus className="h-3.5 w-3.5" />
-              {t('board.queueBtn')}
+              {t('board.addCard')}
             </button>
             <button
               type="button"
-              onClick={() => void syncGithub(repo.id, factory.id)}
-              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              title={t('board.syncGhTitle')}
+              onClick={() => setQuickMode('drop')}
+              className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors ${
+                quickMode === 'drop'
+                  ? 'bg-[var(--accent-primary)]/18 text-[var(--accent-primary)]'
+                  : 'text-[var(--text-muted)]'
+              }`}
             >
-              <RefreshCw className="h-3 w-3" />
-              {t('board.syncGh')}
+              <Sparkles className="h-2.5 w-2.5" />
+              {t('board.quickDrop')}
             </button>
-          </form>
-
-          <div className="grid min-h-0 flex-1 grid-cols-5 gap-2.5 overflow-x-auto">
-            {COLUMN_DEFS.map((col) => (
-              <KanbanColumn
-                key={col.id}
-                id={col.id}
-                label={localizeColumn(locale, col.id)}
-                highlight={col.highlight}
-                accent={col.accent}
-                cards={grouped[col.id]}
-                onOpenCard={(cardId) => void openCard(cardId)}
-              />
-            ))}
           </div>
+          <input
+            type="text"
+            value={quickInput}
+            onChange={(e) => setQuickInput(e.target.value)}
+            placeholder={
+              quickMode === 'drop'
+                ? t('board.quickDropPlaceholder')
+                : t('board.addCardPlaceholder')
+            }
+            className="flex-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
+          />
+          <button
+            type="submit"
+            disabled={!quickInput.trim() || submitting}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
+            style={{ backgroundColor: 'var(--accent-primary)' }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t('board.queueBtn')}
+          </button>
+          <button
+            type="button"
+            onClick={() => void syncGithub(repo.id, factory.id)}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            title={t('board.syncGhTitle')}
+          >
+            <RefreshCw className="h-3 w-3" />
+            {t('board.syncGh')}
+          </button>
+        </form>
+
+        <div className="grid min-h-0 flex-1 grid-cols-5 gap-2.5 overflow-x-auto">
+          {COLUMN_DEFS.map((col) => (
+            <KanbanColumn
+              key={col.id}
+              id={col.id}
+              label={localizeColumn(locale, col.id)}
+              highlight={col.highlight}
+              accent={col.accent}
+              cards={grouped[col.id]}
+              onOpenCard={(cardId) => void openCard(cardId)}
+            />
+          ))}
         </div>
       </div>
 
-      <ComputersStrip
-        factory={factory}
-        activeRuns={activeRuns}
-        leadMessages={leadMessages}
-      />
+      <AnimatePresence>
+        {infoOpen && (
+          <div className="fixed inset-0 z-40 flex justify-end">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setInfoOpen(false)}
+              className="absolute inset-0 bg-black/45 backdrop-blur-xs"
+            />
+            <motion.aside
+              data-testid="factory-info-drawer"
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 36 }}
+              className="relative z-10 flex h-full w-full max-w-sm flex-col border-l border-[var(--border-card)] bg-[var(--bg-canvas)] shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-3.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                  <Info className="h-4 w-4 text-[var(--accent-primary)]" />
+                  {t('board.factoryInfo')}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInfoOpen(false)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  aria-label={t('common.close')}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+                <section>
+                  <h2 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t('board.goal')}
+                  </h2>
+                  <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    {factory.goal}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-1 rounded bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[var(--text-secondary)]">
+                      <GitBranch className="h-3 w-3" />
+                      {repo.deliveryPolicy.targetBranch}
+                    </span>
+                    <span className="rounded bg-[var(--bg-pill)] px-2 py-0.5 text-[var(--text-secondary)]">
+                      {localizeWorkspaceKind(locale, repo.workspaceKind)}
+                    </span>
+                  </div>
+                </section>
+
+                <section>
+                  <h2 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t('board.memory', { count: memoryRules.length })}
+                  </h2>
+                  <div className="space-y-2">
+                    {pendingRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="rounded-xl border border-[var(--accent-primary)]/35 bg-[var(--accent-primary)]/8 p-2.5"
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-1">
+                          <span className="whitespace-nowrap rounded bg-[var(--accent-primary)]/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--accent-primary)]">
+                            {t('board.needsYouBadge')}
+                          </span>
+                          <span className="truncate font-mono text-[9px] text-[var(--text-muted)]">
+                            {rule.targetFile ?? 'AGENTS.md'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] leading-snug text-[var(--text-primary)]">
+                          {rule.ruleText}
+                        </p>
+                        {rule.reason && (
+                          <p className="mt-1 text-[10px] text-[var(--text-muted)]">
+                            {localizeRuleReason(locale, rule.reason)}
+                          </p>
+                        )}
+                        <div className="mt-2 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void approveRule(rule.id)}
+                            className="flex-1 rounded-md bg-[var(--accent-primary)] px-2 py-1 text-[10px] font-semibold text-[var(--accent-primary-fg)]"
+                          >
+                            {t('common.approve')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void ignoreRule(rule.id)}
+                            className="rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
+                          >
+                            {t('common.ignore')}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {recentAutoRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="rounded-xl border border-[var(--color-success)]/30 bg-[var(--bg-surface-subtle)] p-2.5"
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-1">
+                          <span className="whitespace-nowrap rounded bg-[var(--color-success)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--color-success)]">
+                            {t('board.newAutoBadge')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void undoRule(rule.id)}
+                            className="inline-flex items-center gap-0.5 whitespace-nowrap text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--color-warning)]"
+                          >
+                            <Undo2 className="h-2.5 w-2.5" />
+                            {t('common.undo')}
+                          </button>
+                        </div>
+                        <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
+                          {rule.ruleText}
+                        </p>
+                      </div>
+                    ))}
+
+                    {pendingRules.length === 0 && recentAutoRules.length === 0 && (
+                      <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-3 text-[10px] text-[var(--text-muted)]">
+                        {t('board.memoryEmpty')}
+                      </div>
+                    )}
+                  </div>
+                </section>
+
+                <section className="flex flex-col">
+                  <h2 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t('board.leadChatHeading')}
+                  </h2>
+                  <div className="flex flex-col overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)]">
+                    <div ref={chatRef} className="max-h-56 space-y-1.5 overflow-y-auto p-2.5">
+                      {leadMessages.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center py-6 text-center text-[11px] text-[var(--text-muted)]">
+                          <Activity className="mb-1 h-4 w-4" />
+                          {t('live.steerLeadEmpty', { name: factory.leadName })}
+                        </div>
+                      ) : (
+                        leadMessages.map((m) => (
+                          <div
+                            key={m.id}
+                            className={`rounded-lg px-2.5 py-1.5 text-[11px] leading-snug ${
+                              m.role === 'user'
+                                ? 'ml-5 border border-[var(--accent-primary)]/30 bg-[var(--accent-primary)]/12 text-[var(--text-primary)]'
+                                : m.role === 'system'
+                                  ? 'bg-[var(--bg-surface-subtle)] font-mono text-[10px] text-[var(--text-muted)]'
+                                  : 'mr-4 border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            <div className="mb-0.5 flex items-center justify-between gap-2 text-[9px] text-[var(--text-muted)]">
+                              <span className="font-semibold uppercase">
+                                {localizeRole(locale, m.role)}
+                              </span>
+                              <span>{formatRelativeTime(m.ts, locale)}</span>
+                            </div>
+                            <div>{m.text}</div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <form
+                      onSubmit={(e) => void handleLeadSubmit(e)}
+                      className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2"
+                    >
+                      <input
+                        type="text"
+                        value={leadDraft}
+                        onChange={(e) => setLeadDraft(e.target.value)}
+                        placeholder={t('live.messageLeadPlaceholder', { name: factory.leadName })}
+                        className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!leadDraft.trim() || sendingLead}
+                        className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--accent-primary-fg)] disabled:opacity-40"
+                        style={{ backgroundColor: 'var(--accent-primary)' }}
+                        aria-label={t('live.sendLeadAria')}
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  </div>
+                </section>
+              </div>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

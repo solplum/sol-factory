@@ -16,6 +16,8 @@ interface RailItem {
   icon: typeof MapIcon;
   badge?: number;
   badgeTone?: 'amber' | 'red';
+  disabled?: boolean;
+  disabledTooltip?: string;
 }
 
 export function IconRail() {
@@ -29,6 +31,8 @@ export function IconRail() {
   const setThemeStudioOpen = useFactoryStore((s) => s.setThemeStudioOpen);
   const openFactory = useFactoryStore((s) => s.openFactory);
 
+  const factoryCount = dashboard?.factories.length ?? 0;
+  const boardDisabled = factoryCount === 0;
   const needsYouCount = dashboard?.needsYouCount ?? 0;
   const redlineCount = dashboard?.redlineCount ?? 0;
   const pendingRulesCount =
@@ -44,8 +48,10 @@ export function IconRail() {
       id: 'board',
       label: t('nav.board'),
       icon: KanbanSquare,
-      badge: needsYouCount > 0 ? needsYouCount : undefined,
+      badge: !boardDisabled && needsYouCount > 0 ? needsYouCount : undefined,
       badgeTone: redlineCount > 0 ? 'red' : 'amber',
+      disabled: boardDisabled,
+      disabledTooltip: t('nav.boardDisabled'),
     },
     {
       id: 'briefing',
@@ -68,12 +74,13 @@ export function IconRail() {
     { id: 'settings', label: t('nav.settings'), icon: Settings },
   ];
 
-  const handleClick = (id: RailItem['id']) => {
-    if (id === 'themes') {
+  const handleClick = (item: RailItem) => {
+    if (item.disabled) return;
+    if (item.id === 'themes') {
       setThemeStudioOpen(true);
       return;
     }
-    if (id === 'board') {
+    if (item.id === 'board') {
       const targetId = selectedFactoryId ?? dashboard?.factories[0]?.id;
       if (targetId) {
         void openFactory(targetId);
@@ -82,7 +89,7 @@ export function IconRail() {
       }
       return;
     }
-    setActiveView(id);
+    setActiveView(item.id);
   };
 
   return (
@@ -104,8 +111,8 @@ export function IconRail() {
           <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none">
             <path
               d="M12 2.8 L14.7 8.9 L21.2 9.8 L16.5 14.3 L17.6 20.8 L12 17.7 L6.4 20.8 L7.5 14.3 L2.8 9.8 L9.3 8.9 Z"
-              fill="#0B0C0F"
-              fillOpacity="0.92"
+              fill="var(--accent-primary-fg)"
+              fillOpacity="0.95"
             />
           </svg>
         </button>
@@ -113,20 +120,25 @@ export function IconRail() {
         {items.map((item) => {
           const Icon = item.icon;
           const active = activeView === item.id;
+          const tooltip = item.disabled ? (item.disabledTooltip ?? item.label) : item.label;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => handleClick(item.id)}
-              title={item.label}
-              aria-label={item.label}
+              data-testid={`rail-${item.id}`}
+              disabled={item.disabled}
+              onClick={() => handleClick(item)}
+              title={tooltip}
+              aria-label={tooltip}
               className={`group relative flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
-                active
-                  ? 'bg-[var(--bg-elevated)] text-[var(--accent-primary)]'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]'
+                item.disabled
+                  ? 'cursor-not-allowed text-[var(--text-muted)] opacity-35'
+                  : active
+                    ? 'bg-[var(--bg-elevated)] text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]'
               }`}
             >
-              {active && (
+              {active && !item.disabled && (
                 <span
                   className="absolute -left-2 h-5 w-1 rounded-r-full"
                   style={{
@@ -160,7 +172,8 @@ export function IconRail() {
             <button
               key={item.id}
               type="button"
-              onClick={() => handleClick(item.id)}
+              data-testid={`rail-${item.id}`}
+              onClick={() => handleClick(item)}
               title={item.label}
               aria-label={item.label}
               className={`group relative flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${

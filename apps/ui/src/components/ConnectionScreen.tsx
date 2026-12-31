@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { AlertTriangle, Globe, PlugZap, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Globe, PlugZap, RefreshCw } from 'lucide-react';
 import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 
@@ -9,6 +9,7 @@ export function ConnectionScreen() {
   const connectionError = useFactoryStore((s) => s.connectionError);
   const connect = useFactoryStore((s) => s.connect);
 
+  const [overrideOpen, setOverrideOpen] = useState(false);
   const [baseUrl, setBaseUrl] = useState('http://127.0.0.1:0');
   const [token, setToken] = useState('');
 
@@ -39,17 +40,11 @@ export function ConnectionScreen() {
         <button
           type="button"
           onClick={() => void setLocale(nextLocale)}
-          className="flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
+          className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
           aria-label={t('common.switchLanguage')}
         >
           <Globe className="h-3 w-3 text-[var(--accent-primary)]" />
-          <span className={locale === 'zh-CN' ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}>
-            中
-          </span>
-          <span className="text-[var(--text-muted)]">/</span>
-          <span className={locale === 'en-US' ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}>
-            EN
-          </span>
+          <span>{nextLocale === 'zh-CN' ? t('common.languageZh') : t('common.languageEn')}</span>
         </button>
       </div>
 
@@ -64,7 +59,7 @@ export function ConnectionScreen() {
                   boxShadow: '0 0 28px -4px var(--color-glow)',
                 }}
               >
-                <RefreshCw className="h-6 w-6 animate-spin text-[#0B0C0F]" />
+                <RefreshCw className="h-6 w-6 animate-spin text-[var(--accent-primary-fg)]" />
               </div>
               <h1 className="text-lg font-semibold tracking-tight">
                 {t('conn.connectingTitle')}
@@ -85,7 +80,7 @@ export function ConnectionScreen() {
                   </h1>
                   <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
                     {t('conn.unavailableDescPrefix')}{' '}
-                    <code className="rounded bg-white/6 px-1 py-0.5 font-mono text-[11px]">
+                    <code className="rounded bg-[var(--bg-pill)] px-1 py-0.5 font-mono text-[11px]">
                       sol-factory-daemon
                     </code>{' '}
                     {t('conn.unavailableDescSuffix')}
@@ -102,50 +97,63 @@ export function ConnectionScreen() {
               <button
                 type="button"
                 onClick={() => void connect()}
-                className="mb-6 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-[#0B0C0F] transition-opacity hover:opacity-90"
+                className="mb-5 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90"
                 style={{ backgroundColor: 'var(--accent-primary)' }}
               >
                 <RefreshCw className="h-4 w-4" />
                 {t('conn.retryHandshake')}
               </button>
 
-              <form
-                onSubmit={handleManualConnect}
-                className="space-y-3 border-t border-[var(--border-subtle)] pt-5"
-              >
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  <PlugZap className="h-3.5 w-3.5" />
-                  {t('conn.overrideHeading')}
-                </div>
-                <div className="space-y-2">
-                  <label className="block text-[11px] text-[var(--text-secondary)]">
-                    {t('conn.baseUrl')}
-                    <input
-                      type="url"
-                      value={baseUrl}
-                      onChange={(e) => setBaseUrl(e.target.value)}
-                      placeholder={t('conn.baseUrlPlaceholder')}
-                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-                    />
-                  </label>
-                  <label className="block text-[11px] text-[var(--text-secondary)]">
-                    {t('conn.bearerToken')}
-                    <input
-                      type="password"
-                      value={token}
-                      onChange={(e) => setToken(e.target.value)}
-                      placeholder={t('conn.bearerTokenPlaceholder')}
-                      className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-terminal)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-                    />
-                  </label>
-                </div>
+              <div className="border-t border-[var(--border-subtle)] pt-4">
                 <button
-                  type="submit"
-                  className="w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-primary)]/60"
+                  type="button"
+                  onClick={() => setOverrideOpen((v) => !v)}
+                  className="flex w-full items-center justify-between text-left text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
-                  {t('conn.connectLoopback')}
+                  <span className="flex items-center gap-1.5">
+                    <PlugZap className="h-3.5 w-3.5" />
+                    {t('conn.overrideHeading')}
+                  </span>
+                  {overrideOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
                 </button>
-              </form>
+
+                {overrideOpen && (
+                  <form onSubmit={handleManualConnect} className="mt-3 space-y-3">
+                    <div className="space-y-2">
+                      <label className="block text-[11px] text-[var(--text-secondary)]">
+                        {t('conn.baseUrl')}
+                        <input
+                          type="url"
+                          value={baseUrl}
+                          onChange={(e) => setBaseUrl(e.target.value)}
+                          placeholder={t('conn.baseUrlPlaceholder')}
+                          className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                        />
+                      </label>
+                      <label className="block text-[11px] text-[var(--text-secondary)]">
+                        {t('conn.bearerToken')}
+                        <input
+                          type="password"
+                          value={token}
+                          onChange={(e) => setToken(e.target.value)}
+                          placeholder={t('conn.bearerTokenPlaceholder')}
+                          className="mt-1 w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="submit"
+                      className="w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-primary)]/60"
+                    >
+                      {t('conn.connectLoopback')}
+                    </button>
+                  </form>
+                )}
+              </div>
             </>
           )}
         </div>

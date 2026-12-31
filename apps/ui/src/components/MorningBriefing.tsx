@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   RotateCcw,
@@ -8,7 +9,7 @@ import {
   Sunrise,
 } from 'lucide-react';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
-import { localizeVerdict } from '@/i18n';
+import { localizeRiskReason, localizeRuleReason, localizeVerdict } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { useFactoryStore } from '@/store/factoryStore';
 
@@ -20,7 +21,6 @@ export function MorningBriefing() {
   const rollbackCard = useFactoryStore((s) => s.rollbackCard);
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
-  const refreshBriefing = useFactoryStore((s) => s.refreshBriefing);
 
   const [noiseOpen, setNoiseOpen] = useState(false);
 
@@ -32,53 +32,149 @@ export function MorningBriefing() {
     );
   }
 
+  const hasRedlines = briefing.pendingRedlines.length > 0;
+  const hasRules = briefing.pendingRules.length > 0;
+  const hasAutoMerged = briefing.autoMerged.length > 0;
+  const allClear = !hasRedlines && !hasRules && !hasAutoMerged;
+
   return (
     <div className="h-full overflow-y-auto px-6 py-6">
       <div className="mx-auto max-w-[1160px] space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div
-              className="flex h-11 w-11 items-center justify-center rounded-2xl"
-              style={{
-                background: 'linear-gradient(135deg, rgba(249,115,22,0.28) 0%, rgba(245,158,11,0.12) 100%)',
-                color: 'var(--accent-primary)',
-              }}
-            >
-              <Sunrise className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
-                {t('briefing.title')}
-              </h1>
-              <p className="text-xs text-[var(--text-secondary)]">
-                {t('briefing.subtitle', {
-                  autoMerged: briefing.autoMerged.length,
-                  redlines: briefing.pendingRedlines.length,
-                  rules: briefing.pendingRules.length,
-                })}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void refreshBriefing()}
-            className="whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        <div className="flex items-center gap-3">
+          <div
+            className="flex h-11 w-11 items-center justify-center rounded-2xl"
+            style={{
+              background:
+                'linear-gradient(135deg, rgba(249,115,22,0.28) 0%, rgba(245,158,11,0.12) 100%)',
+              color: 'var(--accent-primary)',
+            }}
           >
-            {t('briefing.refresh')}
-          </button>
+            <Sunrise className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
+              {t('briefing.title')}
+            </h1>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {t('briefing.subtitle', {
+                autoMerged: briefing.autoMerged.length,
+                redlines: briefing.pendingRedlines.length,
+                rules: briefing.pendingRules.length,
+              })}
+            </p>
+          </div>
         </div>
 
-        <section>
-          <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            <Sparkles className="h-3.5 w-3.5 text-[var(--color-success)]" />
-            {t('briefing.autoMergedHeading', { count: briefing.autoMerged.length })}
-          </h2>
-          {briefing.autoMerged.length === 0 ? (
-            <div className="forge-surface rounded-2xl p-6 text-center text-xs text-[var(--text-muted)]">
-              {t('briefing.autoMergedEmpty')}
+        {allClear && (
+          <div
+            data-testid="briefing-all-clear"
+            className="forge-surface flex flex-col items-center justify-center rounded-2xl px-6 py-14 text-center"
+          >
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--color-success)]/15 text-[var(--color-success)]">
+              <CheckCircle2 className="h-6 w-6" />
             </div>
-          ) : (
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              {t('briefing.allClearTitle')}
+            </h2>
+            <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
+              {t('briefing.allClearDesc')}
+            </p>
+          </div>
+        )}
+
+        {hasRedlines && (
+          <section data-testid="briefing-redlines">
+            <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--color-redline)]">
+              <ShieldAlert className="h-3.5 w-3.5" />
+              {t('briefing.pendingRedlinesHeading', { count: briefing.pendingRedlines.length })}
+            </h2>
+            <div className="space-y-2.5">
+              {briefing.pendingRedlines.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => void openCard(card.id)}
+                  className="flex w-full items-center justify-between gap-4 rounded-2xl border border-[var(--color-redline)]/40 bg-[var(--color-redline)]/8 p-4 text-left transition-colors hover:border-[var(--color-redline)]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[10px] text-[var(--color-redline)]">
+                        #{card.seqNumber}
+                      </span>
+                      <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                        {card.title}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                      {card.riskReasons.length > 0
+                        ? card.riskReasons.map((r) => localizeRiskReason(locale, r)).join(' · ')
+                        : t('approval.redlineFallbackReason')}
+                    </div>
+                  </div>
+                  <span className="shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white">
+                    {t('briefing.reviewBtn')}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {hasRules && (
+          <section data-testid="briefing-rules">
+            <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              {t('briefing.pendingRulesHeading', { count: briefing.pendingRules.length })}
+            </h2>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {briefing.pendingRules.map((rule) => (
+                <div
+                  key={rule.id}
+                  className="forge-surface flex flex-col justify-between gap-3 rounded-2xl p-4"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="whitespace-nowrap rounded bg-[var(--accent-primary)]/18 px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--accent-primary)]">
+                        {localizeVerdict(locale, rule.verdict)}
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        {rule.targetFile ?? 'AGENTS.md'}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-xs leading-relaxed text-[var(--text-primary)]">
+                      {rule.ruleText}
+                    </p>
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                      {localizeRuleReason(locale, rule.reason)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void approveRule(rule.id)}
+                      className="flex-1 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)]"
+                    >
+                      {t('briefing.approveRule')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void ignoreRule(rule.id)}
+                      className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                    >
+                      {t('common.ignore')}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {hasAutoMerged && (
+          <section data-testid="briefing-auto-merged">
+            <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              <Sparkles className="h-3.5 w-3.5 text-[var(--color-success)]" />
+              {t('briefing.autoMergedHeading', { count: briefing.autoMerged.length })}
+            </h2>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {briefing.autoMerged.map(({ card, proofArtifactId, proofStreamUrl }) => {
                 const videoSrc =
@@ -113,133 +209,50 @@ export function MorningBriefing() {
                           {t('briefing.rollback')}
                         </button>
                       ) : (
-                        <span className="whitespace-nowrap rounded-lg bg-white/8 px-2 py-1 text-[10px] text-[var(--text-muted)]">
+                        <span className="whitespace-nowrap rounded-lg bg-[var(--bg-pill)] px-2 py-1 text-[10px] text-[var(--text-muted)]">
                           {t('briefing.reverted')}
                         </span>
                       )}
                     </div>
 
-                    <div className="h-44">
-                      <SyncedVideoCompare proofUrl={videoSrc} compact label={t('video.recordedProofLabel')} />
-                    </div>
+                    {videoSrc && (
+                      <div className="h-44">
+                        <SyncedVideoCompare
+                          proofUrl={videoSrc}
+                          compact
+                          label={t('video.recordedProofLabel')}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
-        <section>
-          <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--color-redline)]">
-            <ShieldAlert className="h-3.5 w-3.5" />
-            {t('briefing.pendingRedlinesHeading', { count: briefing.pendingRedlines.length })}
-          </h2>
-          {briefing.pendingRedlines.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] p-5 text-xs text-[var(--text-muted)]">
-              {t('briefing.pendingRedlinesEmpty')}
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {briefing.pendingRedlines.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() => void openCard(card.id)}
-                  className="flex w-full items-center justify-between gap-4 rounded-2xl border border-[var(--color-redline)]/40 bg-[var(--color-redline)]/8 p-4 text-left transition-colors hover:border-[var(--color-redline)]"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[10px] text-[var(--color-redline)]">
-                        #{card.seqNumber}
-                      </span>
-                      <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                        {card.title}
-                      </span>
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-[var(--text-secondary)]">
-                      {card.riskReasons.join(' · ') || t('approval.redlineFallbackReason')}
-                    </div>
-                  </div>
-                  <span className="shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white">
-                    {t('briefing.reviewBtn')}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            {t('briefing.pendingRulesHeading', { count: briefing.pendingRules.length })}
-          </h2>
-          {briefing.pendingRules.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] p-5 text-xs text-[var(--text-muted)]">
-              {t('briefing.pendingRulesEmpty')}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {briefing.pendingRules.map((rule) => (
-                <div
-                  key={rule.id}
-                  className="forge-surface flex flex-col justify-between gap-3 rounded-2xl p-4"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="whitespace-nowrap rounded bg-[var(--accent-primary)]/18 px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--accent-primary)]">
-                        {localizeVerdict(locale, rule.verdict)}
-                      </span>
-                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                        {rule.targetFile ?? 'AGENTS.md'}
-                      </span>
-                    </div>
-                    <p className="mt-2 text-xs leading-relaxed text-[var(--text-primary)]">
-                      {rule.ruleText}
-                    </p>
-                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">{rule.reason}</p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void approveRule(rule.id)}
-                      className="flex-1 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[#0B0C0F]"
-                    >
-                      {t('briefing.approveRule')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void ignoreRule(rule.id)}
-                      className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
-                    >
-                      {t('common.ignore')}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
-          <button
-            type="button"
-            onClick={() => setNoiseOpen((v) => !v)}
-            className="flex w-full items-center justify-between px-4 py-3 text-left text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <span className="flex items-center gap-2 font-medium">
-              {noiseOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-              {t('briefing.filteredNoise')}
-            </span>
-            <span className="tabular-nums whitespace-nowrap rounded-full bg-white/6 px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-              {t('briefing.droppedCount', { count: briefing.rejectedNoiseCount })}
-            </span>
-          </button>
-          {noiseOpen && (
-            <div className="border-t border-[var(--border-subtle)] px-4 py-3 text-xs leading-relaxed text-[var(--text-muted)]">
-              {t('briefing.noiseDetail', { count: briefing.rejectedNoiseCount })}
-            </div>
-          )}
-        </section>
+        {briefing.rejectedNoiseCount > 0 && (
+          <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+            <button
+              type="button"
+              onClick={() => setNoiseOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <span className="flex items-center gap-2 font-medium">
+                {noiseOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                {t('briefing.filteredNoise')}
+              </span>
+              <span className="tabular-nums whitespace-nowrap rounded-full bg-[var(--bg-pill)] px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                {t('briefing.droppedCount', { count: briefing.rejectedNoiseCount })}
+              </span>
+            </button>
+            {noiseOpen && (
+              <div className="border-t border-[var(--border-subtle)] px-4 py-3 text-xs leading-relaxed text-[var(--text-muted)]">
+                {t('briefing.noiseDetail', { count: briefing.rejectedNoiseCount })}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

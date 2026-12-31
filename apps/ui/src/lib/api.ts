@@ -1,6 +1,7 @@
 import { tCurrent } from '@/i18n';
 import type {
   AgentRun,
+  ApiErrorEnvelope,
   ApproveAllPlan,
   ApproveAllResponse,
   Card,
@@ -12,6 +13,7 @@ import type {
   DaemonConnection,
   DashboardResponse,
   EvaluateRuleRequest,
+  ExternalChangeOp,
   Factory,
   FactoryDetailResponse,
   HealthResponse,
@@ -19,6 +21,7 @@ import type {
   LogsResponse,
   MemoryRule,
   MorningBriefingResponse,
+  ProjectInspectResponse,
   RedlineConfig,
   Repo,
   RoleRoutingConfig,
@@ -28,14 +31,24 @@ import type {
 export class ApiError extends Error {
   status: number;
   path: string;
+  code: string;
   detail: string;
+  params?: Record<string, string | number>;
 
-  constructor(status: number, path: string, detail: string) {
+  constructor(
+    status: number,
+    path: string,
+    detail: string,
+    code = 'api_error',
+    params?: Record<string, string | number>,
+  ) {
     super(tCurrent('error.api', { status, path, detail }));
     this.name = 'ApiError';
     this.status = status;
     this.path = path;
+    this.code = code;
     this.detail = detail;
+    this.params = params;
   }
 }
 
@@ -92,12 +105,20 @@ export class SolFactoryApi {
     const res = await fetch(url, { ...init, headers });
     if (!res.ok) {
       let detail = res.statusText || tCurrent('error.requestFailed');
+      let code = 'api_error';
+      let params: Record<string, string | number> | undefined;
       try {
         const text = await res.text();
         if (text) {
           try {
-            const parsed = JSON.parse(text) as { error?: string; message?: string };
-            detail = parsed.error ?? parsed.message ?? text;
+            const parsed = JSON.parse(text) as Partial<ApiErrorEnvelope>;
+            if (typeof parsed.error === 'string' && parsed.error.trim()) {
+              code = parsed.error.trim();
+            }
+            detail = parsed.message ?? parsed.error ?? text;
+            if (parsed.params && typeof parsed.params === 'object') {
+              params = parsed.params;
+            }
           } catch {
             detail = text;
           }
@@ -105,7 +126,7 @@ export class SolFactoryApi {
       } catch {
         // Keep statusText
       }
-      throw new ApiError(res.status, path, detail);
+      throw new ApiError(res.status, path, detail, code, params);
     }
     if (res.status === 204) {
       return undefined as T;
@@ -124,7 +145,14 @@ export class SolFactoryApi {
     return this.request<DashboardResponse>(`/v1/dashboard${q}`);
   }
 
-  // Repos
+  // Projects & Repos
+  inspectProject(rootPath: string): Promise<ProjectInspectResponse> {
+    return this.request<ProjectInspectResponse>('/v1/projects/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ rootPath }),
+    });
+  }
+
   listRepos(): Promise<Repo[]> {
     return this.request<Repo[]>('/v1/repos');
   }
@@ -222,6 +250,22 @@ export class SolFactoryApi {
 
   getCard(cardId: string): Promise<CardDetailResponse> {
     return this.request<CardDetailResponse>(`/v1/cards/${encodeURIComponent(cardId)}`);
+  }
+
+  createCardSandbox(cardId: string): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/sandbox`, {
+      method: 'POST',
+    });
+  }
+
+  stageExternalFile(
+    cardId: string,
+    body: { targetPath: string; op: ExternalChangeOp; content?: string },
+  ): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}/stage-external`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   }
 
   approveCard(cardId: string, explicitRedlineConfirm = false): Promise<Card> {
