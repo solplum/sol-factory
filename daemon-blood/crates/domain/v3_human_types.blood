@@ -1,0 +1,282 @@
+namespace domain
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RigorTier {
+    Auto
+    Light
+    Standard
+    Strict
+}
+
+pub fn rigor_tier_to_wire(r: RigorTier) -> str {
+    match r {
+        .Auto => "auto"
+        .Light => "light"
+        .Standard => "standard"
+        .Strict => "strict"
+    }
+}
+
+pub fn rigor_tier_from_wire(s: str) -> RigorTier {
+    match s {
+        "light" => .Light
+        "standard" => .Standard
+        "strict" => .Strict
+        _ => .Auto
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum EvidenceTier {
+    None
+    DiffOnly
+    TestsPassed
+    BreakerVerified
+    VisualProof
+}
+
+pub fn evidence_tier_to_wire(e: EvidenceTier) -> str {
+    match e {
+        .None => "none"
+        .DiffOnly => "diff_only"
+        .TestsPassed => "tests_passed"
+        .BreakerVerified => "breaker_verified"
+        .VisualProof => "visual_proof"
+    }
+}
+
+pub fn evidence_tier_from_wire(s: str) -> EvidenceTier {
+    match s {
+        "diff_only" => .DiffOnly
+        "tests_passed" => .TestsPassed
+        "breaker_verified" => .BreakerVerified
+        "visual_proof" => .VisualProof
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum CardMessageKind {
+    Chat
+    Steer
+    ReworkRequest
+    Explain
+    Restatement
+    System
+}
+
+pub fn card_message_kind_to_wire(k: CardMessageKind) -> str {
+    match k {
+        .Chat => "chat"
+        .Steer => "steer"
+        .ReworkRequest => "rework_request"
+        .Explain => "explain"
+        .Restatement => "restatement"
+        .System => "system"
+    }
+}
+
+pub fn card_message_kind_from_wire(s: str) -> CardMessageKind {
+    match s {
+        "steer" => .Steer
+        "rework_request" => .ReworkRequest
+        "explain" => .Explain
+        "restatement" => .Restatement
+        "system" => .System
+        _ => .Chat
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum CardStageStep {
+    Reproduce
+    Code
+    Clean
+    Verify
+}
+
+pub fn card_stage_step_to_wire(s: CardStageStep) -> str {
+    match s {
+        .Reproduce => "reproduce"
+        .Code => "code"
+        .Clean => "clean"
+        .Verify => "verify"
+    }
+}
+
+pub fn card_stage_step_from_wire(s: str) -> Option<CardStageStep> {
+    match s {
+        "reproduce" => .Some(.Reproduce)
+        "code" => .Some(.Code)
+        "clean" => .Some(.Clean)
+        "verify" => .Some(.Verify)
+        _ => .None
+    }
+}
+
+@derive(Eq, Show)
+pub struct HumanSummary {
+    pub what_changed: str
+    pub why_safe: str
+    pub evidence_tier: EvidenceTier
+    pub plain_risk_reasons: Vec<str>
+    pub decision_fork_question: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct TaskContract {
+    pub lead_restatement: str
+    pub goal: str
+    pub acceptance_criteria: Vec<str>
+    pub protected_boundaries: Vec<str>
+    pub touched_boundaries: Vec<str>
+    pub rigor_tier: RigorTier
+}
+
+@derive(Eq, Show)
+pub struct DependencyLockInfo {
+    pub blocked_by_card_id: str
+    pub blocked_by_seq: u64
+    pub blocked_by_title: str
+    pub blocked_by_state: ColumnState
+}
+
+@derive(Eq, Show)
+pub struct ReframeTerm {
+    pub id: str
+    pub term: str
+    pub plain_meaning: str
+    pub matched_phrase: str
+    pub adds_value: str
+    pub selected_by_default: bool
+}
+
+@derive(Eq, Show)
+pub struct SharpenResult {
+    pub original_text: str
+    pub rewritten_prompt: str
+    pub lead_restatement: str
+    pub blind_spots: Vec<str>
+    pub raw_source_start: str
+    pub acceptance_criteria: Vec<str>
+    pub experiment_vs_taste: str
+    pub reframe_triggered: bool
+    pub reframe_reason: Option<str>
+    pub reframe_terms: Vec<ReframeTerm>
+    pub touched_boundaries: Vec<str>
+    pub rigor_tier: RigorTier
+}
+
+@derive(Eq, Show)
+pub struct ClarifyOption {
+    pub id: str
+    pub label: str
+    pub value: str
+}
+
+@derive(Eq, Show)
+pub struct ClarifyQuestion {
+    pub id: str
+    pub prompt: str
+    pub options: Vec<ClarifyOption>
+}
+
+@derive(Eq, Show)
+pub struct ClarifyAnswer {
+    pub question_id: str
+    pub value: str
+}
+
+@derive(Eq, Show)
+pub struct SuggestedCardDraft {
+    pub id: str
+    pub title: str
+    pub description: str
+    pub lead_restatement: str
+    pub acceptance_criteria: Vec<str>
+    pub selected: bool
+}
+
+@derive(Eq, Show)
+pub struct LeadChatTurn {
+    pub id: str
+    pub factory_id: str
+    pub role: str
+    pub text: str
+    pub lead_restatement: Option<str>
+    pub questions: Vec<ClarifyQuestion>
+    pub sharpen_result: Option<SharpenResult>
+    pub suggested_cards: Vec<SuggestedCardDraft>
+    pub touched_boundaries: Vec<str>
+    pub ready_to_queue: bool
+    pub queued_card_ids: Vec<str>
+    pub rigor_tier: RigorTier
+    pub ts: i64
+}
+
+@derive(Eq, Show)
+pub struct LeadChatAnalysis {
+    pub reply_text: str
+    pub lead_restatement: str
+    pub questions: Vec<ClarifyQuestion>
+    pub suggested_cards: Vec<SuggestedCardDraft>
+    pub touched_boundaries: Vec<str>
+    pub ready_to_queue: bool
+    pub rigor_tier: RigorTier
+}
+
+@derive(Eq, Show)
+pub struct FlowDiagramNode {
+    pub id: str
+    pub label: str
+    pub changed: bool
+}
+
+@derive(Eq, Show)
+pub struct FlowDiagramEdge {
+    pub from: str
+    pub to: str
+    pub label: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct FlowDiagramSpec {
+    pub mermaid: str
+    pub direction: str
+    pub nodes: Vec<FlowDiagramNode>
+    pub edges: Vec<FlowDiagramEdge>
+}
+
+@derive(Eq, Show)
+pub struct CardExplainResult {
+    pub card_id: str
+    pub how_it_worked: str
+    pub what_changed_here: str
+    pub why_rest_is_safe: str
+    pub diagram: Option<FlowDiagramSpec>
+    pub generated_at: i64
+}
+
+@derive(Eq, Show)
+pub struct CardMessage {
+    pub id: str
+    pub card_id: str
+    pub role: str
+    pub kind: CardMessageKind
+    pub text: str
+    pub explain: Option<CardExplainResult>
+    pub ts: i64
+}
+
+@derive(Eq, Show)
+pub struct CardHumanMeta {
+    pub card_id: str
+    pub lead_restatement: Option<str>
+    pub acceptance_criteria: Vec<str>
+    pub protected_boundaries: Vec<str>
+    pub human_change: Option<str>
+    pub human_safety: Option<str>
+    pub evidence_tier: EvidenceTier
+    pub rigor_tier: RigorTier
+    pub blocked_by_card_ids: Vec<str>
+}

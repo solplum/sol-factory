@@ -6,22 +6,36 @@ import { useFactoryStore } from '@/store/factoryStore';
 export function TopBar() {
   const { locale, t } = useI18n();
   const activeView = useFactoryStore((s) => s.activeView);
+  const dashboard = useFactoryStore((s) => s.dashboard);
+  const selectedFactoryId = useFactoryStore((s) => s.selectedFactoryId);
+  const selectedCardId = useFactoryStore((s) => s.selectedCardId);
   const factoryDetail = useFactoryStore((s) => s.factoryDetail);
+  const cardDetail = useFactoryStore((s) => s.cardDetail);
   const wsStatus = useFactoryStore((s) => s.wsStatus);
   const nightShiftActive = useFactoryStore((s) => s.nightShiftActive);
   const setCommandPaletteOpen = useFactoryStore((s) => s.setCommandPaletteOpen);
   const toggleNightShift = useFactoryStore((s) => s.toggleNightShift);
 
+  const activeFactoryName =
+    factoryDetail?.factory.name ??
+    dashboard?.factories.find((f) => f.id === selectedFactoryId)?.name ??
+    null;
+
   const viewTitle =
     activeView === 'map'
       ? t('nav.map')
-      : activeView === 'board'
-        ? factoryDetail?.factory.name ?? t('nav.board')
-        : activeView === 'briefing'
-          ? t('nav.briefing')
-          : activeView === 'rules'
-            ? t('nav.rules')
-            : t('nav.settings');
+      : activeView === 'chat'
+        ? t('nav.chat')
+        : activeView === 'board'
+          ? activeFactoryName ?? t('nav.board')
+          : activeView === 'briefing'
+            ? t('nav.briefing')
+            : activeView === 'rules'
+              ? t('nav.rules')
+              : t('nav.settings');
+
+  const cardSeqLabel =
+    selectedCardId && cardDetail?.card ? `#${cardDetail.card.seqNumber}` : null;
 
   const showWsWarning = wsStatus !== 'open';
 
@@ -36,8 +50,19 @@ export function TopBar() {
         </span>
         <span className="text-[var(--text-muted)]">/</span>
         <span className="truncate text-[12px] font-medium text-[var(--text-secondary)]">
-          {viewTitle}
+          {selectedCardId && activeFactoryName ? activeFactoryName : viewTitle}
         </span>
+        {cardSeqLabel && (
+          <>
+            <span className="text-[var(--text-muted)]">/</span>
+            <span
+              data-testid="topbar-card-seq"
+              className="shrink-0 font-mono text-[12px] font-semibold text-[var(--text-primary)]"
+            >
+              {cardSeqLabel}
+            </span>
+          </>
+        )}
       </div>
 
       <div className="flex shrink-0 items-center gap-2" data-no-drag>

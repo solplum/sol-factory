@@ -13,18 +13,22 @@ export {
   localizeAuditDetail,
   localizeBreakerCheck,
   localizeBreakerDetail,
+  localizeCardMessageKind,
   localizeCompiledSpecItem,
   localizeEffort,
   localizeEngineComplianceNote,
   localizeEngineLabel,
   localizeError,
+  localizeEvidenceTier,
   localizeExternalOp,
   localizeGatekeeperNotes,
   localizeGatekeeperStatus,
+  localizeRigorTier,
   localizeRiskReason,
   localizeRole,
   localizeRuleReason,
   localizeRunStatus,
+  localizeStageStep,
   localizeThemeLabel,
   localizeWorkspaceKind,
 } from './semantic';
@@ -46,7 +50,7 @@ export function readUrlLocaleOverride(): Locale | null {
   if (typeof window === 'undefined') return null;
   try {
     const params = new URLSearchParams(window.location.search);
-    return normalizeLocale(params.get('lang'));
+    return normalizeLocale(params.get('locale') ?? params.get('lang'));
   } catch {
     return null;
   }

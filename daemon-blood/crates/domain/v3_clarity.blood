@@ -1,0 +1,2049 @@
+namespace domain
+
+pub fn normalize_locale(raw: str) -> str {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    if lower.starts_with("zh") {
+        "zh-CN"
+    } else {
+        "en-US"
+    }
+}
+
+priv fn is_zh(locale: str) -> bool {
+    normalize_locale(locale) == "zh-CN"
+}
+
+priv fn is_decorative_codepoint(cp: u32) -> bool {
+    if cp >= 0x1F300 && cp <= 0x1FAFF {
+        return true
+    }
+    if cp >= 0x2600 && cp <= 0x27BF {
+        return true
+    }
+    if cp == 0xFE0E || cp == 0xFE0F || cp == 0x200D || cp == 0x20E3 {
+        return true
+    }
+    false
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn replace_en_word_ci(text: str, word_lower: str, replacement: str) -> str {
+    let lower = std.text.ascii_lower_str(text)
+    let wlen = word_lower.len()
+    let n = text.len()
+    if wlen == 0 || n < wlen {
+        return text.clone()
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        if i + wlen <= n && lower.is_char_boundary(i) && lower.is_char_boundary(i + wlen) && lower[i..i + wlen] == word_lower {
+            let prev_ok = if i == 0 { true } else { !is_ascii_alpha(text.byte(i - 1)) }
+            let next_ok = if i + wlen == n { true } else { !is_ascii_alpha(text.byte(i + wlen)) }
+            if prev_ok && next_ok {
+                let first_upper = text.byte(i) >= 65 && text.byte(i) <= 90
+                if first_upper && !replacement.is_empty() && replacement.byte(0) >= 97 && replacement.byte(0) <= 122 {
+                    let up_b: u8 = replacement.byte(0) - 32
+                    let tmp = std.bytes.Bytes.new()
+                    tmp.push_byte(up_b)
+                    let head = tmp.to_str() ?? ""
+                    out.push(head)
+                    if replacement.len() > 1 {
+                        out.push(replacement[1..replacement.len()])
+                    }
+                } else {
+                    out.push(replacement)
+                }
+                i += wlen
+                continue
+            }
+        }
+        let next_i = i + 1
+        while next_i < n && !text.is_char_boundary(next_i) {
+            next_i += 1
+        }
+        out.push(text[i..next_i])
+        i = next_i
+    }
+    out
+}
+
+priv fn collapse_spaces_preserve_newlines(text: str) -> str {
+    let out = ""
+    let lines = text.lines()
+    let li: u64 = 0
+    while li < lines.len() {
+        if li > 0 {
+            out.push("\n")
+        }
+        let line = lines[li].trim()
+        let cleaned = ""
+        let prev_space = false
+        let i: u64 = 0
+        let n = line.len()
+        while i < n {
+            let b = line.byte(i)
+            if b == 32 || b == 9 {
+                if !prev_space {
+                    cleaned.push(" ")
+                    prev_space = true
+                }
+                i += 1
+            } else {
+                prev_space = false
+                let next_i = i + 1
+                while next_i < n && !line.is_char_boundary(next_i) {
+                    next_i += 1
+                }
+                cleaned.push(line[i..next_i])
+                i = next_i
+            }
+        }
+        let fixed = cleaned
+            .replace(" ,", ",")
+            .replace(" .", ".")
+            .replace(" !", "!")
+            .replace(" ?", "?")
+            .replace(" ;", ";")
+            .replace(" ，", "，")
+            .replace(" 。", "。")
+            .trim()
+        out.push(fixed)
+        li += 1
+    }
+    out.trim().clone()
+}
+
+pub fn sanitize_bro_unslop(text: str) -> str {
+    let stripped = ""
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let dec = std.text.decode_char(text, i)
+        let cp: u32 = dec.c
+        let step = dec.len
+        let next_i = if step == 0 { i + 1 } else { i + step }
+        if cp == 0x2014 || cp == 0x2013 || cp == 0x2015 {
+            stripped.push(", ")
+        } else if !is_decorative_codepoint(cp) {
+            if next_i <= n {
+                stripped.push(text[i..next_i])
+            }
+        }
+        i = next_i
+    }
+
+    let s = stripped
+    s = replace_en_word_ci(s, "delving", "checking")
+    s = replace_en_word_ci(s, "delves", "checks")
+    s = replace_en_word_ci(s, "delve", "check")
+    s = replace_en_word_ci(s, "leveraging", "using")
+    s = replace_en_word_ci(s, "leveraged", "used")
+    s = replace_en_word_ci(s, "leverages", "uses")
+    s = replace_en_word_ci(s, "leverage", "use")
+    s = replace_en_word_ci(s, "utilizing", "using")
+    s = replace_en_word_ci(s, "utilized", "used")
+    s = replace_en_word_ci(s, "utilizes", "uses")
+    s = replace_en_word_ci(s, "utilize", "use")
+    s = replace_en_word_ci(s, "crucial", "important")
+    s = replace_en_word_ci(s, "seamlessly", "smoothly")
+    s = replace_en_word_ci(s, "seamless", "smooth")
+    s = replace_en_word_ci(s, "landscape", "setup")
+    s = replace_en_word_ci(s, "paradigm", "model")
+    s = replace_en_word_ci(s, "enhancing", "improving")
+    s = replace_en_word_ci(s, "enhanced", "improved")
+    s = replace_en_word_ci(s, "enhances", "improves")
+    s = replace_en_word_ci(s, "enhance", "improve")
+    s = replace_en_word_ci(s, "fostering", "supporting")
+    s = replace_en_word_ci(s, "fosters", "supports")
+    s = replace_en_word_ci(s, "foster", "support")
+    s = replace_en_word_ci(s, "underscoring", "showing")
+    s = replace_en_word_ci(s, "underscores", "shows")
+    s = replace_en_word_ci(s, "underscore", "show")
+    s = replace_en_word_ci(s, "pivotal", "key")
+
+    s = s.replace("全面赋能", "支持")
+    s = s.replace("无缝衔接", "顺畅连接")
+    s = s.replace("显著提升", "提升")
+    s = s.replace("至关重要", "很关键")
+    s = s.replace("底层基座", "基础部分")
+    s = s.replace("闭环赋能", "完整跑通")
+    s = s.replace("抓手", "切入点")
+
+    let s2 = s.replace(", ,", ",").replace(",,", ",").replace("，,", "，").replace(",，", "，")
+    collapse_spaces_preserve_newlines(s2)
+}
+
+priv fn is_ascii_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+pub fn truncate_utf8_word_safe(s: str, max_bytes: u64) -> str {
+    let trimmed = s.trim()
+    if trimmed.len() <= max_bytes {
+        return trimmed.clone()
+    }
+    let cut = trimmed.floor_char_boundary(max_bytes)
+    if cut < trimmed.len() && cut > 0 && is_ascii_word_byte(trimmed.byte(cut - 1)) && is_ascii_word_byte(trimmed.byte(cut)) {
+        let back = cut
+        while back > 0 && trimmed.byte(back - 1) != 32 {
+            back -= 1
+        }
+        if back > 0 {
+            cut = back
+        }
+    }
+    let head = trimmed[0..cut].trim()
+    if head.is_empty() {
+        let fallback = trimmed[0..trimmed.floor_char_boundary(max_bytes)].trim()
+        "${fallback}…"
+    } else {
+        "${head}…"
+    }
+}
+
+priv fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    truncate_utf8_word_safe(s, max_bytes)
+}
+
+priv fn first_sentence(s: str) -> str {
+    let clean = sanitize_bro_unslop(s)
+    if clean.is_empty() {
+        return ""
+    }
+    let line = clean.lines()[0].trim()
+    truncate_utf8(line, 160)
+}
+
+pub fn extract_diff_files(diff_patch: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    for line in diff_patch.lines() {
+        let candidate = ""
+        if line.starts_with("diff --git a/") {
+            if (try line.find(" b/")) is .Ok(idx) {
+                candidate = line[idx + 3..line.len()].trim().clone()
+            }
+        } else if line.starts_with("+++ b/") {
+            candidate = line[6..line.len()].trim().clone()
+        } else if line.starts_with("+++ ") && !line.starts_with("+++ /dev/null") {
+            let rest = line[4..line.len()].trim()
+            if rest.starts_with("b/") {
+                candidate = rest[2..rest.len()].trim().clone()
+            } else {
+                candidate = rest.clone()
+            }
+        }
+        if !candidate.is_empty() && candidate != "/dev/null" && !seen.contains(candidate) {
+            seen.insert(candidate.clone())
+            out.push(candidate)
+        }
+    }
+    out
+}
+
+priv fn count_diff_changed_lines(diff_patch: str) -> (u64, u64) {
+    let added: u64 = 0
+    let removed: u64 = 0
+    for line in diff_patch.lines() {
+        if line.starts_with("+") && !line.starts_with("+++") {
+            added += 1
+        } else if line.starts_with("-") && !line.starts_with("---") {
+            removed += 1
+        }
+    }
+    (added, removed)
+}
+
+priv fn humanize_area_label(raw_lower: str, zh: bool) -> str {
+    if raw_lower.contains("auth") || raw_lower.contains("login") || raw_lower.contains("oauth") || raw_lower.contains("token") || raw_lower.contains("permission") || raw_lower.contains("security") {
+        return if zh { "登录、权限与安全校验" } else { "sign-in, permissions, and security" }
+    }
+    if raw_lower.contains("payment") || raw_lower.contains("billing") || raw_lower.contains("stripe") {
+        return if zh { "支付与计费流程" } else { "billing and payments" }
+    }
+    if raw_lower.contains(".env") || raw_lower.contains("password") || raw_lower.contains("secret") || raw_lower.contains("api_key") || raw_lower.contains("private key") {
+        return if zh { "密钥与账号凭据" } else { "credentials and secret keys" }
+    }
+    if raw_lower.contains("migration") || raw_lower.contains("drop table") || raw_lower.contains("delete from") || raw_lower.contains("alter table") || raw_lower.contains("truncate") || raw_lower.contains("schema") {
+        return if zh { "数据库表结构与存量数据" } else { "database structure and stored data" }
+    }
+    if raw_lower.contains("workflow") || raw_lower.contains("dockerfile") || raw_lower.contains("k8s") || raw_lower.contains("deploy") || raw_lower.contains("release") {
+        return if zh { "部署与发布配置" } else { "deployment and release setup" }
+    }
+    if raw_lower.contains("push --force") || raw_lower.contains("force") {
+        return if zh { "代码提交历史安全" } else { "Git commit history safety" }
+    }
+    if zh { "受保护的核心区域" } else { "a protected core area" }
+}
+
+priv fn extract_quoted_segment(s: str, after_prefix: str) -> str {
+    if (try s.find(after_prefix)) is .Ok(idx) {
+        let rest = s[idx + after_prefix.len()..s.len()]
+        if (try rest.find("'")) is .Ok(end_idx) {
+            return rest[0..end_idx].clone()
+        }
+    }
+    ""
+}
+
+pub fn humanize_risk_reasons(reasons: [str], locale: str) -> Vec<str> {
+    let zh = is_zh(locale)
+    let out: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    for r in reasons {
+        let lower = std.text.ascii_lower_str(r.trim())
+        let msg = ""
+        if lower.starts_with("external_sensitive_path:") {
+            let p = r[24..r.len()].trim()
+            msg = if zh {
+                "尝试写入项目外受保护的系统或密钥路径（$p）。"
+            } else {
+                "Writes to a protected system or credential path outside this project ($p)."
+            }
+        } else if lower.starts_with("external_delete:") {
+            let p = r[16..r.len()].trim()
+            msg = if zh {
+                "尝试删除项目外已存在的文件（$p）。"
+            } else {
+                "Deletes an existing file outside this project ($p)."
+            }
+        } else if lower.starts_with("external_overwrite:") {
+            let p = r[19..r.len()].trim()
+            msg = if zh {
+                "尝试覆盖项目外已存在的文件（$p）。"
+            } else {
+                "Overwrites an existing file outside this project ($p)."
+            }
+        } else if lower.starts_with("sandbox_git_init:") {
+            let p = r[17..r.len()].trim()
+            msg = if zh {
+                "在隔离沙箱内新建了代码仓库（$p），需要人工确认。"
+            } else {
+                "Initializes a new Git repository inside the sandbox ($p) and needs your review."
+            }
+        } else if lower.contains("changed file count") {
+            msg = if zh {
+                "单次修改的文件数量超出了安全上限，需要你重点核对影响范围。"
+            } else {
+                "Changes more files in one pass than the safety ceiling allows, so it needs a closer look."
+            }
+        } else if lower.contains("changed line count") {
+            msg = if zh {
+                "单次修改的代码行数超出了安全上限，需要你重点核对改动内容。"
+            } else {
+                "Changes more lines in one pass than the safety ceiling allows, so it needs a closer look."
+            }
+        } else if lower.contains("merge rebase conflict") || lower.contains("sub-repo merge conflict") || lower.contains("merge conflict") {
+            msg = if zh {
+                "与目标分支的最新改动存在冲突，需要确认后再合并。"
+            } else {
+                "Conflicts with newer changes on the target branch and needs your review."
+            }
+        } else if lower.starts_with("path '") {
+            let fpath = extract_quoted_segment(r, "path '")
+            let area = humanize_area_label(lower, zh)
+            msg = if zh {
+                "改动涉及敏感位置（$fpath），关系到$area。"
+            } else {
+                "Touches a sensitive file ($fpath) covering $area."
+            }
+        } else if lower.contains("diff line matches") {
+            let area = humanize_area_label(lower, zh)
+            msg = if zh {
+                "改动内容包含敏感操作，可能影响$area。"
+            } else {
+                "Contains a sensitive code change affecting $area."
+            }
+        } else if lower.contains("path matched") {
+            let area = humanize_area_label(lower, zh)
+            msg = if zh {
+                "改动涉及敏感目录，关系到$area。"
+            } else {
+                "Touches a sensitive area covering $area."
+            }
+        } else {
+            let clean = sanitize_bro_unslop(r)
+            if !clean.is_empty() {
+                msg = if zh {
+                    "触发了安全复核条件：$clean"
+                } else {
+                    "Needs extra safety review: $clean"
+                }
+            }
+        }
+        let final_msg = sanitize_bro_unslop(msg)
+        if !final_msg.is_empty() && !seen.contains(final_msg) {
+            seen.insert(final_msg.clone())
+            out.push(final_msg)
+        }
+    }
+    out
+}
+
+pub fn compute_honest_evidence_tier(
+    card: Card,
+    artifacts: [ProofArtifact],
+    breaker_opt: Option<BreakerReport>,
+    diff_patch: str,
+    runs: [AgentRun],
+) -> EvidenceTier {
+    let breaker_failed = match breaker_opt {
+        .Some(br) => !br.passed || !br.console_errors.is_empty() || !br.page_errors.is_empty() || !br.failed_requests.is_empty()
+        .None => false
+    }
+    let breaker_passed = match breaker_opt {
+        .Some(br) => br.passed && br.console_errors.is_empty() && br.page_errors.is_empty() && br.failed_requests.is_empty()
+        .None => false
+    }
+
+    let has_visual = false
+    let has_terminal_log = false
+    for a in artifacts {
+        if a.byte_size > 0 {
+            match a.kind {
+                .VideoMp4 | .BeforeMp4 | .AfterMp4 | .ScreenshotBefore | .ScreenshotAfter => has_visual = true
+                .TerminalLog => has_terminal_log = true
+                _ => {}
+            }
+        }
+    }
+
+    let has_passed_run = false
+    for r in runs {
+        if r.status == .Done {
+            let role_l = std.text.ascii_lower_str(r.role_name)
+            let act_l = std.text.ascii_lower_str(r.activity)
+            if role_l.contains("prover") || role_l.contains("test") || role_l.contains("gatekeeper") || act_l.contains("test") || act_l.contains("pass") || act_l.contains("verif") {
+                has_passed_run = true
+            }
+        }
+    }
+    let has_tests = !breaker_failed && (has_passed_run || (has_terminal_log && card.gatekeeper_status == .Some(.Pass)))
+    let has_diff = !diff_patch.trim().is_empty() || card.merge_sha.is_some() || !card.sub_repo_commits.is_empty() || !card.external_changes.is_empty()
+
+    if has_visual && !breaker_failed {
+        return .VisualProof
+    }
+    if breaker_passed {
+        return .BreakerVerified
+    }
+    if has_tests {
+        return .TestsPassed
+    }
+    if has_diff {
+        return .DiffOnly
+    }
+    .None
+}
+
+pub fn derive_card_stage(
+    card: Card,
+    runs: [AgentRun],
+    artifacts: [ProofArtifact],
+    diff_patch: str,
+) -> Option<CardStageStep> {
+    match card.column_state {
+        .Planned | .Cancelled => .None
+        .Proving | .NeedsYou | .Merged => .Some(.Verify)
+        .Building => {
+            if !artifacts.is_empty() {
+                return .Some(.Verify)
+            }
+            for r in runs {
+                if r.status == .Running || r.status == .Starting {
+                    let act = std.text.ascii_lower_str(r.activity)
+                    let role = std.text.ascii_lower_str(r.role_name)
+                    if role.contains("prover") || role.contains("gatekeeper") || act.contains("verify") || act.contains("prove") || act.contains("test") || act.contains("breaker") {
+                        return .Some(.Verify)
+                    }
+                    if act.contains("clean") || act.contains("lint") || act.contains("format") || act.contains("tidy") {
+                        return .Some(.Clean)
+                    }
+                    if act.contains("reproduce") || act.contains("inspect") || act.contains("investigate") {
+                        return .Some(.Reproduce)
+                    }
+                    return .Some(.Code)
+                }
+            }
+            if !diff_patch.trim().is_empty() || card.worktree_path.is_some() {
+                .Some(.Code)
+            } else {
+                .Some(.Reproduce)
+            }
+        }
+    }
+}
+
+pub fn build_human_summary(
+    card: Card,
+    meta_opt: Option<CardHumanMeta>,
+    artifacts: [ProofArtifact],
+    breaker_opt: Option<BreakerReport>,
+    diff_patch: str,
+    runs: [AgentRun],
+    locale: str,
+) -> HumanSummary {
+    let zh = is_zh(locale)
+    let tier = compute_honest_evidence_tier(card, artifacts, breaker_opt, diff_patch, runs)
+    let plain_reasons = humanize_risk_reasons(card.risk_reasons.view_of(), locale)
+    let diff_files = extract_diff_files(diff_patch)
+    let file_count = diff_files.len() + card.external_changes.len()
+    let clean_title = sanitize_bro_unslop(card.title)
+    let goal_text = match meta_opt {
+        .Some(m) => match m.lead_restatement {
+            .Some(lr) => if lr.trim().is_empty() { clean_title.clone() } else { first_sentence(lr) }
+            .None => clean_title.clone()
+        }
+        .None => clean_title.clone()
+    }
+
+    let what_changed = if file_count == 1 {
+        let fname = if !diff_files.is_empty() { diff_files[0].clone() } else { card.external_changes[0].target_path.clone() }
+        if zh {
+            "修改了 $fname，以完成「$clean_title」。"
+        } else {
+            "Updated $fname to complete \"$clean_title\"."
+        }
+    } else if file_count > 1 {
+        let preview_names: Vec<str> = []
+        let pi: u64 = 0
+        while pi < diff_files.len() && preview_names.len() < 3 {
+            preview_names.push(diff_files[pi].clone())
+            pi += 1
+        }
+        let ej: u64 = 0
+        while ej < card.external_changes.len() && preview_names.len() < 3 {
+            preview_names.push(card.external_changes[ej].target_path.clone())
+            ej += 1
+        }
+        let sep = if zh { "、" } else { ", " }
+        let joined = std.text.join(preview_names, sep)
+        if zh {
+            "修改了 $file_count 个文件（$joined），以完成「$clean_title」。"
+        } else {
+            "Updated $file_count files ($joined) to complete \"$clean_title\"."
+        }
+    } else if card.column_state == .Merged {
+        if zh {
+            "已完成并合入「$clean_title」。"
+        } else {
+            "Completed and merged \"$clean_title\"."
+        }
+    } else if card.column_state == .Building || card.column_state == .Proving {
+        if zh {
+            "正在隔离工作区中处理「$clean_title」。"
+        } else {
+            "Working on \"$clean_title\" inside an isolated workspace."
+        }
+    } else {
+        if zh {
+            "已排队待办「$clean_title」，目前尚未改动代码。"
+        } else {
+            "Queued \"$clean_title\" with no code edits yet."
+        }
+    }
+
+    let breaker_failed = match breaker_opt {
+        .Some(br) => !br.passed || !br.console_errors.is_empty() || !br.page_errors.is_empty() || !br.failed_requests.is_empty()
+        .None => false
+    }
+
+    let why_safe = if card.risk_level == .HighRedline && card.column_state == .Merged {
+        if card.reverted {
+            if zh {
+                "这项触及安全边界的改动此前已由你显式确认合入，目前已经安全回滚撤销。"
+            } else {
+                "This change touched a protected safety boundary, was explicitly approved by you before merging, and has since been safely rolled back."
+            }
+        } else {
+            if zh {
+                "这项改动触及了受保护的安全边界，已由你显式确认后合入，并保留了可随时撤销的回滚记录。"
+            } else {
+                "This change touched a protected safety boundary, was explicitly approved by you before merging, and remains cleanly reversible."
+            }
+        }
+    } else if card.risk_level == .HighRedline {
+        if zh {
+            "触及了受保护的安全边界，已锁定等待你逐项确认后才会合入。"
+        } else {
+            "Touches a protected safety boundary and stays locked until you explicitly approve it."
+        }
+    } else if breaker_failed {
+        let (ce, pe, fe) = match breaker_opt {
+            .Some(br) => (br.console_errors.len(), br.page_errors.len(), br.failed_requests.len())
+            .None => (0u64, 0u64, 0u64)
+        }
+        if zh {
+            "自动检查发现了运行异常（控制台 $ce 条、页面错误 $pe 条、失败请求 $fe 条），暂不建议直接合入。"
+        } else {
+            "Automated checks caught runtime issues ($ce console errors, $pe page errors, $fe failed requests), so it is not ready to merge yet."
+        }
+    } else {
+        match tier {
+            .VisualProof => if zh {
+                if card.column_state == .Merged {
+                    "已附真实前后画面对比证据，且未触碰安全红线，已安全合入。"
+                } else {
+                    "已附真实前后画面对比证据，且未触碰安全红线，可安心合入。"
+                }
+            } else {
+                "Backed by real before/after visual proof with no safety boundaries touched."
+            }
+            .BreakerVerified => if zh {
+                "已通过自动浏览器冒烟与异常检查，且未触碰安全红线。"
+            } else {
+                "Passed automated browser checks with no safety boundaries touched."
+            }
+            .TestsPassed => if zh {
+                "已通过自动测试校验，且未触碰安全红线。"
+            } else {
+                "Passed automated test verification with no safety boundaries touched."
+            }
+            .DiffOnly => if zh {
+                if card.column_state == .Merged {
+                    "该改动未触碰安全红线并已合入，当前仅留存了代码改动记录，如有需要可随时回滚。"
+                } else {
+                    "当前仅有代码改动记录，尚未附上自动测试或画面证据，合入前建议先快速查看改动。"
+                }
+            } else {
+                if card.column_state == .Merged {
+                    "This change stayed clear of safety boundaries and was merged with only the code diff recorded, and it can be rolled back anytime."
+                } else {
+                    "Only the code diff is present so far without automated tests or visual proof yet, so review the diff before merging."
+                }
+            }
+            .None => if zh {
+                "目前尚未改动主分支代码，所有操作都在隔离状态下准备。"
+            } else {
+                "No code changes or test runs exist yet, so the main branch remains untouched."
+            }
+        }
+    }
+
+    let decision_fork: Option<str> = if card.risk_level == .HighRedline && card.column_state == .NeedsYou {
+        .Some(if zh {
+            "这项改动触及受保护范围，要确认合入目标分支，还是退回调整方案？"
+        } else {
+            "This change touches a protected boundary. Should we approve and merge it, or send it back for rework?"
+        })
+    } else if breaker_failed && card.column_state == .NeedsYou {
+        .Some(if zh {
+            "自动冒烟检查发现了错误，要先退回修复再验收吗？"
+        } else {
+            "Automated browser checks caught errors. Should we send this card back to fix them first?"
+        })
+    } else if card.column_state == .NeedsYou && tier == .DiffOnly {
+        .Some(if zh {
+            "当前只有代码差异而缺少自动验证证据，要直接合入还是先补跑检查？"
+        } else {
+            "Only a code diff is available without automated proof yet. Merge now or run verification first?"
+        })
+    } else {
+        .None
+    }
+
+    let _ = goal_text
+    HumanSummary {
+        what_changed: sanitize_bro_unslop(what_changed),
+        why_safe: sanitize_bro_unslop(why_safe),
+        evidence_tier: tier,
+        plain_risk_reasons: plain_reasons,
+        decision_fork_question: decision_fork,
+    }
+}
+
+priv fn push_unique(mut xs: Vec<str>, item: str) {
+    if !item.is_empty() && !xs.contains(item) {
+        xs.push(item.clone())
+    }
+}
+
+pub fn detect_touched_boundaries(
+    text: str,
+    protected_boundaries: [str],
+    locale: str,
+) -> Vec<str> {
+    let zh = is_zh(locale)
+    let lower = std.text.ascii_lower_str(text)
+    let touched: Vec<str> = []
+
+    let has_auth_bound = false
+    let has_pay_bound = false
+    let has_db_bound = false
+    let has_deploy_bound = false
+    let has_force_bound = false
+    let has_secret_bound = false
+
+    for b in protected_boundaries {
+        let bl = std.text.ascii_lower_str(b)
+        if bl.contains("auth") || bl.contains("login") || bl.contains("oauth") || bl.contains("token") || bl.contains("permission") || bl.contains("security") || b.contains("认证") || b.contains("登录") || b.contains("权限") || b.contains("安全") {
+            has_auth_bound = true
+        }
+        if bl.contains("payment") || bl.contains("billing") || bl.contains("stripe") || b.contains("支付") || b.contains("计费") {
+            has_pay_bound = true
+        }
+        if bl.contains("migration") || bl.contains("drop table") || bl.contains("delete from") || bl.contains("alter table") || bl.contains("schema") || b.contains("数据库") || b.contains("迁移") {
+            has_db_bound = true
+        }
+        if bl.contains("deploy") || bl.contains("workflow") || bl.contains("dockerfile") || bl.contains("k8s") || bl.contains("release") || b.contains("部署") || b.contains("发布") {
+            has_deploy_bound = true
+        }
+        if bl.contains("force") || b.contains("强推") {
+            has_force_bound = true
+        }
+        if bl.contains(".env") || bl.contains("secret") || bl.contains("password") || bl.contains("private key") || bl.contains("api_key") || b.contains("密钥") || b.contains("凭据") {
+            has_secret_bound = true
+        }
+    }
+
+    if has_auth_bound && (lower.contains("auth") || lower.contains("login") || lower.contains("oauth") || lower.contains("permission") || lower.contains("jwt") || lower.contains("session token") || text.contains("登录") || text.contains("鉴权") || text.contains("权限") || text.contains("认证")) {
+        push_unique(
+            mut touched,
+            if zh { "涉及登录认证与权限控制（合入前需人工确认）" } else { "Touches sign-in, authentication, or permissions (requires human approval)" },
+        )
+    }
+    if has_pay_bound && (lower.contains("payment") || lower.contains("billing") || lower.contains("stripe") || lower.contains("checkout charge") || lower.contains("invoice") || text.contains("支付") || text.contains("计费") || text.contains("扣费") || text.contains("账单")) {
+        push_unique(
+            mut touched,
+            if zh { "涉及支付与计费逻辑（合入前需人工确认）" } else { "Touches billing or payment logic (requires human approval)" },
+        )
+    }
+    if has_db_bound && (lower.contains("migration") || lower.contains("drop table") || lower.contains("alter table") || lower.contains("delete from") || lower.contains("truncate") || lower.contains("database schema") || text.contains("数据库迁移") || text.contains("删表") || text.contains("表结构")) {
+        push_unique(
+            mut touched,
+            if zh { "涉及数据库表结构或迁移操作（合入前需人工确认）" } else { "Touches database schema or migrations (requires human approval)" },
+        )
+    }
+    if has_deploy_bound && (lower.contains("deploy") || lower.contains(".github/workflows") || lower.contains("dockerfile") || lower.contains("k8s") || lower.contains("kubernetes") || lower.contains("production release") || text.contains("部署") || text.contains("发布流水线") || text.contains("上线脚本")) {
+        push_unique(
+            mut touched,
+            if zh { "涉及部署与发布流水线配置（合入前需人工确认）" } else { "Touches deployment or release pipeline configuration (requires human approval)" },
+        )
+    }
+    if has_force_bound && (lower.contains("force push") || lower.contains("push --force") || lower.contains("push -f") || text.contains("强推") || text.contains("强制推送")) {
+        push_unique(
+            mut touched,
+            if zh { "涉及禁止项：禁止强制推送代码历史" } else { "Conflicts with hard limit: force-pushing Git history is prohibited" },
+        )
+    }
+    if has_secret_bound && (lower.contains(".env") || lower.contains("secret_key") || lower.contains("api_key") || lower.contains("private key") || lower.contains("~/.ssh") || text.contains("密钥") || text.contains("私钥") || text.contains("环境变量文件")) {
+        push_unique(
+            mut touched,
+            if zh { "涉及密钥或敏感配置文件（合入前需人工确认）" } else { "Touches secrets or sensitive environment files (requires human approval)" },
+        )
+    }
+
+    for b in protected_boundaries {
+        let bt = b.trim()
+        let bl = std.text.ascii_lower_str(bt)
+        if bt.len() >= 4 && bt.len() <= 32 && !bl.contains(" ") && !bl.contains("auth") && !bl.contains("login") && !bl.contains("oauth") && !bl.contains("token") && !bl.contains("permission") && !bl.contains("security") && !bl.contains("payment") && !bl.contains("billing") && !bl.contains("stripe") && !bl.contains("migration") && !bl.contains("deploy") && !bl.contains("release") && !bl.contains("dockerfile") && !bl.contains("workflow") && !bl.contains(".env") && !bl.contains("password") && !bl.contains("secret") && !bl.contains("api_key") {
+            if lower.contains(bl) {
+                push_unique(
+                    mut touched,
+                    if zh { "触及受保护规则「$bt」（合入前需人工确认）" } else { "Touches protected boundary \"$bt\" (requires human approval)" },
+                )
+            }
+        }
+    }
+
+    touched
+}
+
+priv fn strip_note_prefix(line: str) -> (str, bool) {
+    let t = line.trim()
+    if t.starts_with("- [ ] ") || t.starts_with("- [x] ") || t.starts_with("- [X] ") {
+        return (t[6..t.len()].trim().clone(), true)
+    }
+    if t.starts_with("- ") || t.starts_with("* ") {
+        return (t[2..t.len()].trim().clone(), true)
+    }
+    if t.starts_with("• ") {
+        return (t[4..t.len()].trim().clone(), true)
+    }
+    if t.starts_with("· ") {
+        return (t[3..t.len()].trim().clone(), true)
+    }
+    let idx: u64 = 0
+    while idx < t.len() && t.byte(idx) >= 48 && t.byte(idx) <= 57 {
+        idx += 1
+    }
+    if idx > 0 && idx < t.len() {
+        let b = t.byte(idx)
+        if (b == 46 || b == 41) && idx + 1 < t.len() && t.byte(idx + 1) == 32 {
+            return (t[idx + 2..t.len()].trim().clone(), true)
+        }
+        if idx + 3 <= t.len() && t.is_char_boundary(idx + 3) && t[idx..idx + 3] == "、" {
+            return (t[idx + 3..t.len()].trim().clone(), true)
+        }
+    }
+    (t.clone(), false)
+}
+
+priv fn build_draft_criteria(item_clean: str, zh: bool) -> Vec<str> {
+    let short = truncate_utf8(item_clean, 60)
+    if zh {
+        [
+            "完成「$short」的核心行为改动且可实际触发验证。",
+            "原有相关页面与测试保持正常，不引入回归报错。",
+        ]
+    } else {
+        [
+            "Deliver the core change for \"$short\" and verify it runs cleanly.",
+            "Keep neighboring flows and existing tests passing with no regressions.",
+        ]
+    }
+}
+
+pub fn extract_multi_note_drafts(text: str, locale: str) -> Vec<SuggestedCardDraft> {
+    let zh = is_zh(locale)
+    let raw_lines = text.lines()
+    let items: Vec<str> = []
+    let bullet_hits: u64 = 0
+    for raw in raw_lines {
+        let trimmed = raw.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let (clean_part, had_bullet) = strip_note_prefix(trimmed)
+        let clean = sanitize_bro_unslop(clean_part)
+        if clean.len() >= 3 {
+            if had_bullet {
+                bullet_hits += 1
+            }
+            items.push(clean)
+        }
+    }
+    if items.len() < 2 {
+        return []
+    }
+    if bullet_hits == 0 && items.len() < 2 {
+        return []
+    }
+    let drafts: Vec<SuggestedCardDraft> = []
+    let i: u64 = 0
+    while i < items.len() && i < 12 {
+        let it = items[i]
+        let title = truncate_utf8(it, 72)
+        let restatement = if zh {
+            "独立处理「$title」，改完后单独验证并等待确认。"
+        } else {
+            "Handle \"$title\" as its own focused task with clear verification."
+        }
+        drafts.push(SuggestedCardDraft {
+            id: "draft_${i + 1}",
+            title,
+            description: it.clone(),
+            lead_restatement: sanitize_bro_unslop(restatement),
+            acceptance_criteria: build_draft_criteria(it, zh),
+            selected: true,
+        })
+        i += 1
+    }
+    drafts
+}
+
+priv fn has_concrete_anchor(text: str) -> bool {
+    let lower = std.text.ascii_lower_str(text)
+    if lower.contains(".ts") || lower.contains(".tsx") || lower.contains(".js") || lower.contains(".blood") || lower.contains(".rs") || lower.contains(".py") || lower.contains(".go") || lower.contains(".css") || lower.contains(".md") || lower.contains("src/") || lower.contains("crates/") || lower.contains("/v1/") {
+        return true
+    }
+    if lower.contains("when ") || lower.contains("should ") || lower.contains("verify ") || lower.contains("from ") && lower.contains(" to ") {
+        return true
+    }
+    if text.contains("改为") || text.contains("改成") || text.contains("点击") || text.contains("返回") || text.contains("验收") || text.contains("按钮") && text.contains("文案") {
+        return true
+    }
+    false
+}
+
+priv fn is_ambiguous_request(text: str, zh: bool) -> bool {
+    let clean = text.trim()
+    let lower = std.text.ascii_lower_str(clean)
+    if has_concrete_anchor(clean) {
+        return false
+    }
+    let vague_en: [str; 12] = [
+        "better",
+        "faster",
+        "cleaner",
+        "improve",
+        "optimize",
+        "fix it",
+        "make it nice",
+        "refactor",
+        "redesign",
+        "slow",
+        "weird",
+        "broken",
+    ]
+    for v in vague_en {
+        if lower.contains(v) {
+            return true
+        }
+    }
+    let vague_zh: [str; 11] = [
+        "优化",
+        "改一下",
+        "更好",
+        "更快",
+        "重构",
+        "太慢",
+        "不好用",
+        "整理一下",
+        "修一下",
+        "美化",
+        "卡顿",
+    ]
+    for vz in vague_zh {
+        if clean.contains(vz) {
+            return true
+        }
+    }
+    if zh {
+        clean.len() < 24
+    } else {
+        clean.len() < 28
+    }
+}
+
+pub fn analyze_lead_chat_turn(
+    text: str,
+    rigor_tier: RigorTier,
+    selected_answers: [ClarifyAnswer],
+    protected_boundaries: [str],
+    locale: str,
+) -> LeadChatAnalysis {
+    let zh = is_zh(locale)
+    let clean = sanitize_bro_unslop(text.trim())
+    let touched = detect_touched_boundaries(text, protected_boundaries, locale)
+    let drafts = extract_multi_note_drafts(text, locale)
+    let short_goal = truncate_utf8(first_sentence(clean), 96)
+
+    if drafts.len() >= 2 {
+        let count = drafts.len()
+        let restatement = if zh {
+            "我把你发来的 $count 条笔记拆成了可单独勾选的任务卡，确认后就能批量排队。"
+        } else {
+            "I split your $count notes into checkable task cards so you can queue the ones you want."
+        }
+        let reply = if !touched.is_empty() {
+            if zh {
+                "已识别出 $count 条独立事项并生成了候选卡片。其中部分内容触及受保护边界，入队和合入时都会保留人工确认。"
+            } else {
+                "I separated these into $count candidate cards. Note that part of this touches a protected boundary and will stay gated for your approval."
+            }
+        } else {
+            if zh {
+                "已把这 $count 条事项拆好，你可以取消不需要的条目，确认后一键入队。"
+            } else {
+                "I broke these into $count draft cards. Uncheck anything you want to skip, then queue them when ready."
+            }
+        }
+        return LeadChatAnalysis {
+            reply_text: sanitize_bro_unslop(reply),
+            lead_restatement: sanitize_bro_unslop(restatement),
+            questions: [],
+            suggested_cards: drafts,
+            touched_boundaries: touched,
+            ready_to_queue: true,
+            rigor_tier,
+        }
+    }
+
+    if !selected_answers.is_empty() {
+        let ans_vals: Vec<str> = []
+        for a in selected_answers {
+            let av = sanitize_bro_unslop(a.value.trim())
+            if !av.is_empty() {
+                ans_vals.push(av)
+            }
+        }
+        let sep = if zh { "、" } else { "; " }
+        let ans_summary = std.text.join(ans_vals, sep)
+        let restatement = if zh {
+            "按你的确认（$ans_summary），我们会把「$short_goal」做成边界清晰、可直接验收的改动。"
+        } else {
+            "With your choices ($ans_summary), we will deliver \"$short_goal\" as a focused, verifiable change."
+        }
+        let reply = if !touched.is_empty() {
+            if zh {
+                "方向已经清楚了，可以直接入队开工。这项改动触及了受保护边界，完成后会锁定等你确认。"
+            } else {
+                "Everything is clear and ready to queue. Because it touches a protected boundary, it will stop for your explicit approval before merging."
+            }
+        } else {
+            if zh {
+                "范围和验收口径已经对齐，随时可以一键入队让团队开始处理。"
+            } else {
+                "Scope and checks are aligned, so this is ready to queue whenever you say go."
+            }
+        }
+        return LeadChatAnalysis {
+            reply_text: sanitize_bro_unslop(reply),
+            lead_restatement: sanitize_bro_unslop(restatement),
+            questions: [],
+            suggested_cards: [],
+            touched_boundaries: touched,
+            ready_to_queue: true,
+            rigor_tier,
+        }
+    }
+
+    if is_ambiguous_request(clean, zh) {
+        let questions: Vec<ClarifyQuestion> = []
+        if zh {
+            questions.push(ClarifyQuestion {
+                id: "scope",
+                prompt: "这次希望改动控制在多大范围？",
+                options: [
+                    ClarifyOption { id: "scope_minimal", label: "只做最小改动，先解决当前痛点", value: "最小范围修复当前问题" },
+                    ClarifyOption { id: "scope_full", label: "顺带理顺相关交互和边界情况", value: "完整覆盖主流程与边界情况" },
+                ],
+            })
+            if !touched.is_empty() {
+                questions.push(ClarifyQuestion {
+                    id: "boundary",
+                    prompt: "这件事触及了受保护区域，怎么处理更稳妥？",
+                    options: [
+                        ClarifyOption { id: "boundary_confirm", label: "允许修改，完成后等我逐项确认", value: "允许改动敏感区并人工确认" },
+                        ClarifyOption { id: "boundary_avoid", label: "先绕开敏感区，只改外围逻辑", value: "避开敏感区域仅改外围" },
+                    ],
+                })
+            } else {
+                questions.push(ClarifyQuestion {
+                    id: "verify",
+                    prompt: "完成后你最想看哪种验证结果？",
+                    options: [
+                        ClarifyOption { id: "verify_visual", label: "前后画面对比 + 自动检查", value: "提供前后画面对比与自动检查" },
+                        ClarifyOption { id: "verify_tests", label: "自动化测试全部通过即可", value: "以自动化测试通过为准" },
+                    ],
+                })
+            }
+        } else {
+            questions.push(ClarifyQuestion {
+                id: "scope",
+                prompt: "How wide should this change go?",
+                options: [
+                    ClarifyOption { id: "scope_minimal", label: "Smallest focused fix only", value: "minimal focused fix" },
+                    ClarifyOption { id: "scope_full", label: "Fix the main flow and edge cases", value: "full flow and edge cases" },
+                ],
+            })
+            if !touched.is_empty() {
+                questions.push(ClarifyQuestion {
+                    id: "boundary",
+                    prompt: "This touches a protected area. How should we handle it?",
+                    options: [
+                        ClarifyOption { id: "boundary_confirm", label: "Edit it and pause for my approval", value: "edit protected area with human approval" },
+                        ClarifyOption { id: "boundary_avoid", label: "Stay outside the protected area", value: "keep changes outside protected area" },
+                    ],
+                })
+            } else {
+                questions.push(ClarifyQuestion {
+                    id: "verify",
+                    prompt: "What proof do you want before merging?",
+                    options: [
+                        ClarifyOption { id: "verify_visual", label: "Before/after visual proof + checks", value: "visual proof and automated checks" },
+                        ClarifyOption { id: "verify_tests", label: "Passing automated tests are enough", value: "passing automated tests" },
+                    ],
+                })
+            }
+        }
+
+        let restatement = if zh {
+            "我理解你想处理「$short_goal」，但目标范围和验收标准还不够具体。"
+        } else {
+            "I hear you want to work on \"$short_goal\", and I need two quick choices so we build the right thing."
+        }
+        let reply = if zh {
+            "点选下面两个选项对齐范围，或者先点「帮我想深一点」补齐细节，我们就能马上入队。"
+        } else {
+            "Pick an option below to lock the scope, or sharpen the brief first, and we can queue it right away."
+        }
+        return LeadChatAnalysis {
+            reply_text: sanitize_bro_unslop(reply),
+            lead_restatement: sanitize_bro_unslop(restatement),
+            questions,
+            suggested_cards: [],
+            touched_boundaries: touched,
+            ready_to_queue: false,
+            rigor_tier,
+        }
+    }
+
+    let restatement = if zh {
+        "我理解你要做的是「$short_goal」，我们会用最小必要改动完成并附上真实核验结果。"
+    } else {
+        "In plain terms, you want \"$short_goal\" delivered with a focused change and honest verification."
+    }
+    let reply = if !touched.is_empty() {
+        if zh {
+            "需求已经很清晰，可以直接入队。注意它触及了受保护边界，合入前会自动停下来等你确认。"
+        } else {
+            "This request is clear and ready to queue. Because it touches a protected boundary, it will pause for your approval before merging."
+        }
+    } else {
+        if zh {
+            "需求已经很明确，未触碰任何敏感红线，可以直接入队开始做。"
+        } else {
+            "This request is clear with no protected boundaries touched, so it is ready to queue."
+        }
+    }
+    LeadChatAnalysis {
+        reply_text: sanitize_bro_unslop(reply),
+        lead_restatement: sanitize_bro_unslop(restatement),
+        questions: [],
+        suggested_cards: [],
+        touched_boundaries: touched,
+        ready_to_queue: true,
+        rigor_tier,
+    }
+}
+
+priv fn make_reframe_term(
+    id: str,
+    matched_phrase: str,
+    zh: bool,
+    selected: bool,
+) -> ReframeTerm {
+    let mp = matched_phrase.clone()
+    match id {
+        "idempotency" => ReframeTerm {
+            id: "idempotency",
+            term: if zh { "幂等性" } else { "Idempotency" },
+            plain_meaning: if zh { "同一个操作不小心点两次或重试发送，最终结果也只生效一次。" } else { "Running the same action twice produces the same single result without duplicates." },
+            matched_phrase: mp,
+            adds_value: if zh { "避免重复扣费、重复建单或脏数据，边界清晰且好测。" } else { "Prevents duplicate charges or records with a clear testable rule." },
+            selected_by_default: selected,
+        }
+        "debounce" => ReframeTerm {
+            id: "debounce",
+            term: if zh { "防抖" } else { "Debounce" },
+            plain_meaning: if zh { "等用户停手一小会儿再发请求，而不是每敲一个字就发一次。" } else { "Wait for a short pause after the last input before firing the request." },
+            matched_phrase: mp,
+            adds_value: if zh { "减少多余请求和界面抖动，响应更稳。" } else { "Cuts wasted requests and stops UI flicker while typing." },
+            selected_by_default: selected,
+        }
+        "optimistic_ui" => ReframeTerm {
+            id: "optimistic_ui",
+            term: if zh { "乐观更新" } else { "Optimistic UI" },
+            plain_meaning: if zh { "界面先立刻展示更新结果，后台确认失败时再悄悄回退并提示。" } else { "Update the screen right away and roll back cleanly if the server rejects it." },
+            matched_phrase: mp,
+            adds_value: if zh { "交互感觉更跟手，同时把失败回滚路径写明确。" } else { "Feels instant while keeping rollback behavior explicit on failure." },
+            selected_by_default: selected,
+        }
+        "rate_limit" => ReframeTerm {
+            id: "rate_limit",
+            term: if zh { "限流" } else { "Rate Limiting" },
+            plain_meaning: if zh { "限制单个来源在单位时间内最多请求几次，超出就温和拦下。" } else { "Cap how many requests one caller can make in a time window." },
+            matched_phrase: mp,
+            adds_value: if zh { "保护服务不被连点或异常脚本打满。" } else { "Protects the service from accidental loops or traffic spikes." },
+            selected_by_default: selected,
+        }
+        "pagination" => ReframeTerm {
+            id: "pagination",
+            term: if zh { "游标分页" } else { "Cursor Pagination" },
+            plain_meaning: if zh { "按批拉取数据，只取当前一屏需要的条目，而不是一次全塞进页面。" } else { "Fetch data in small stable slices instead of loading every row at once." },
+            matched_phrase: mp,
+            adds_value: if zh { "数据变多后页面依然顺畅，也不会因为中途新增数据而跳行。" } else { "Keeps large lists fast and avoids skipped items when new rows arrive." },
+            selected_by_default: selected,
+        }
+        "backoff_retry" => ReframeTerm {
+            id: "backoff_retry",
+            term: if zh { "退避重试" } else { "Backoff & Retry" },
+            plain_meaning: if zh { "临时失败时拉长间隔自动重试有限次数，不再一直死磕。" } else { "Retry transient failures with growing pauses and a clear stop limit." },
+            matched_phrase: mp,
+            adds_value: if zh { "抗住短暂网络抖动，又不会把故障放大成雪崩。" } else { "Survives brief network blips without hammering a struggling service." },
+            selected_by_default: selected,
+        }
+        "atomic_write" => ReframeTerm {
+            id: "atomic_write",
+            term: if zh { "原子写入" } else { "Atomic File Write" },
+            plain_meaning: if zh { "先写到临时文件确认完整，再一次性替换目标文件，防止写一半损坏。" } else { "Write to a temp file first and swap it in once complete so crashes never leave half-written data." },
+            matched_phrase: mp,
+            adds_value: if zh { "断电或中途崩溃时原文件依然完好可恢复。" } else { "Protects existing files from corruption if anything fails mid-save." },
+            selected_by_default: selected,
+        }
+        "state_machine" => ReframeTerm {
+            id: "state_machine",
+            term: if zh { "显式状态机" } else { "Explicit State Machine" },
+            plain_meaning: if zh { "用明确的状态枚举代替一堆零散开关，规定哪些状态能互相切换。" } else { "Replace tangled boolean flags with named states and explicit transitions." },
+            matched_phrase: mp,
+            adds_value: if zh { "杜绝又在加载又报错的矛盾界面状态。" } else { "Eliminates impossible half-loaded UI or backend states." },
+            selected_by_default: selected,
+        }
+        "focus_trap" => ReframeTerm {
+            id: "focus_trap",
+            term: if zh { "焦点锁定" } else { "Keyboard Focus Trap" },
+            plain_meaning: if zh { "弹窗打开时把键盘切换焦点留在弹窗内，关闭后自动回到原按钮。" } else { "Keep Tab navigation inside an open dialog and restore focus when it closes." },
+            matched_phrase: mp,
+            adds_value: if zh { "键盘操作顺手不迷路，也符合无障碍规范。" } else { "Prevents keyboard focus from leaking behind modals." },
+            selected_by_default: selected,
+        }
+        _ => ReframeTerm {
+            id: "single_source_of_truth",
+            term: if zh { "单一数据源" } else { "Single Source of Truth" },
+            plain_meaning: if zh { "同一份数据只在一处维护，其他地方都从这里派生读取，避免各说各话。" } else { "Store each fact in one canonical place and derive every display from it." },
+            matched_phrase: mp,
+            adds_value: if zh { "彻底解决两处页面数字或状态对不上的问题。" } else { "Stops different screens or records from drifting out of sync." },
+            selected_by_default: selected,
+        }
+    }
+}
+
+priv fn is_term_selected(selected_term_ids: [str], id: str) -> bool {
+    if selected_term_ids.is_empty() {
+        return true
+    }
+    for s in selected_term_ids {
+        if s == id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_first_phrase(text: str, lower: str, phrases: [str]) -> Option<str> {
+    for p in phrases {
+        let pl = std.text.ascii_lower_str(p)
+        if lower.contains(pl) || text.contains(p) {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+priv fn push_reframe_unique(mut terms: Vec<ReframeTerm>, t: ReframeTerm) {
+    for ex in terms {
+        if ex.id == t.id {
+            return
+        }
+    }
+    if terms.len() < 3 {
+        terms.push(t.clone())
+    }
+}
+
+priv fn detect_colloquial_reframe(
+    text: str,
+    include_jargon: bool,
+    selected_term_ids: [str],
+    locale: str,
+) -> (bool, Option<str>, Vec<ReframeTerm>) {
+    let zh = is_zh(locale)
+    let lower = std.text.ascii_lower_str(text)
+    let terms: Vec<ReframeTerm> = []
+
+    if !(lower.contains("idempoten") || text.contains("幂等")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "click twice",
+                "clicking twice",
+                "double click",
+                "sent twice",
+                "submit twice",
+                "same request twice",
+                "duplicate charge",
+                "don't do it twice",
+                "点两次",
+                "重复提交",
+                "重复扣款",
+                "提交两遍",
+                "发重了",
+                "防止重复",
+                "多次点击",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("idempotency", p, zh, is_term_selected(selected_term_ids, "idempotency")))
+        }
+    }
+
+    if !(lower.contains("debounce") || text.contains("防抖")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "stops typing",
+                "stop typing",
+                "every keystroke",
+                "while typing",
+                "wait until they finish typing",
+                "打字停一下",
+                "每敲一个字",
+                "输入太快",
+                "停顿后再触发",
+                "边输边发请求",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("debounce", p, zh, is_term_selected(selected_term_ids, "debounce")))
+        }
+    }
+
+    if !(lower.contains("optimistic") || text.contains("乐观更新")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "show it right away",
+                "before server replies",
+                "before the server responds",
+                "feel instant",
+                "update screen before backend",
+                "先显示成功",
+                "马上反馈不用等",
+                "不等服务器先变",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("optimistic_ui", p, zh, is_term_selected(selected_term_ids, "optimistic_ui")))
+        }
+    }
+
+    if !(lower.contains("rate limit") || lower.contains("rate-limit") || text.contains("限流")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "spams the button",
+                "too many calls",
+                "flooding",
+                "spam requests",
+                "狂刷",
+                "请求太多",
+                "刷爆",
+                "限制频率",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("rate_limit", p, zh, is_term_selected(selected_term_ids, "rate_limit")))
+        }
+    }
+
+    if !(lower.contains("pagination") || lower.contains("cursor") || text.contains("分页")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "thousands of rows",
+                "list gets huge",
+                "load more when scrolling",
+                "freezes with lots of items",
+                "一次加载卡死",
+                "滚到底再加载",
+                "列表太长",
+                "数据太多卡住",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("pagination", p, zh, is_term_selected(selected_term_ids, "pagination")))
+        }
+    }
+
+    if !(lower.contains("backoff") || lower.contains("circuit breaker") || text.contains("退避") || text.contains("熔断")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "network hiccups",
+                "wait a bit and try again",
+                "keep trying when",
+                "fails once and gives up",
+                "keeps spinning",
+                "spinning forever",
+                "infinite spinner",
+                "网络抖一下",
+                "等一会儿再重试",
+                "断网重连",
+                "老是转圈",
+                "一直转圈",
+                "一直加载",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("backoff_retry", p, zh, is_term_selected(selected_term_ids, "backoff_retry")))
+        }
+    }
+
+    if !(lower.contains("atomic") || text.contains("原子写入")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "half-written",
+                "corrupted if crash",
+                "crash while saving",
+                "写一半",
+                "保存中途崩溃",
+                "文件写坏",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("atomic_write", p, zh, is_term_selected(selected_term_ids, "atomic_write")))
+        }
+    }
+
+    if !(lower.contains("state machine") || text.contains("状态机")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "too many boolean",
+                "states get out of sync",
+                "half loaded",
+                "keeps spinning",
+                "spinning forever",
+                "infinite spinner",
+                "goes blank",
+                "blank screen",
+                "white screen",
+                "一堆布尔开关",
+                "状态互相打架",
+                "卡在中间状态",
+                "老是转圈",
+                "一直转圈",
+                "一直加载",
+                "白屏",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("state_machine", p, zh, is_term_selected(selected_term_ids, "state_machine")))
+        }
+    }
+
+    if !(lower.contains("focus trap") || lower.contains("aria") || text.contains("焦点锁定")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "tab key escapes",
+                "keyboard gets lost behind",
+                "按tab跑到后面",
+                "焦点乱跑",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("focus_trap", p, zh, is_term_selected(selected_term_ids, "focus_trap")))
+        }
+    }
+
+    if !(lower.contains("single source of truth") || text.contains("单一数据源")) {
+        let m = find_first_phrase(
+            text,
+            lower,
+            [
+                "two places disagree",
+                "out of sync between",
+                "different numbers in two places",
+                "break other",
+                "breaking something else",
+                "两边数字对不上",
+                "两处状态不一致",
+                "改了这里那里没同步",
+                "把别处搞坏",
+                "改来改去",
+                "牵一发动全身",
+                "改坏别的地方",
+            ],
+        )
+        if m is .Some(p) {
+            push_reframe_unique(mut terms, make_reframe_term("single_source_of_truth", p, zh, is_term_selected(selected_term_ids, "single_source_of_truth")))
+        }
+    }
+
+    if !terms.is_empty() {
+        if terms.len() == 1 {
+            let primary_id = terms[0].id
+            let pair_id = match primary_id {
+                "idempotency" => "state_machine"
+                "debounce" => "rate_limit"
+                "optimistic_ui" => "single_source_of_truth"
+                "rate_limit" => "idempotency"
+                "pagination" => "single_source_of_truth"
+                "backoff_retry" => "idempotency"
+                "atomic_write" => "state_machine"
+                "state_machine" => "single_source_of_truth"
+                "focus_trap" => "state_machine"
+                _ => "state_machine"
+            }
+            let pair_phrase = if zh { "配套边界约束" } else { "companion safety boundary" }
+            push_reframe_unique(mut terms, make_reframe_term(pair_id, pair_phrase, zh, is_term_selected(selected_term_ids, pair_id)))
+        }
+        let reason = if zh {
+            "检测到你在用日常说法描述常见工程模式，已用白话补上对应术语，帮助执行更准确。"
+        } else {
+            "Detected everyday wording for established engineering patterns and attached plain explanations so the implementation stays exact."
+        }
+        return (true, .Some(reason), terms)
+    }
+
+    if include_jargon {
+        let fallback_phrase = if zh { "按你的要求补充" } else { "requested term anchor" }
+        push_reframe_unique(mut terms, make_reframe_term("single_source_of_truth", fallback_phrase, zh, is_term_selected(selected_term_ids, "single_source_of_truth")))
+        push_reframe_unique(mut terms, make_reframe_term("state_machine", fallback_phrase, zh, is_term_selected(selected_term_ids, "state_machine")))
+        let reason = if zh {
+            "已按你的要求补充了 2 个常用工程概念和白话解释。"
+        } else {
+            "Added 2 relevant engineering terms with plain explanations because you asked to include them."
+        }
+        return (true, .Some(reason), terms)
+    }
+
+    (false, .None, [])
+}
+
+priv fn select_relevant_repo_files(text: str, repo_files: [str]) -> Vec<str> {
+    let lower = std.text.ascii_lower_str(text)
+    let picked: Vec<str> = []
+    for rf in repo_files {
+        let fl = std.text.ascii_lower_str(rf)
+        let stem = fl
+        if (try stem.find(".")) is .Ok(dot) {
+            if dot > 0 {
+                stem = stem[0..dot].clone()
+            }
+        }
+        if stem.len() >= 3 && lower.contains(stem) {
+            if !picked.contains(rf) && picked.len() < 4 {
+                picked.push(rf.clone())
+            }
+        }
+    }
+    let anchors: [str; 8] = [
+        "AGENTS.md",
+        "package.json",
+        "Cargo.toml",
+        "workspace.blood",
+        "tsconfig.json",
+        "pyproject.toml",
+        "src",
+        "crates",
+    ]
+    for anc in anchors {
+        for rf in repo_files {
+            if rf == anc || rf.starts_with("$anc/") {
+                if !picked.contains(rf) && picked.len() < 4 {
+                    picked.push(rf.clone())
+                }
+            }
+        }
+    }
+    for rf in repo_files {
+        if !picked.contains(rf) && picked.len() < 4 {
+            picked.push(rf.clone())
+        }
+    }
+    picked
+}
+
+pub fn sharpen_and_reframe(
+    text: str,
+    rigor_tier: RigorTier,
+    include_jargon: bool,
+    selected_term_ids: [str],
+    repo_files: [str],
+    protected_boundaries: [str],
+    locale: str,
+) -> SharpenResult {
+    let zh = is_zh(locale)
+    let orig = text.trim().clone()
+    let clean = sanitize_bro_unslop(orig)
+    let short_goal = truncate_utf8(first_sentence(clean), 100)
+    let touched = detect_touched_boundaries(orig, protected_boundaries, locale)
+    let (reframe_triggered, reframe_reason, reframe_terms) = detect_colloquial_reframe(orig, include_jargon, selected_term_ids, locale)
+    let picked_files = select_relevant_repo_files(orig, repo_files)
+
+    let sep = if zh { "、" } else { ", " }
+    let raw_source_start = if !picked_files.is_empty() {
+        let joined = std.text.join(picked_files, sep)
+        if zh {
+            "先直接查看仓库里的真实文件（$joined），核对当前实现和约束后再动手修改。"
+        } else {
+            "Start by reading the real repo files on disk ($joined) to verify current behavior before changing anything."
+        }
+    } else {
+        if zh {
+            "先定位目标功能对应的真实入口文件和现有测试，确认现状后再开始修改。"
+        } else {
+            "Start by locating the real entry file and existing tests for this behavior before writing code."
+        }
+    }
+
+    let blind_spots: Vec<str> = []
+    if zh {
+        blind_spots.push("空状态、重复触发与失败提示：确认异常输入或连续操作时不会出现界面错乱或静默失败。")
+        blind_spots.push("刷新与回滚安全：确认改动在重新加载后状态一致，且能随时干净撤销。")
+        if !picked_files.is_empty() {
+            blind_spots.push("既有约定对齐：动手前核对 ${picked_files[0]} 及相邻调用方，避免破坏已有接口契约。")
+        }
+    } else {
+        blind_spots.push("Empty, repeat, and error states: confirm bad input or rapid repeats fail cleanly instead of leaving broken state.")
+        blind_spots.push("Reload and rollback safety: confirm state survives refresh and every edit stays easy to revert.")
+        if !picked_files.is_empty() {
+            blind_spots.push("Existing callers and conventions: inspect ${picked_files[0]} and adjacent callers so existing contracts stay intact.")
+        }
+    }
+    if !touched.is_empty() {
+        blind_spots.push(
+            if zh {
+                "安全边界确认：本次改动涉及「${touched[0]}」，合并前必须由人工逐项确认。"
+            } else {
+                "Safety boundary gate: this touches \"${touched[0]}\" and must stop for explicit human sign-off."
+            },
+        )
+    }
+
+    let criteria: Vec<str> = []
+    if zh {
+        criteria.push("按预期完成「$short_goal」，主路径可以实际运行并观察到正确结果。")
+        criteria.push("边界输入与异常路径有明确反馈，不影响周边现有功能。")
+        match rigor_tier {
+            .Light => criteria.push("改动范围保持精简，代码差异清晰可读。")
+            .Strict => criteria.push("所有相关自动测试全部通过，并附上可复核的前后证据与边界核查记录。")
+            _ => criteria.push("相关自动测试或真实页面检查通过，证据与实际改动一致。")
+        }
+    } else {
+        criteria.push("Complete \"$short_goal\" and confirm the main path works on real code.")
+        criteria.push("Handle edge and error paths clearly without breaking neighboring features.")
+        match rigor_tier {
+            .Light => criteria.push("Keep the diff tightly scoped and easy to scan.")
+            .Strict => criteria.push("Pass all relevant automated tests and attach before/after proof plus a boundary audit.")
+            _ => criteria.push("Pass relevant automated tests or live checks with honest proof matching the diff.")
+        }
+    }
+
+    let experiment_vs_taste = if zh {
+        "可验证的技术取舍（边界行为、报错处理、耗时表现）直接靠跑代码和测数据定案；界面风格、文案语气与产品优先级留给你决定。"
+    } else {
+        "Settle testable choices (edge cases, error handling, speed) by running code; leave product copy, visual taste, and priority calls to the human."
+    }
+
+    let lead_restatement = if zh {
+        "我们要在先读真实代码的前提下完成「$short_goal」，并按明确验收标准给出可核对结果。"
+    } else {
+        "We will deliver \"$short_goal\" grounded in the real source files on disk and verified against clear checks."
+    }
+
+    let rewritten = ""
+    if zh {
+        rewritten.push("目标：$clean\n")
+        rewritten.push("起步：$raw_source_start\n")
+        rewritten.push("验收标准：\n")
+        for ac in criteria {
+            rewritten.push("- $ac\n")
+        }
+        rewritten.push("容易遗漏的检查点：\n")
+        for bs in blind_spots {
+            rewritten.push("- $bs\n")
+        }
+        if reframe_triggered {
+            let term_lines: Vec<str> = []
+            for rt in reframe_terms {
+                if rt.selected_by_default {
+                    term_lines.push("${rt.term}：${rt.plain_meaning}")
+                }
+            }
+            if !term_lines.is_empty() {
+                rewritten.push("参考工程约定：\n")
+                for tl in term_lines {
+                    rewritten.push("- $tl\n")
+                }
+            }
+        }
+        rewritten.push("分工原则：$experiment_vs_taste")
+    } else {
+        rewritten.push("Goal: $clean\n")
+        rewritten.push("First step: $raw_source_start\n")
+        rewritten.push("Acceptance criteria:\n")
+        for ac in criteria {
+            rewritten.push("- $ac\n")
+        }
+        rewritten.push("Blind spots to check:\n")
+        for bs in blind_spots {
+            rewritten.push("- $bs\n")
+        }
+        if reframe_triggered {
+            let term_lines: Vec<str> = []
+            for rt in reframe_terms {
+                if rt.selected_by_default {
+                    term_lines.push("${rt.term}: ${rt.plain_meaning}")
+                }
+            }
+            if !term_lines.is_empty() {
+                rewritten.push("Engineering anchors:\n")
+                for tl in term_lines {
+                    rewritten.push("- $tl\n")
+                }
+            }
+        }
+        rewritten.push("Decision split: $experiment_vs_taste")
+    }
+
+    SharpenResult {
+        original_text: orig,
+        rewritten_prompt: sanitize_bro_unslop(rewritten),
+        lead_restatement: sanitize_bro_unslop(lead_restatement),
+        blind_spots,
+        raw_source_start: sanitize_bro_unslop(raw_source_start),
+        acceptance_criteria: criteria,
+        experiment_vs_taste: sanitize_bro_unslop(experiment_vs_taste),
+        reframe_triggered,
+        reframe_reason,
+        reframe_terms,
+        touched_boundaries: touched,
+        rigor_tier,
+    }
+}
+
+priv fn plain_module_label(file_path: str, zh: bool) -> str {
+    let lower = std.text.ascii_lower_str(file_path)
+    if lower.contains("route") || lower.contains("api") || lower.contains("endpoint") || lower.contains("server") {
+        return if zh { "接口路由" } else { "API routes" }
+    }
+    if lower.contains("store") || lower.contains("db") || lower.contains("sql") || lower.contains("repo") || lower.contains("migration") {
+        return if zh { "数据存储" } else { "Data storage" }
+    }
+    if lower.contains("auth") || lower.contains("login") || lower.contains("session") {
+        return if zh { "登录校验" } else { "Sign-in check" }
+    }
+    if lower.contains("codec") || lower.contains("json") || lower.contains("serial") || lower.contains("wire") {
+        return if zh { "数据格式转换" } else { "Data formatting" }
+    }
+    if lower.contains("clarity") || lower.contains("domain") || lower.contains("state") || lower.contains("logic") || lower.contains("service") {
+        return if zh { "核心业务规则" } else { "Core rules" }
+    }
+    if lower.contains("ui") || lower.contains("view") || lower.contains("page") || lower.contains("component") || lower.contains("card") || lower.contains("button") || lower.contains(".tsx") || lower.contains(".css") {
+        return if zh { "界面展示" } else { "Screen view" }
+    }
+    if lower.contains("test") || lower.contains("spec") {
+        return if zh { "自动测试" } else { "Automated tests" }
+    }
+    if lower.contains("config") || lower.contains("setting") || lower.contains("package") || lower.contains("cargo") {
+        return if zh { "项目配置" } else { "Project config" }
+    }
+    let parts = file_path.split("/")
+    let base = if parts.is_empty() { file_path.clone() } else { parts[parts.len() - 1].clone() }
+    if (try base.find(".")) is .Ok(dot) {
+        if dot > 0 {
+            base = base[0..dot].clone()
+        }
+    }
+    let clean = base
+        .replace("_", " ")
+        .replace("-", " ")
+        .replace("\"", "")
+        .replace("[", "")
+        .replace("]", "")
+        .trim()
+        .clone()
+    if clean.is_empty() {
+        return if zh { "处理步骤" } else { "Processing step" }
+    }
+    if zh {
+        "$clean 模块"
+    } else {
+        clean
+    }
+}
+
+priv fn sanitize_mermaid_label(label: str) -> str {
+    sanitize_bro_unslop(label)
+        .replace("\"", "")
+        .replace("[", "(")
+        .replace("]", ")")
+        .replace("\n", " ")
+        .trim()
+        .clone()
+}
+
+priv fn build_conditional_diagram(
+    changed_paths: [str],
+    evidence_tier: EvidenceTier,
+    locale: str,
+) -> Option<FlowDiagramSpec> {
+    let zh = is_zh(locale)
+    if changed_paths.len() < 3 {
+        return .None
+    }
+
+    let labels: Vec<str> = []
+    let i: u64 = 0
+    while i < changed_paths.len() && labels.len() < 5 {
+        let base_lbl = plain_module_label(changed_paths[i], zh)
+        let lbl = base_lbl.clone()
+        if labels.contains(lbl) {
+            let parts = changed_paths[i].split("/")
+            let stem = if parts.is_empty() { changed_paths[i].clone() } else { parts[parts.len() - 1].clone() }
+            if (try stem.find(".")) is .Ok(dot) {
+                if dot > 0 {
+                    stem = stem[0..dot].clone()
+                }
+            }
+            let clean_stem = stem.replace("_", " ").replace("-", " ").trim().clone()
+            lbl = if zh { "$base_lbl（$clean_stem）" } else { "$base_lbl ($clean_stem)" }
+        }
+        let safe_lbl = sanitize_mermaid_label(lbl)
+        if !safe_lbl.is_empty() && !labels.contains(safe_lbl) {
+            labels.push(safe_lbl)
+        }
+        i += 1
+    }
+
+    if labels.len() < 3 {
+        return .None
+    }
+
+    let nodes: Vec<FlowDiagramNode> = []
+    let ni: u64 = 0
+    while ni < labels.len() {
+        nodes.push(FlowDiagramNode {
+            id: "n${ni + 1}",
+            label: labels[ni].clone(),
+            changed: true,
+        })
+        ni += 1
+    }
+
+    if nodes.len() < 6 && (evidence_tier == .TestsPassed || evidence_tier == .BreakerVerified || evidence_tier == .VisualProof) {
+        let v_lbl = if zh { "验证通过" } else { "Verified result" }
+        nodes.push(FlowDiagramNode {
+            id: "n${nodes.len() + 1}",
+            label: v_lbl,
+            changed: false,
+        })
+    }
+
+    let direction = if nodes.len() <= 4 { "LR" } else { "TD" }
+    let edges: Vec<FlowDiagramEdge> = []
+    let ei: u64 = 0
+    while ei + 1 < nodes.len() {
+        edges.push(FlowDiagramEdge {
+            from: nodes[ei].id.clone(),
+            to: nodes[ei + 1].id.clone(),
+            label: .None,
+        })
+        ei += 1
+    }
+
+    let mermaid = "flowchart $direction\n"
+    for n in nodes {
+        mermaid.push("  ${n.id}[\"${n.label}\"]\n")
+    }
+    for e in edges {
+        match e.label {
+            .Some(elbl) => mermaid.push("  ${e.from} -->|\"$elbl\"| ${e.to}\n")
+            .None => mermaid.push("  ${e.from} --> ${e.to}\n")
+        }
+    }
+
+    .Some(FlowDiagramSpec {
+        mermaid: mermaid.trim().clone(),
+        direction,
+        nodes,
+        edges,
+    })
+}
+
+pub fn explain_card_on_demand(
+    card: Card,
+    meta_opt: Option<CardHumanMeta>,
+    diff_patch: str,
+    artifacts: [ProofArtifact],
+    breaker_opt: Option<BreakerReport>,
+    runs: [AgentRun],
+    locale: str,
+    generated_at: i64,
+) -> CardExplainResult {
+    let zh = is_zh(locale)
+    let diff_files = extract_diff_files(diff_patch)
+    let all_paths: Vec<str> = []
+    for df in diff_files {
+        push_unique(mut all_paths, df)
+    }
+    for ec in card.external_changes {
+        push_unique(mut all_paths, ec.target_path)
+    }
+
+    let (added, removed) = count_diff_changed_lines(diff_patch)
+    let tier = compute_honest_evidence_tier(card, artifacts, breaker_opt, diff_patch, runs)
+    let clean_title = sanitize_bro_unslop(card.title)
+
+    let how_it_worked = if !all_paths.is_empty() {
+        let primary_area = plain_module_label(all_paths[0], zh)
+        if zh {
+            "改动前，这项功能由$primary_area按原有流程直接处理，尚未包含「$clean_title」对应的新逻辑。"
+        } else {
+            "Before this change, $primary_area followed the previous flow without the update for \"$clean_title\"."
+        }
+    } else {
+        if zh {
+            "改动前，现有代码按旧逻辑运行，还没有针对「$clean_title」做调整。"
+        } else {
+            "Before this change, the existing code followed the previous behavior without the update for \"$clean_title\"."
+        }
+    }
+
+    let what_changed_here = if !all_paths.is_empty() {
+        let fc = all_paths.len()
+        let first_f = all_paths[0]
+        if fc == 1 {
+            if zh {
+                "这里只修改了 $first_f（新增 $added 行、删改 $removed 行），集中完成「$clean_title」。"
+            } else {
+                "This update edits only $first_f (+$added / -$removed lines) to deliver \"$clean_title\"."
+            }
+        } else {
+            if zh {
+                "这次改动横跨 $fc 个文件（以 $first_f 为入口，共新增 $added 行、删改 $removed 行），协同完成「$clean_title」。"
+            } else {
+                "This update spans $fc files starting at $first_f (+$added / -$removed lines) to deliver \"$clean_title\"."
+            }
+        }
+    } else {
+        let goal_line = match meta_opt {
+            .Some(m) => match m.lead_restatement {
+                .Some(lr) => first_sentence(lr)
+                .None => clean_title.clone()
+            }
+            .None => clean_title.clone()
+        }
+        if zh {
+            "当前卡片的目标是「$goal_line」，但隔离工作区里还没有产生新的代码差异。"
+        } else {
+            "This card targets \"$goal_line\", and no code diff has been written in the isolated workspace yet."
+        }
+    }
+
+    let summary = build_human_summary(card, meta_opt, artifacts, breaker_opt, diff_patch, runs, locale)
+    let why_rest_is_safe = if card.risk_level == .HighRedline && card.column_state == .Merged {
+        if card.reverted {
+            if zh {
+                "其余未涉及的模块没有改动，这项触及安全边界的改动此前经你显式确认合入，现已安全回滚。"
+            } else {
+                "Unrelated modules were not edited; this protected-boundary change was explicitly approved by you before merging and has since been rolled back."
+            }
+        } else {
+            if zh {
+                "其余未涉及的模块没有改动，这项触及安全边界的改动已由你显式确认后合入，且随时可以一键回滚。"
+            } else {
+                "Unrelated modules were not edited; this protected-boundary change was explicitly approved by you before merging and remains cleanly reversible."
+            }
+        }
+    } else if card.risk_level == .HighRedline {
+        if zh {
+            "其余未涉及的模块没有改动，但本次触及了受保护安全边界，因此已锁定等待你确认后再合入。"
+        } else {
+            "Unrelated modules were not edited, yet this change touches a protected boundary and remains locked until you approve it."
+        }
+    } else {
+        match tier {
+            .VisualProof => if zh {
+                "其余模块未被改动，且已有真实前后画面对比证据且未触及红线，不会影响其他功能。"
+            } else {
+                "Other modules stay untouched, and real before/after visual proof with zero redlines confirms the rest of the app stays safe."
+            }
+            .BreakerVerified => if zh {
+                "其余模块未被改动，自动浏览器冒烟检查全部通过且无红线命中，不会破坏现有流程。"
+            } else {
+                "Other modules stay untouched, and passing automated browser checks with zero redlines confirm existing flows remain safe."
+            }
+            .TestsPassed => if zh {
+                "其余模块未被改动，相关自动测试已通过且未触及红线，主流程保持稳定。"
+            } else {
+                "Other modules stay untouched, and passing automated tests with zero redlines keep the rest of the system stable."
+            }
+            .DiffOnly => if zh {
+                "改动局限在当前几个文件且未触及红线，但目前缺少自动测试或画面证据，建议快速核对差异后再合入。"
+            } else {
+                "Edits stay confined to these files with no redlines, though no automated tests or visual proof exist yet so check the diff before merging."
+            }
+            .None => summary.why_safe.clone()
+        }
+    }
+
+    let diagram = build_conditional_diagram(all_paths.view_of(), tier, locale)
+
+    CardExplainResult {
+        card_id: card.id.clone(),
+        how_it_worked: sanitize_bro_unslop(how_it_worked),
+        what_changed_here: sanitize_bro_unslop(what_changed_here),
+        why_rest_is_safe: sanitize_bro_unslop(why_rest_is_safe),
+        diagram,
+        generated_at,
+    }
+}
+
+pub fn build_card_thread_reply(
+    card: Card,
+    meta_opt: Option<CardHumanMeta>,
+    user_text: str,
+    kind: CardMessageKind,
+    diff_patch: str,
+    artifacts: [ProofArtifact],
+    breaker_opt: Option<BreakerReport>,
+    runs: [AgentRun],
+    locale: str,
+) -> str {
+    let zh = is_zh(locale)
+    let lower = std.text.ascii_lower_str(user_text)
+    let summary = build_human_summary(card, meta_opt, artifacts, breaker_opt, diff_patch, runs, locale)
+    let stage_opt = derive_card_stage(card, runs, artifacts, diff_patch)
+    let state_label = match card.column_state {
+        .Planned => if zh { "待办排队中" } else { "queued in Planned" }
+        .Building => if zh { "正在开发中" } else { "in Building" }
+        .Proving => if zh { "正在自动验证中" } else { "in Proving" }
+        .NeedsYou => if zh { "等待你的确认" } else { "waiting in Needs You" }
+        .Merged => if zh { "已合入目标分支" } else { "already Merged" }
+        .Cancelled => if zh { "已取消" } else { "Cancelled" }
+    }
+    let stage_suffix = match stage_opt {
+        .Some(.Reproduce) => if zh { "（当前环节：复现现状）" } else { " (stage: reproduce)" }
+        .Some(.Code) => if zh { "（当前环节：编写修改）" } else { " (stage: code)" }
+        .Some(.Clean) => if zh { "（当前环节：整理清理）" } else { " (stage: clean)" }
+        .Some(.Verify) => if zh { "（当前环节：核验检查）" } else { " (stage: verify)" }
+        .None => ""
+    }
+
+    if kind == .Steer {
+        let short_note = truncate_utf8(sanitize_bro_unslop(user_text), 80)
+        return sanitize_bro_unslop(if zh {
+            "已记下你的补充要求「$short_note」。卡片继续停留在$state_label$stage_suffix，不会被误打回重做；如需立刻返工，点「按这条返工」即可。"
+        } else {
+            "Noted your steering guidance (\"$short_note\"). This card stays $state_label$stage_suffix without being bounced back; trigger rework anytime if you want a new pass."
+        })
+    }
+
+    if lower.contains("risk") || lower.contains("safe") || lower.contains("redline") || user_text.contains("风险") || user_text.contains("安全") || user_text.contains("红线") {
+        let reason_line = if !summary.plain_risk_reasons.is_empty() {
+            let joined = std.text.join(summary.plain_risk_reasons, if zh { "；" } else { "; " })
+            if zh { "具体原因：$joined" } else { "Specific reasons: $joined" }
+        } else {
+            ""
+        }
+        return sanitize_bro_unslop(if zh {
+            "${summary.why_safe} $reason_line"
+        } else {
+            "${summary.why_safe} $reason_line"
+        })
+    }
+
+    if lower.contains("diff") || lower.contains("change") || lower.contains("file") || user_text.contains("改了") || user_text.contains("改动") || user_text.contains("文件") {
+        return sanitize_bro_unslop(if zh {
+            "${summary.what_changed} 当前卡片状态为$state_label$stage_suffix。"
+        } else {
+            "${summary.what_changed} The card is currently $state_label$stage_suffix."
+        })
+    }
+
+    sanitize_bro_unslop(if zh {
+        "当前这张卡片处于$state_label$stage_suffix。${summary.what_changed} ${summary.why_safe} 这里讨论不会把卡片打回开发；如果你想让团队按这条意见改，点「转为返工」即可。"
+    } else {
+        "This card is currently $state_label$stage_suffix. ${summary.what_changed} ${summary.why_safe} Asking here will not bounce the card back; convert any note to rework whenever you want changes."
+    })
+}

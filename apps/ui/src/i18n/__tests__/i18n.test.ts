@@ -25,6 +25,7 @@ import {
   localizeRole,
   localizeRuleReason,
   localizeThemeLabel,
+  readUrlLocaleOverride,
   setActiveLocaleRef,
   tCurrent,
   translate,
@@ -159,6 +160,16 @@ describe('i18n dictionaries', () => {
     expect(localizeCompiledSpecItem('zh-CN', 'Hard ban on git push --force')).toContain('硬性禁止');
     expect(localizeActivity('zh-CN', 'Monitoring worktrees & proof queue')).toContain('正在监听');
     expect(localizeAuditAction('zh-CN', 'worktree_created')).toBe('已建隔离工作树');
+    expect(localizeAuditAction('zh-CN', 'queued_from_chat')).toBe('对话建卡入队');
+    expect(localizeAuditAction('en-US', 'queued_from_chat')).toBe('Queued from chat');
+    expect(localizeAuditAction('zh-CN', 'rework_from_thread')).toBe('对话转打回返工');
+    expect(localizeAuditAction('en-US', 'rework_from_thread')).toBe('Rework from thread');
+    expect(localizeGatekeeperNotes('zh-CN', 'Rework requested from thread: keep button compact')).toBe(
+      '由讨论意见转为返工：keep button compact',
+    );
+    expect(localizeGatekeeperNotes('en-US', '由讨论意见转为返工：keep button compact')).toBe(
+      'Rework requested from thread: keep button compact',
+    );
     expect(localizeAuditActor('zh-CN', 'human_bulk')).toBe('人工批量');
     expect(localizeAuditDetail('zh-CN', 'merged', 'Merged via serialized queue (abc1234)')).toContain('abc1234');
     expect(localizeAuditDetail('zh-CN', 'worktree_created', 'Created git worktree at /tmp/wt')).toBe('已创建隔离工作树：/tmp/wt');
@@ -195,6 +206,22 @@ describe('live locale switching & persistence', () => {
     expect(document.documentElement.lang).toBe('en-US');
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('en-US');
     expect(tCurrent('nav.map')).toBe('Factory Map');
+  });
+
+  it('reads both ?locale= and ?lang= URL query overrides', () => {
+    const prevPath = window.location.pathname + window.location.search;
+    try {
+      window.history.replaceState({}, '', '/?baseUrl=http://127.0.0.1:51234&locale=en-US');
+      expect(readUrlLocaleOverride()).toBe('en-US');
+      window.history.replaceState({}, '', '/?locale=zh-CN');
+      expect(readUrlLocaleOverride()).toBe('zh-CN');
+      window.history.replaceState({}, '', '/?lang=en-US');
+      expect(readUrlLocaleOverride()).toBe('en-US');
+      window.history.replaceState({}, '', '/');
+      expect(readUrlLocaleOverride()).toBeNull();
+    } finally {
+      window.history.replaceState({}, '', prevPath || '/');
+    }
   });
 });
 

@@ -1,6 +1,16 @@
 export * from '@contracts/types';
 
-export type ActiveView = 'map' | 'board' | 'briefing' | 'rules' | 'settings';
+export type ActiveView = 'map' | 'chat' | 'board' | 'briefing' | 'rules' | 'settings';
+
+export interface CardMessageCreatedPayload {
+  cardId: string;
+  message: import('@contracts/types').CardMessage;
+}
+
+export interface LeadChatTurnPayload {
+  factoryId: string;
+  turn: import('@contracts/types').LeadChatTurn;
+}
 
 export interface BrowserFrameEvent {
   runId: string;

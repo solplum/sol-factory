@@ -1,0 +1,417 @@
+namespace server
+
+priv fn v3_resp_text(r: http.Response) -> str {
+    match r.body {
+        .Text(s) => s.clone()
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+        _ => ""
+    }
+}
+
+priv fn v3_has_cjk(s: str) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        let cp: u32 = dec.c
+        if cp >= 0x4E00 && cp <= 0x9FFF {
+            return true
+        }
+        let step = dec.len
+        i += if step == 0 { 1 } else { step }
+    }
+    false
+}
+
+priv fn v3_seed_workspace(
+    mut st: DaemonState,
+    repo_root: str,
+    auth: Option<str>,
+) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo_resp = dispatch_http(
+        mut st,
+        "POST",
+        "/v1/repos",
+        std.bytes.of_str("{\"name\":\"clarity-app\",\"rootPath\":${j_str(repo_root)},\"repoKind\":\"web\"}").view_of(),
+        auth,
+        .None,
+    )
+    assert repo_resp.status == 200
+    let repo_id = json_str_or(std.bytes.of_str(v3_resp_text(repo_resp)).view_of(), "id", "")
+
+    let fac_resp = dispatch_http(
+        mut st,
+        "POST",
+        "/v1/factories",
+        std.bytes.of_str("{\"repoId\":${j_str(repo_id)},\"name\":\"Human Clarity\",\"leadName\":\"Matcha\",\"goal\":\"Build clear web flows\"}").view_of(),
+        auth,
+        .None,
+    )
+    assert fac_resp.status == 200
+    let fac_id = json_str_or(std.bytes.of_str(v3_resp_text(fac_resp)).view_of(), "id", "")
+    (repo_id, fac_id)
+}
+
+test "v3 http flow: multi-turn chat, direct_queue, sharpen on real repo files, and queue with TaskContract" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v3-chat-")?
+        let base = dir.path()
+        let data_dir = std.path.join(base, "data")
+        let repo_root = std.path.join(base, "demo-repo")
+        let src_dir = std.path.join(repo_root, "src")
+        let _ = try std.sys.Fs.make_dir_all(data_dir)
+        let _ = try std.sys.Fs.make_dir_all(src_dir)
+        let _ = try std.sys.write_text(std.path.join(repo_root, "package.json"), "{\"name\":\"demo-repo\"}\n")
+        let _ = try std.sys.write_text(std.path.join(repo_root, "AGENTS.md"), "# Conventions\nKeep diffs small.\n")
+        let _ = try std.sys.write_text(std.path.join(src_dir, "SearchBar.tsx"), "export function SearchBar() { return null }\n")
+
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let tok = "abcdef0123456789abcdef0123456789"
+        let st = init_daemon_state(move store, data_dir, tok)
+        let auth: Option<str> = .Some("Bearer $tok")
+        let (_repo_id, fac_id) = v3_seed_workspace(mut st, repo_root, auth)
+
+        let hist0 = dispatch_http(mut st, "GET", "/v1/factories/$fac_id/chat?locale=en-US", [], auth, .None)
+        assert hist0.status == 200
+        let hist0_txt = v3_resp_text(hist0)
+        assert hist0_txt.contains("\"turns\":[]")
+        assert hist0_txt.contains("\"protectedBoundaries\":[")
+        assert !v3_has_cjk(hist0_txt)
+
+        let chat1 = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/chat",
+            std.bytes.of_str("{\"text\":\"Make the search faster\",\"rigorTier\":\"standard\",\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert chat1.status == 200
+        let chat1_txt = v3_resp_text(chat1)
+        assert chat1_txt.contains("\"readyToQueue\":false")
+        assert chat1_txt.contains("\"touchedBoundaries\":[]")
+        assert chat1_txt.contains("\"options\":[")
+        assert !v3_has_cjk(chat1_txt)
+
+        let saw_lead_turn_ws = false
+        for ev in st.ws_outbox {
+            if ev.contains("\"type\":\"lead.chat_turn\"") {
+                saw_lead_turn_ws = true
+            }
+        }
+        assert saw_lead_turn_ws
+
+        let chat2 = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/chat",
+            std.bytes.of_str("{\"text\":\"Make the search faster\",\"rigorTier\":\"standard\",\"selectedAnswers\":[{\"questionId\":\"scope\",\"value\":\"minimal focused fix\"}],\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert chat2.status == 200
+        let chat2_txt = v3_resp_text(chat2)
+        assert chat2_txt.contains("\"readyToQueue\":true")
+        assert chat2_txt.contains("\"questions\":[]")
+        let chat2_cur = std.json.Cursor.new(std.bytes.of_str(chat2_txt).view_of())
+        let lead_turn_id = match (chat2_cur.opt_field("leadTurn") ?? .None) {
+            .Some(lt) => lt.str_or("id", "") ?? ""
+            .None => ""
+        }
+        assert !lead_turn_id.is_empty()
+        let qt_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/chat/queue",
+            std.bytes.of_str("{\"turnId\":${j_str(lead_turn_id)},\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert qt_resp.status == 200
+        let qt_txt = v3_resp_text(qt_resp)
+        assert qt_txt.contains("Make the search faster")
+        assert qt_txt.contains("\"leadRestatement\":")
+
+        let sh_precise = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/sharpen",
+            std.bytes.of_str("{\"factoryId\":${j_str(fac_id)},\"text\":\"Add a 250ms debounce to src/SearchBar.tsx and ignore blank input.\",\"rigorTier\":\"standard\",\"includeJargon\":false,\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert sh_precise.status == 200
+        let sh_p_txt = v3_resp_text(sh_precise)
+        assert sh_p_txt.contains("\"reframeTriggered\":false")
+        assert sh_p_txt.contains("\"reframeTerms\":[]")
+        assert sh_p_txt.contains("SearchBar.tsx") || sh_p_txt.contains("package.json") || sh_p_txt.contains("AGENTS.md")
+        assert !v3_has_cjk(sh_p_txt)
+
+        let sh_colloq = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/sharpen",
+            std.bytes.of_str("{\"factoryId\":${j_str(fac_id)},\"text\":\"Wait until the user stops typing before searching, and make sure clicking twice does not send duplicate charges.\",\"includeJargon\":false,\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert sh_colloq.status == 200
+        let sh_c_txt = v3_resp_text(sh_colloq)
+        assert sh_c_txt.contains("\"reframeTriggered\":true")
+        assert sh_c_txt.contains("\"id\":\"debounce\"")
+        assert sh_c_txt.contains("\"id\":\"idempotency\"")
+        assert !v3_has_cjk(sh_c_txt)
+
+        let sh_jargon = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/sharpen",
+            std.bytes.of_str("{\"factoryId\":${j_str(fac_id)},\"text\":\"Rename button text in src/SearchBar.tsx\",\"includeJargon\":true,\"locale\":\"zh-CN\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert sh_jargon.status == 200
+        let sh_j_txt = v3_resp_text(sh_jargon)
+        assert sh_j_txt.contains("\"reframeTriggered\":true")
+        assert v3_has_cjk(sh_j_txt)
+
+        let q_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/chat/queue",
+            std.bytes.of_str("{\"rigorTier\":\"strict\",\"locale\":\"en-US\",\"selectedDrafts\":[{\"title\":\"Debounce SearchBar\",\"description\":\"Wait 250ms after typing\",\"leadRestatement\":\"Wait 250ms after typing before running search.\",\"acceptanceCriteria\":[\"Only one call fires per pause\"]},{\"title\":\"Empty search guard\",\"description\":\"Skip blank queries\",\"leadRestatement\":\"Ignore whitespace-only search input.\",\"acceptanceCriteria\":[\"Blank search triggers zero calls\"]}]}").view_of(),
+            auth,
+            .None,
+        )
+        assert q_resp.status == 200
+        let q_txt = v3_resp_text(q_resp)
+        assert q_txt.contains("Debounce SearchBar")
+        assert q_txt.contains("Empty search guard")
+        assert q_txt.contains("\"rigorTier\":\"strict\"")
+        assert q_txt.contains("\"systemTurn\":{")
+
+        let dq_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/chat",
+            std.bytes.of_str("{\"text\":\"Fix button padding in src/SearchBar.tsx\",\"mode\":\"direct_queue\",\"locale\":\"zh-CN\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert dq_resp.status == 200
+        let dq_txt = v3_resp_text(dq_resp)
+        assert dq_txt.contains("\"createdCards\":[{")
+        assert dq_txt.contains("\"leadRestatement\":")
+        assert v3_has_cjk(dq_txt)
+
+        let hist1 = dispatch_http(mut st, "GET", "/v1/factories/$fac_id/chat?locale=zh-CN", [], auth, .None)
+        assert hist1.status == 200
+        let hist1_txt = v3_resp_text(hist1)
+        assert hist1_txt.contains("\"role\":\"system\"")
+        assert v3_has_cjk(hist1_txt)
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "v3 http flow: card messages without state bounce, rework conversion, on-demand explain, blockedBy, and morning briefing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v3-card-")?
+        let base = dir.path()
+        let data_dir = std.path.join(base, "data")
+        let repo_root = std.path.join(base, "app")
+        let _ = try std.sys.Fs.make_dir_all(data_dir)
+        let _ = try std.sys.Fs.make_dir_all(repo_root)
+
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let tok = "abcdef0123456789abcdef0123456789"
+        let st = init_daemon_state(move store, data_dir, tok)
+        let auth: Option<str> = .Some("Bearer $tok")
+        let (_repo_id, fac_id) = v3_seed_workspace(mut st, repo_root, auth)
+
+        let c1_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/cards",
+            std.bytes.of_str("{\"title\":\"Update copy in Header\",\"leadRestatement\":\"Change header label to Workspace.\",\"acceptanceCriteria\":[\"Header reads Workspace\"],\"rigorTier\":\"light\",\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert c1_resp.status == 200
+        let c1_txt = v3_resp_text(c1_resp)
+        let c1_id = json_str_or(std.bytes.of_str(c1_txt).view_of(), "id", "")
+        assert c1_txt.contains("\"leadRestatement\":\"Change header label to Workspace.\"")
+        assert c1_txt.contains("\"rigorTier\":\"light\"")
+        assert c1_txt.contains("\"humanSummary\":{")
+
+        let c2_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/factories/$fac_id/cards",
+            std.bytes.of_str("{\"title\":\"Add multi-module card chat\",\"rigorTier\":\"standard\",\"blockedByCardIds\":[${j_str(c1_id)}],\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert c2_resp.status == 200
+        let c2_txt = v3_resp_text(c2_resp)
+        let c2_id = json_str_or(std.bytes.of_str(c2_txt).view_of(), "id", "")
+        assert c2_txt.contains("\"blockedByCardId\":${j_str(c1_id)}")
+
+        let _ = dispatch_http(mut st, "PATCH", "/v1/cards/$c1_id", std.bytes.of_str("{\"columnState\":\"needs_you\"}").view_of(), auth, .None)
+        let diff1_path = std.path.join(data_dir, "c1.diff")
+        let _ = try std.sys.write_text(diff1_path, "diff --git a/src/Header.tsx b/src/Header.tsx\n--- a/src/Header.tsx\n+++ b/src/Header.tsx\n@@ -1 +1 @@\n-Home\n+Workspace\n")
+        let _ = dispatch_http(mut st, "POST", "/v1/cards/$c1_id/artifacts", std.bytes.of_str("{\"filePath\":${j_str(diff1_path)},\"kind\":\"diff_patch\"}").view_of(), auth, .None)
+
+        let msg_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/cards/$c1_id/messages",
+            std.bytes.of_str("{\"text\":\"Why is this safe to merge?\",\"kind\":\"chat\",\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert msg_resp.status == 200
+        let msg_txt = v3_resp_text(msg_resp)
+        assert msg_txt.contains("\"columnState\":\"needs_you\"")
+        assert msg_txt.contains("\"userMessage\":{")
+        assert msg_txt.contains("\"replyMessage\":{")
+        assert !v3_has_cjk(msg_txt)
+
+        let saw_card_msg_ws = false
+        for ev in st.ws_outbox {
+            if ev.contains("\"type\":\"card.message_created\"") {
+                saw_card_msg_ws = true
+            }
+        }
+        assert saw_card_msg_ws
+
+        let list_m = dispatch_http(mut st, "GET", "/v1/cards/$c1_id/messages?locale=en-US", [], auth, .None)
+        assert list_m.status == 200
+        let list_m_txt = v3_resp_text(list_m)
+        assert list_m_txt.contains("Why is this safe to merge?")
+
+        let exp1_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/cards/$c1_id/explain",
+            std.bytes.of_str("{\"locale\":\"en-US\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert exp1_resp.status == 200
+        let exp1_txt = v3_resp_text(exp1_resp)
+        assert exp1_txt.contains("\"howItWorked\":")
+        assert exp1_txt.contains("\"whatChangedHere\":")
+        assert exp1_txt.contains("\"whyRestIsSafe\":")
+        assert exp1_txt.contains("\"diagram\":null")
+        assert exp1_txt.contains("\"kind\":\"explain\"")
+        assert !v3_has_cjk(exp1_txt)
+
+        let diff2_path = std.path.join(data_dir, "c2.diff")
+        let _ = try std.sys.write_text(
+            diff2_path,
+            "diff --git a/crates/server/routes.blood b/crates/server/routes.blood\n--- a/crates/server/routes.blood\n+++ b/crates/server/routes.blood\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/crates/db/store.blood b/crates/db/store.blood\n--- a/crates/db/store.blood\n+++ b/crates/db/store.blood\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/apps/ui/CardView.tsx b/apps/ui/CardView.tsx\n--- a/apps/ui/CardView.tsx\n+++ b/apps/ui/CardView.tsx\n@@ -1 +1 @@\n-a\n+b\n",
+        )
+        let _ = dispatch_http(mut st, "POST", "/v1/cards/$c2_id/artifacts", std.bytes.of_str("{\"filePath\":${j_str(diff2_path)},\"kind\":\"diff_patch\"}").view_of(), auth, .None)
+
+        let exp2_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/cards/$c2_id/explain",
+            std.bytes.of_str("{\"locale\":\"zh-CN\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert exp2_resp.status == 200
+        let exp2_txt = v3_resp_text(exp2_resp)
+        assert exp2_txt.contains("flowchart LR") || exp2_txt.contains("flowchart TD")
+        assert exp2_txt.contains("\"nodes\":[")
+        assert v3_has_cjk(exp2_txt)
+
+        let rw_resp = dispatch_http(
+            mut st,
+            "POST",
+            "/v1/cards/$c1_id/messages/to-rework",
+            std.bytes.of_str("{\"feedback\":\"Also update tooltip copy\",\"locale\":\"zh-CN\"}").view_of(),
+            auth,
+            .None,
+        )
+        assert rw_resp.status == 200
+        let rw_txt = v3_resp_text(rw_resp)
+        assert rw_txt.contains("\"columnState\":\"building\"")
+        assert rw_txt.contains("\"retryCount\":1")
+        assert rw_txt.contains("\"kind\":\"rework_request\"")
+        assert rw_txt.contains("\"leadRestatement\":\"Change header label to Workspace.\"")
+
+        let det2 = dispatch_http(mut st, "GET", "/v1/cards/$c2_id?locale=zh-CN", [], auth, .None)
+        assert det2.status == 200
+        let det2_txt = v3_resp_text(det2)
+        assert det2_txt.contains("\"cardMessages\":[")
+        assert det2_txt.contains("\"taskContract\":{")
+        assert det2_txt.contains("\"humanSummary\":{")
+        assert det2_txt.contains("\"blockedBy\":[{")
+        assert v3_has_cjk(det2_txt)
+
+        let auto_card = domain.Card {
+            id: "card_mb_auto",
+            factory_id: fac_id.clone(),
+            repo_id: _repo_id.clone(),
+            seq_number: 99,
+            title: "Auto polish spacing",
+            description: "clean",
+            column_state: .Merged,
+            assigned_role: .Some("Builder"),
+            worktree_path: .None,
+            branch_name: .None,
+            sandbox_mode: .None,
+            snapshot_path: .None,
+            external_changes: [],
+            sub_repo_commits: [],
+            risk_level: .Low,
+            risk_reasons: [],
+            retry_count: 0,
+            base_sha: .None,
+            merge_sha: .Some("abc1234"),
+            pr_url: .None,
+            gatekeeper_status: .Some(.Pass),
+            gatekeeper_notes: .None,
+            explicit_human_approved: false,
+            reverted: false,
+            created_at: 10,
+            updated_at: 10,
+        }
+        let _ = try db.upsert_card(mut st.store, auto_card)
+
+        let mb_en = dispatch_http(mut st, "GET", "/v1/morning-briefing?locale=en-US", [], auth, .None)
+        assert mb_en.status == 200
+        let mb_en_txt = v3_resp_text(mb_en)
+        assert mb_en_txt.contains("card_mb_auto")
+        assert mb_en_txt.contains("\"humanSummary\":{")
+        assert !v3_has_cjk(mb_en_txt)
+
+        let mb_zh = dispatch_http(mut st, "GET", "/v1/morning-briefing?locale=zh-CN", [], auth, .None)
+        assert mb_zh.status == 200
+        let mb_zh_txt = v3_resp_text(mb_zh)
+        assert mb_zh_txt.contains("card_mb_auto")
+        assert mb_zh_txt.contains("\"humanSummary\":{")
+        assert v3_has_cjk(mb_zh_txt)
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}

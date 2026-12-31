@@ -4,6 +4,7 @@ import {
   Globe,
   KanbanSquare,
   Map as MapIcon,
+  MessageSquare,
   Moon,
   Palette,
   ScrollText,
@@ -34,6 +35,7 @@ export function CommandPalette() {
   const setNewFactoryOpen = useFactoryStore((s) => s.setNewFactoryOpen);
   const toggleNightShift = useFactoryStore((s) => s.toggleNightShift);
   const openFactory = useFactoryStore((s) => s.openFactory);
+  const openChatForFactory = useFactoryStore((s) => s.openChatForFactory);
   const openCard = useFactoryStore((s) => s.openCard);
   const quickDrop = useFactoryStore((s) => s.quickDrop);
   const dashboard = useFactoryStore((s) => s.dashboard);
@@ -74,6 +76,13 @@ export function CommandPalette() {
         label: t('nav.map'),
         icon: MapIcon,
         run: () => setActiveView('map'),
+      },
+      {
+        id: 'nav-chat',
+        group: t('palette.group.navigate'),
+        label: t('nav.chat'),
+        icon: MessageSquare,
+        run: () => void openChatForFactory(),
       },
       {
         id: 'nav-briefing',
@@ -160,6 +169,7 @@ export function CommandPalette() {
     factoryDetail?.cards,
     locale,
     openCard,
+    openChatForFactory,
     openFactory,
     setActiveView,
     setLocale,

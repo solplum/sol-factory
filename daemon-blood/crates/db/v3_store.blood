@@ -1,0 +1,474 @@
+namespace db
+
+pub fn migrate_v3_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
+    let stmts: [str; 2] = [
+        "CREATE TABLE IF NOT EXISTS card_messages (id TEXT PRIMARY KEY, card_id TEXT NOT NULL, role TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, explain_json TEXT, ts INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS lead_chat_turns (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, lead_restatement TEXT, questions_json TEXT NOT NULL DEFAULT '[]', sharpen_json TEXT, suggested_cards_json TEXT NOT NULL DEFAULT '[]', touched_boundaries TEXT NOT NULL DEFAULT '', ready_to_queue INTEGER NOT NULL DEFAULT 0, queued_card_ids TEXT NOT NULL DEFAULT '', rigor_tier TEXT NOT NULL DEFAULT 'auto', ts INTEGER NOT NULL)",
+    ]
+    for sql in stmts {
+        let _ = store.db.exec(sql) catch { e => fail map_bsqlite_err(e) }
+    }
+    ensure_column(mut store, "cards", "lead_restatement", "TEXT")?
+    ensure_column(mut store, "cards", "acceptance_criteria", "TEXT NOT NULL DEFAULT ''")?
+    ensure_column(mut store, "cards", "protected_boundaries", "TEXT NOT NULL DEFAULT ''")?
+    ensure_column(mut store, "cards", "human_change", "TEXT")?
+    ensure_column(mut store, "cards", "human_safety", "TEXT")?
+    ensure_column(mut store, "cards", "evidence_tier", "TEXT NOT NULL DEFAULT 'none'")?
+    ensure_column(mut store, "cards", "rigor_tier", "TEXT NOT NULL DEFAULT 'auto'")?
+    ensure_column(mut store, "cards", "blocked_by_card_ids", "TEXT NOT NULL DEFAULT ''")?
+}
+
+priv fn j_bool_str(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+priv fn j_str_vec(xs: [str]) -> str {
+    let out = "["
+    let first = true
+    for x in xs {
+        if !first { out.push(",") }
+        out.push(std.json.encode(x))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+priv fn read_cursor_str_vec(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if (c.opt_field(key) ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            let next_opt = cur.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                if (try el.as_str()) is .Ok(s) {
+                    out.push(s)
+                }
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn encode_questions_json(qs: [domain.ClarifyQuestion]) -> str {
+    let out = "["
+    let first = true
+    for q in qs {
+        if !first { out.push(",") }
+        let opts = "["
+        let of = true
+        for o in q.options {
+            if !of { opts.push(",") }
+            opts.push("{\"id\":${std.json.encode(o.id)},\"label\":${std.json.encode(o.label)},\"value\":${std.json.encode(o.value)}}")
+            of = false
+        }
+        opts.push("]")
+        out.push("{\"id\":${std.json.encode(q.id)},\"prompt\":${std.json.encode(q.prompt)},\"options\":$opts}")
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+priv fn decode_questions_json(raw: str) -> Vec<domain.ClarifyQuestion> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "[]" {
+        return []
+    }
+    let out: Vec<domain.ClarifyQuestion> = []
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            let id = el.str_or("id", "") ?? ""
+            let prompt = el.str_or("prompt", "") ?? ""
+            let options: Vec<domain.ClarifyOption> = []
+            if (el.opt_field("options") ?? .None) is .Some(o_arr) {
+                let oc = o_arr
+                while true {
+                    let onext = oc.next_elem() ?? .None
+                    if onext is .Some(oel) {
+                        options.push(domain.ClarifyOption {
+                            id: oel.str_or("id", "") ?? "",
+                            label: oel.str_or("label", "") ?? "",
+                            value: oel.str_or("value", "") ?? "",
+                        })
+                    } else {
+                        break
+                    }
+                }
+            }
+            if !id.is_empty() || !prompt.is_empty() {
+                out.push(domain.ClarifyQuestion { id, prompt, options })
+            }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn encode_drafts_json(ds: [domain.SuggestedCardDraft]) -> str {
+    let out = "["
+    let first = true
+    for d in ds {
+        if !first { out.push(",") }
+        out.push("{\"id\":${std.json.encode(d.id)},\"title\":${std.json.encode(d.title)},\"description\":${std.json.encode(d.description)},\"leadRestatement\":${std.json.encode(d.lead_restatement)},\"acceptanceCriteria\":${j_str_vec(d.acceptance_criteria.view_of())},\"selected\":${j_bool_str(d.selected)}}")
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+priv fn decode_drafts_json(raw: str) -> Vec<domain.SuggestedCardDraft> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "[]" {
+        return []
+    }
+    let out: Vec<domain.SuggestedCardDraft> = []
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        if next_opt is .Some(el) {
+            let title = el.str_or("title", "") ?? ""
+            if !title.is_empty() {
+                out.push(domain.SuggestedCardDraft {
+                    id: el.str_or("id", "") ?? "",
+                    title,
+                    description: el.str_or("description", "") ?? "",
+                    lead_restatement: el.str_or("leadRestatement", "") ?? "",
+                    acceptance_criteria: read_cursor_str_vec(el, "acceptanceCriteria"),
+                    selected: el.bool_or("selected", true) ?? true,
+                })
+            }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn encode_sharpen_json(s: domain.SharpenResult) -> str {
+    let terms = "["
+    let first = true
+    for t in s.reframe_terms {
+        if !first { terms.push(",") }
+        terms.push("{\"id\":${std.json.encode(t.id)},\"term\":${std.json.encode(t.term)},\"plainMeaning\":${std.json.encode(t.plain_meaning)},\"matchedPhrase\":${std.json.encode(t.matched_phrase)},\"addsValue\":${std.json.encode(t.adds_value)},\"selectedByDefault\":${j_bool_str(t.selected_by_default)}}")
+        first = false
+    }
+    terms.push("]")
+    let out = "{"
+    out.push("\"originalText\":${std.json.encode(s.original_text)},")
+    out.push("\"rewrittenPrompt\":${std.json.encode(s.rewritten_prompt)},")
+    out.push("\"leadRestatement\":${std.json.encode(s.lead_restatement)},")
+    out.push("\"blindSpots\":${j_str_vec(s.blind_spots.view_of())},")
+    out.push("\"rawSourceStart\":${std.json.encode(s.raw_source_start)},")
+    out.push("\"acceptanceCriteria\":${j_str_vec(s.acceptance_criteria.view_of())},")
+    out.push("\"experimentVsTaste\":${std.json.encode(s.experiment_vs_taste)},")
+    out.push("\"reframeTriggered\":${j_bool_str(s.reframe_triggered)},")
+    out.push("\"reframeReason\":${db_j_opt_str(s.reframe_reason)},")
+    out.push("\"reframeTerms\":$terms,")
+    out.push("\"touchedBoundaries\":${j_str_vec(s.touched_boundaries.view_of())},")
+    out.push("\"rigorTier\":${std.json.encode(domain.rigor_tier_to_wire(s.rigor_tier))}")
+    out.push("}")
+    out
+}
+
+priv fn decode_sharpen_json(raw_opt: Option<str>) -> Option<domain.SharpenResult> {
+    let .Some(raw) = raw_opt else { return .None }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "null" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let terms: Vec<domain.ReframeTerm> = []
+    if (c.opt_field("reframeTerms") ?? .None) is .Some(t_arr) {
+        let tc = t_arr
+        while true {
+            let next_opt = tc.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                terms.push(domain.ReframeTerm {
+                    id: el.str_or("id", "") ?? "",
+                    term: el.str_or("term", "") ?? "",
+                    plain_meaning: el.str_or("plainMeaning", "") ?? "",
+                    matched_phrase: el.str_or("matchedPhrase", "") ?? "",
+                    adds_value: el.str_or("addsValue", "") ?? "",
+                    selected_by_default: el.bool_or("selectedByDefault", true) ?? true,
+                })
+            } else {
+                break
+            }
+        }
+    }
+    .Some(domain.SharpenResult {
+        original_text: c.str_or("originalText", "") ?? "",
+        rewritten_prompt: c.str_or("rewrittenPrompt", "") ?? "",
+        lead_restatement: c.str_or("leadRestatement", "") ?? "",
+        blind_spots: read_cursor_str_vec(c, "blindSpots"),
+        raw_source_start: c.str_or("rawSourceStart", "") ?? "",
+        acceptance_criteria: read_cursor_str_vec(c, "acceptanceCriteria"),
+        experiment_vs_taste: c.str_or("experimentVsTaste", "") ?? "",
+        reframe_triggered: c.bool_or("reframeTriggered", false) ?? false,
+        reframe_reason: c.opt_str("reframeReason") ?? .None,
+        reframe_terms: terms,
+        touched_boundaries: read_cursor_str_vec(c, "touchedBoundaries"),
+        rigor_tier: domain.rigor_tier_from_wire(c.str_or("rigorTier", "auto") ?? "auto"),
+    })
+}
+
+priv fn encode_explain_json(e: domain.CardExplainResult) -> str {
+    let diag_json = match e.diagram {
+        .None => "null"
+        .Some(d) => {
+            let nodes = "["
+            let nf = true
+            for n in d.nodes {
+                if !nf { nodes.push(",") }
+                nodes.push("{\"id\":${std.json.encode(n.id)},\"label\":${std.json.encode(n.label)},\"changed\":${j_bool_str(n.changed)}}")
+                nf = false
+            }
+            nodes.push("]")
+            let edges = "["
+            let ef = true
+            for ed in d.edges {
+                if !ef { edges.push(",") }
+                let lbl_part = match ed.label {
+                    .Some(l) => ",\"label\":${std.json.encode(l)}"
+                    .None => ""
+                }
+                edges.push("{\"from\":${std.json.encode(ed.from)},\"to\":${std.json.encode(ed.to)}$lbl_part}")
+                ef = false
+            }
+            edges.push("]")
+            "{\"mermaid\":${std.json.encode(d.mermaid)},\"direction\":${std.json.encode(d.direction)},\"nodes\":$nodes,\"edges\":$edges}"
+        }
+    }
+    let out = "{"
+    out.push("\"cardId\":${std.json.encode(e.card_id)},")
+    out.push("\"howItWorked\":${std.json.encode(e.how_it_worked)},")
+    out.push("\"whatChangedHere\":${std.json.encode(e.what_changed_here)},")
+    out.push("\"whyRestIsSafe\":${std.json.encode(e.why_rest_is_safe)},")
+    out.push("\"diagram\":$diag_json,")
+    out.push("\"generatedAt\":${e.generated_at}")
+    out.push("}")
+    out
+}
+
+priv fn decode_explain_json(raw_opt: Option<str>) -> Option<domain.CardExplainResult> {
+    let .Some(raw) = raw_opt else { return .None }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "null" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let diag: Option<domain.FlowDiagramSpec> = .None
+    if (c.opt_field("diagram") ?? .None) is .Some(dc) {
+        let mermaid = dc.str_or("mermaid", "") ?? ""
+        if !mermaid.is_empty() {
+            let direction = dc.str_or("direction", "LR") ?? "LR"
+            let nodes: Vec<domain.FlowDiagramNode> = []
+            if (dc.opt_field("nodes") ?? .None) is .Some(n_arr) {
+                let nc = n_arr
+                while true {
+                    let next_opt = nc.next_elem() ?? .None
+                    if next_opt is .Some(el) {
+                        nodes.push(domain.FlowDiagramNode {
+                            id: el.str_or("id", "") ?? "",
+                            label: el.str_or("label", "") ?? "",
+                            changed: el.bool_or("changed", false) ?? false,
+                        })
+                    } else {
+                        break
+                    }
+                }
+            }
+            let edges: Vec<domain.FlowDiagramEdge> = []
+            if (dc.opt_field("edges") ?? .None) is .Some(e_arr) {
+                let ec = e_arr
+                while true {
+                    let next_opt = ec.next_elem() ?? .None
+                    if next_opt is .Some(el) {
+                        edges.push(domain.FlowDiagramEdge {
+                            from: el.str_or("from", "") ?? "",
+                            to: el.str_or("to", "") ?? "",
+                            label: el.opt_str("label") ?? .None,
+                        })
+                    } else {
+                        break
+                    }
+                }
+            }
+            diag = .Some(domain.FlowDiagramSpec { mermaid, direction, nodes, edges })
+        }
+    }
+    .Some(domain.CardExplainResult {
+        card_id: c.str_or("cardId", "") ?? "",
+        how_it_worked: c.str_or("howItWorked", "") ?? "",
+        what_changed_here: c.str_or("whatChangedHere", "") ?? "",
+        why_rest_is_safe: c.str_or("whyRestIsSafe", "") ?? "",
+        diagram: diag,
+        generated_at: c.i64_or("generatedAt", 0) ?? 0,
+    })
+}
+
+pub fn get_card_human_meta(mut store: FactoryStore, card_id: str) -> Option<domain.CardHumanMeta> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, lead_restatement, acceptance_criteria, protected_boundaries, human_change, human_safety, evidence_tier, rigor_tier, blocked_by_card_ids FROM cards WHERE id = ?1",
+        [val_text(card_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(domain.CardHumanMeta {
+        card_id: cell_str(rows, 0, 0),
+        lead_restatement: cell_opt_str(rows, 0, 1),
+        acceptance_criteria: decode_str_list(cell_str(rows, 0, 2)),
+        protected_boundaries: decode_str_list(cell_str(rows, 0, 3)),
+        human_change: cell_opt_str(rows, 0, 4),
+        human_safety: cell_opt_str(rows, 0, 5),
+        evidence_tier: domain.evidence_tier_from_wire(cell_str(rows, 0, 6)),
+        rigor_tier: domain.rigor_tier_from_wire(cell_str(rows, 0, 7)),
+        blocked_by_card_ids: decode_str_list(cell_str(rows, 0, 8)),
+    })
+}
+
+pub fn upsert_card_human_meta(mut store: FactoryStore, meta: domain.CardHumanMeta) needs { std.sys.Fs } fails { DbError } {
+    let _ = store.db.exec_params(
+        "UPDATE cards SET lead_restatement = ?1, acceptance_criteria = ?2, protected_boundaries = ?3, human_change = ?4, human_safety = ?5, evidence_tier = ?6, rigor_tier = ?7, blocked_by_card_ids = ?8 WHERE id = ?9",
+        [
+            val_opt_text(meta.lead_restatement),
+            val_text(encode_str_list(meta.acceptance_criteria.view_of())),
+            val_text(encode_str_list(meta.protected_boundaries.view_of())),
+            val_opt_text(meta.human_change),
+            val_opt_text(meta.human_safety),
+            val_text(domain.evidence_tier_to_wire(meta.evidence_tier)),
+            val_text(domain.rigor_tier_to_wire(meta.rigor_tier)),
+            val_text(encode_str_list(meta.blocked_by_card_ids.view_of())),
+            val_text(meta.card_id),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+pub fn insert_card_message(mut store: FactoryStore, msg: domain.CardMessage) needs { std.sys.Fs } fails { DbError } {
+    let exp_val: Option<str> = match msg.explain {
+        .Some(ex) => .Some(encode_explain_json(ex))
+        .None => .None
+    }
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO card_messages (id, card_id, role, kind, text, explain_json, ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        [
+            val_text(msg.id),
+            val_text(msg.card_id),
+            val_text(msg.role),
+            val_text(domain.card_message_kind_to_wire(msg.kind)),
+            val_text(msg.text),
+            val_opt_text(exp_val),
+            .Int(msg.ts),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+priv fn read_card_message_row(rows: bsqlite.RowSet, i: u64) -> domain.CardMessage {
+    domain.CardMessage {
+        id: cell_str(rows, i, 0),
+        card_id: cell_str(rows, i, 1),
+        role: cell_str(rows, i, 2),
+        kind: domain.card_message_kind_from_wire(cell_str(rows, i, 3)),
+        text: cell_str(rows, i, 4),
+        explain: decode_explain_json(cell_opt_str(rows, i, 5)),
+        ts: cell_i64(rows, i, 6),
+    }
+}
+
+pub fn list_card_messages(mut store: FactoryStore, card_id: str) -> Vec<domain.CardMessage> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, card_id, role, kind, text, explain_json, ts FROM card_messages WHERE card_id = ?1 ORDER BY ts ASC, id ASC",
+        [val_text(card_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.CardMessage> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_card_message_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn get_card_message(mut store: FactoryStore, id: str) -> Option<domain.CardMessage> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, card_id, role, kind, text, explain_json, ts FROM card_messages WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_card_message_row(rows, 0)) }
+}
+
+pub fn insert_lead_chat_turn(mut store: FactoryStore, turn: domain.LeadChatTurn) needs { std.sys.Fs } fails { DbError } {
+    let sh_val: Option<str> = match turn.sharpen_result {
+        .Some(sr) => .Some(encode_sharpen_json(sr))
+        .None => .None
+    }
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO lead_chat_turns (id, factory_id, role, text, lead_restatement, questions_json, sharpen_json, suggested_cards_json, touched_boundaries, ready_to_queue, queued_card_ids, rigor_tier, ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        [
+            val_text(turn.id),
+            val_text(turn.factory_id),
+            val_text(turn.role),
+            val_text(turn.text),
+            val_opt_text(turn.lead_restatement),
+            val_text(encode_questions_json(turn.questions.view_of())),
+            val_opt_text(sh_val),
+            val_text(encode_drafts_json(turn.suggested_cards.view_of())),
+            val_text(encode_str_list(turn.touched_boundaries.view_of())),
+            val_bool(turn.ready_to_queue),
+            val_text(encode_str_list(turn.queued_card_ids.view_of())),
+            val_text(domain.rigor_tier_to_wire(turn.rigor_tier)),
+            .Int(turn.ts),
+        ],
+    ) catch { e => fail map_bsqlite_err(e) }
+}
+
+priv fn read_lead_chat_turn_row(rows: bsqlite.RowSet, i: u64) -> domain.LeadChatTurn {
+    domain.LeadChatTurn {
+        id: cell_str(rows, i, 0),
+        factory_id: cell_str(rows, i, 1),
+        role: cell_str(rows, i, 2),
+        text: cell_str(rows, i, 3),
+        lead_restatement: cell_opt_str(rows, i, 4),
+        questions: decode_questions_json(cell_str(rows, i, 5)),
+        sharpen_result: decode_sharpen_json(cell_opt_str(rows, i, 6)),
+        suggested_cards: decode_drafts_json(cell_str(rows, i, 7)),
+        touched_boundaries: decode_str_list(cell_str(rows, i, 8)),
+        ready_to_queue: cell_bool(rows, i, 9),
+        queued_card_ids: decode_str_list(cell_str(rows, i, 10)),
+        rigor_tier: domain.rigor_tier_from_wire(cell_str(rows, i, 11)),
+        ts: cell_i64(rows, i, 12),
+    }
+}
+
+pub fn list_lead_chat_turns(mut store: FactoryStore, factory_id: str) -> Vec<domain.LeadChatTurn> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, role, text, lead_restatement, questions_json, sharpen_json, suggested_cards_json, touched_boundaries, ready_to_queue, queued_card_ids, rigor_tier, ts FROM lead_chat_turns WHERE factory_id = ?1 ORDER BY ts ASC, id ASC",
+        [val_text(factory_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.LeadChatTurn> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_lead_chat_turn_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn get_lead_chat_turn(mut store: FactoryStore, id: str) -> Option<domain.LeadChatTurn> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, factory_id, role, text, lead_restatement, questions_json, sharpen_json, suggested_cards_json, touched_boundaries, ready_to_queue, queued_card_ids, rigor_tier, ts FROM lead_chat_turns WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_lead_chat_turn_row(rows, 0)) }
+}

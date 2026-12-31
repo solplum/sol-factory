@@ -333,6 +333,30 @@ export function localizeGatekeeperNotes(locale: Locale, notes: string | null | u
         : 'Rejected by human';
   }
 
+  const threadReworkEn = trimmed.match(/^Rework requested from thread:\s*(.*)$/i);
+  if (threadReworkEn) {
+    const fb = threadReworkEn[1].trim();
+    return zh
+      ? fb
+        ? `由讨论意见转为返工：${fb}`
+        : '由讨论意见转为返工'
+      : fb
+        ? `Rework requested from thread: ${fb}`
+        : 'Rework requested from thread';
+  }
+
+  const threadReworkZh = trimmed.match(/^由讨论意见转为返工[：:]\s*(.*)$/);
+  if (threadReworkZh) {
+    const fb = threadReworkZh[1].trim();
+    return zh
+      ? fb
+        ? `由讨论意见转为返工：${fb}`
+        : '由讨论意见转为返工'
+      : fb
+        ? `Rework requested from thread: ${fb}`
+        : 'Rework requested from thread';
+  }
+
   return trimmed;
 }
 
@@ -556,6 +580,8 @@ export function localizeAuditAction(locale: Locale, action: string): string {
     'pty-resize': '终端尺寸调整',
     'browser-takeover': '浏览器接管',
     cancel: '已取消运行',
+    queued_from_chat: '对话建卡入队',
+    rework_from_thread: '对话转打回返工',
   };
   const mapEn: Record<string, string> = {
     created: 'Created',
@@ -577,6 +603,8 @@ export function localizeAuditAction(locale: Locale, action: string): string {
     'pty-resize': 'Terminal resize',
     'browser-takeover': 'Browser takeover',
     cancel: 'Run cancelled',
+    queued_from_chat: 'Queued from chat',
+    rework_from_thread: 'Rework from thread',
   };
   return (zh ? mapZh : mapEn)[key] ?? key.replace(/_/g, ' ');
 }
@@ -811,4 +839,78 @@ export function formatThroughputTick(locale: Locale, dateStr: string): string {
     }
   }
   return trimmed;
+}
+
+export function localizeRigorTier(locale: Locale, tier: string | null | undefined): string {
+  const key = (tier ?? 'auto').trim().toLowerCase();
+  const zh: Record<string, string> = {
+    auto: '自动',
+    light: '轻度',
+    standard: '标准',
+    strict: '严格',
+  };
+  const en: Record<string, string> = {
+    auto: 'Auto',
+    light: 'Light',
+    standard: 'Standard',
+    strict: 'Strict',
+  };
+  return (locale === 'zh-CN' ? zh : en)[key] ?? (locale === 'zh-CN' ? '自动' : 'Auto');
+}
+
+export function localizeEvidenceTier(locale: Locale, tier: string | null | undefined): string {
+  const key = (tier ?? 'none').trim().toLowerCase();
+  const zh: Record<string, string> = {
+    visual_proof: '实拍视觉证据',
+    breaker_verified: '破壁实测通过',
+    tests_passed: '测试已通过',
+    diff_only: '仅代码对比',
+    none: '暂无实测证据',
+  };
+  const en: Record<string, string> = {
+    visual_proof: 'Visual proof',
+    breaker_verified: 'Breaker verified',
+    tests_passed: 'Tests passed',
+    diff_only: 'Diff only',
+    none: 'No test proof yet',
+  };
+  return (locale === 'zh-CN' ? zh : en)[key] ?? (locale === 'zh-CN' ? '暂无实测证据' : 'No test proof yet');
+}
+
+export function localizeStageStep(locale: Locale, step: string | null | undefined): string {
+  const key = (step ?? '').trim().toLowerCase();
+  const zh: Record<string, string> = {
+    reproduce: '复现',
+    code: '编码',
+    clean: '自洁',
+    verify: '验货',
+  };
+  const en: Record<string, string> = {
+    reproduce: 'Reproduce',
+    code: 'Code',
+    clean: 'Clean',
+    verify: 'Verify',
+  };
+  return (locale === 'zh-CN' ? zh : en)[key] ?? step ?? '';
+}
+
+export function localizeCardMessageKind(locale: Locale, kind: string | null | undefined): string {
+  const key = (kind ?? 'chat').trim().toLowerCase();
+  const zh: Record<string, string> = {
+    chat: '对话',
+    steer: '纠偏',
+    rework_request: '打回返工',
+    explain: '讲明白',
+    restatement: '任务复述',
+    system: '系统',
+  };
+  const en: Record<string, string> = {
+    chat: 'Chat',
+    steer: 'Steer',
+    rework_request: 'Rework',
+    explain: 'Explain',
+    restatement: 'Restatement',
+    system: 'System',
+  };
+  return (locale === 'zh-CN' ? zh : en)[key] ?? '';
 }

@@ -1,0 +1,320 @@
+namespace server
+
+pub fn encode_human_summary(s: domain.HumanSummary) -> str {
+    let out = "{"
+    out.push("\"whatChanged\":${j_str(s.what_changed)},")
+    out.push("\"whySafe\":${j_str(s.why_safe)},")
+    out.push("\"evidenceTier\":${j_str(domain.evidence_tier_to_wire(s.evidence_tier))},")
+    out.push("\"plainRiskReasons\":${j_str_array(s.plain_risk_reasons.view_of())},")
+    out.push("\"decisionForkQuestion\":${j_opt_str(s.decision_fork_question)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_task_contract(tc: domain.TaskContract) -> str {
+    let out = "{"
+    out.push("\"leadRestatement\":${j_str(tc.lead_restatement)},")
+    out.push("\"goal\":${j_str(tc.goal)},")
+    out.push("\"acceptanceCriteria\":${j_str_array(tc.acceptance_criteria.view_of())},")
+    out.push("\"protectedBoundaries\":${j_str_array(tc.protected_boundaries.view_of())},")
+    out.push("\"touchedBoundaries\":${j_str_array(tc.touched_boundaries.view_of())},")
+    out.push("\"rigorTier\":${j_str(domain.rigor_tier_to_wire(tc.rigor_tier))}")
+    out.push("}")
+    out
+}
+
+pub fn encode_dependency_lock(d: domain.DependencyLockInfo) -> str {
+    let out = "{"
+    out.push("\"blockedByCardId\":${j_str(d.blocked_by_card_id)},")
+    out.push("\"blockedBySeq\":${d.blocked_by_seq},")
+    out.push("\"blockedByTitle\":${j_str(d.blocked_by_title)},")
+    out.push("\"blockedByState\":${j_str(domain.column_state_to_wire(d.blocked_by_state))}")
+    out.push("}")
+    out
+}
+
+pub fn encode_dependency_locks(xs: [domain.DependencyLockInfo]) -> str {
+    let out = "["
+    let first = true
+    for d in xs {
+        if !first { out.push(",") }
+        out.push(encode_dependency_lock(d))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn encode_reframe_term(t: domain.ReframeTerm) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(t.id)},")
+    out.push("\"term\":${j_str(t.term)},")
+    out.push("\"plainMeaning\":${j_str(t.plain_meaning)},")
+    out.push("\"matchedPhrase\":${j_str(t.matched_phrase)},")
+    out.push("\"addsValue\":${j_str(t.adds_value)},")
+    out.push("\"selectedByDefault\":${j_bool(t.selected_by_default)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_sharpen_result(r: domain.SharpenResult) -> str {
+    let terms = "["
+    let first = true
+    for t in r.reframe_terms {
+        if !first { terms.push(",") }
+        terms.push(encode_reframe_term(t))
+        first = false
+    }
+    terms.push("]")
+    let out = "{"
+    out.push("\"originalText\":${j_str(r.original_text)},")
+    out.push("\"rewrittenPrompt\":${j_str(r.rewritten_prompt)},")
+    out.push("\"leadRestatement\":${j_str(r.lead_restatement)},")
+    out.push("\"blindSpots\":${j_str_array(r.blind_spots.view_of())},")
+    out.push("\"rawSourceStart\":${j_str(r.raw_source_start)},")
+    out.push("\"acceptanceCriteria\":${j_str_array(r.acceptance_criteria.view_of())},")
+    out.push("\"experimentVsTaste\":${j_str(r.experiment_vs_taste)},")
+    out.push("\"reframeTriggered\":${j_bool(r.reframe_triggered)},")
+    out.push("\"reframeReason\":${j_opt_str(r.reframe_reason)},")
+    out.push("\"reframeTerms\":$terms,")
+    out.push("\"touchedBoundaries\":${j_str_array(r.touched_boundaries.view_of())},")
+    out.push("\"rigorTier\":${j_str(domain.rigor_tier_to_wire(r.rigor_tier))}")
+    out.push("}")
+    out
+}
+
+pub fn encode_clarify_option(o: domain.ClarifyOption) -> str {
+    "{\"id\":${j_str(o.id)},\"label\":${j_str(o.label)},\"value\":${j_str(o.value)}}"
+}
+
+pub fn encode_clarify_question(q: domain.ClarifyQuestion) -> str {
+    let opts = "["
+    let first = true
+    for o in q.options {
+        if !first { opts.push(",") }
+        opts.push(encode_clarify_option(o))
+        first = false
+    }
+    opts.push("]")
+    "{\"id\":${j_str(q.id)},\"prompt\":${j_str(q.prompt)},\"options\":$opts}"
+}
+
+pub fn encode_suggested_card_draft(d: domain.SuggestedCardDraft) -> str {
+    let out = "{"
+    out.push("\"id\":${j_str(d.id)},")
+    out.push("\"title\":${j_str(d.title)},")
+    out.push("\"description\":${j_str(d.description)},")
+    out.push("\"leadRestatement\":${j_str(d.lead_restatement)},")
+    out.push("\"acceptanceCriteria\":${j_str_array(d.acceptance_criteria.view_of())},")
+    out.push("\"selected\":${j_bool(d.selected)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_lead_chat_turn(t: domain.LeadChatTurn) -> str {
+    let qs = "["
+    let qf = true
+    for q in t.questions {
+        if !qf { qs.push(",") }
+        qs.push(encode_clarify_question(q))
+        qf = false
+    }
+    qs.push("]")
+    let ds = "["
+    let df = true
+    for d in t.suggested_cards {
+        if !df { ds.push(",") }
+        ds.push(encode_suggested_card_draft(d))
+        df = false
+    }
+    ds.push("]")
+    let sh = match t.sharpen_result {
+        .Some(sr) => encode_sharpen_result(sr)
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"id\":${j_str(t.id)},")
+    out.push("\"factoryId\":${j_str(t.factory_id)},")
+    out.push("\"role\":${j_str(t.role)},")
+    out.push("\"text\":${j_str(t.text)},")
+    out.push("\"leadRestatement\":${j_opt_str(t.lead_restatement)},")
+    out.push("\"questions\":$qs,")
+    out.push("\"sharpenResult\":$sh,")
+    out.push("\"suggestedCards\":$ds,")
+    out.push("\"touchedBoundaries\":${j_str_array(t.touched_boundaries.view_of())},")
+    out.push("\"readyToQueue\":${j_bool(t.ready_to_queue)},")
+    out.push("\"queuedCardIds\":${j_str_array(t.queued_card_ids.view_of())},")
+    out.push("\"rigorTier\":${j_str(domain.rigor_tier_to_wire(t.rigor_tier))},")
+    out.push("\"ts\":${t.ts}")
+    out.push("}")
+    out
+}
+
+pub fn encode_flow_diagram_node(n: domain.FlowDiagramNode) -> str {
+    "{\"id\":${j_str(n.id)},\"label\":${j_str(n.label)},\"changed\":${j_bool(n.changed)}}"
+}
+
+pub fn encode_flow_diagram_edge(e: domain.FlowDiagramEdge) -> str {
+    match e.label {
+        .Some(l) => if !l.is_empty() {
+            "{\"from\":${j_str(e.from)},\"to\":${j_str(e.to)},\"label\":${j_str(l)}}"
+        } else {
+            "{\"from\":${j_str(e.from)},\"to\":${j_str(e.to)}}"
+        }
+        .None => "{\"from\":${j_str(e.from)},\"to\":${j_str(e.to)}}"
+    }
+}
+
+pub fn encode_flow_diagram_spec(d: domain.FlowDiagramSpec) -> str {
+    let nodes = "["
+    let nf = true
+    for n in d.nodes {
+        if !nf { nodes.push(",") }
+        nodes.push(encode_flow_diagram_node(n))
+        nf = false
+    }
+    nodes.push("]")
+    let edges = "["
+    let ef = true
+    for e in d.edges {
+        if !ef { edges.push(",") }
+        edges.push(encode_flow_diagram_edge(e))
+        ef = false
+    }
+    edges.push("]")
+    "{\"mermaid\":${j_str(d.mermaid)},\"direction\":${j_str(d.direction)},\"nodes\":$nodes,\"edges\":$edges}"
+}
+
+pub fn encode_card_explain_result(r: domain.CardExplainResult) -> str {
+    let diag = match r.diagram {
+        .Some(d) => encode_flow_diagram_spec(d)
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"cardId\":${j_str(r.card_id)},")
+    out.push("\"howItWorked\":${j_str(r.how_it_worked)},")
+    out.push("\"whatChangedHere\":${j_str(r.what_changed_here)},")
+    out.push("\"whyRestIsSafe\":${j_str(r.why_rest_is_safe)},")
+    out.push("\"diagram\":$diag,")
+    out.push("\"generatedAt\":${r.generated_at}")
+    out.push("}")
+    out
+}
+
+pub fn encode_card_message(m: domain.CardMessage) -> str {
+    let exp = match m.explain {
+        .Some(e) => encode_card_explain_result(e)
+        .None => "null"
+    }
+    let out = "{"
+    out.push("\"id\":${j_str(m.id)},")
+    out.push("\"cardId\":${j_str(m.card_id)},")
+    out.push("\"role\":${j_str(m.role)},")
+    out.push("\"kind\":${j_str(domain.card_message_kind_to_wire(m.kind))},")
+    out.push("\"text\":${j_str(m.text)},")
+    out.push("\"explain\":$exp,")
+    out.push("\"ts\":${m.ts}")
+    out.push("}")
+    out
+}
+
+pub fn encode_card_messages(xs: [domain.CardMessage]) -> str {
+    let out = "["
+    let first = true
+    for m in xs {
+        if !first { out.push(",") }
+        out.push(encode_card_message(m))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn encode_lead_chat_history_response(
+    turns: [domain.LeadChatTurn],
+    protected_boundaries: [str],
+) -> str {
+    let tj = "["
+    let first = true
+    for t in turns {
+        if !first { tj.push(",") }
+        tj.push(encode_lead_chat_turn(t))
+        first = false
+    }
+    tj.push("]")
+    "{\"turns\":$tj,\"protectedBoundaries\":${j_str_array(protected_boundaries)}}"
+}
+
+pub fn decode_clarify_answers(body: [u8]) -> Vec<domain.ClarifyAnswer> {
+    let out: Vec<domain.ClarifyAnswer> = []
+    if body.is_empty() {
+        return out
+    }
+    let c = std.json.Cursor.new(body)
+    if (c.opt_field("selectedAnswers") ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            let next_opt = cur.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                let qid = el.str_or("questionId", "") ?? ""
+                let val = el.str_or("value", "") ?? ""
+                if !qid.is_empty() || !val.is_empty() {
+                    out.push(domain.ClarifyAnswer { question_id: qid, value: val })
+                }
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+pub fn decode_selected_drafts(body: [u8]) -> Vec<domain.SuggestedCardDraft> {
+    let out: Vec<domain.SuggestedCardDraft> = []
+    if body.is_empty() {
+        return out
+    }
+    let c = std.json.Cursor.new(body)
+    if (c.opt_field("selectedDrafts") ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        let idx: u64 = 0
+        while true {
+            let next_opt = cur.next_elem() ?? .None
+            if next_opt is .Some(el) {
+                let title = (el.str_or("title", "") ?? "").trim().clone()
+                let desc = (el.str_or("description", "") ?? "").trim().clone()
+                let restate = (el.str_or("leadRestatement", "") ?? "").trim().clone()
+                let acs: Vec<str> = []
+                if (el.opt_field("acceptanceCriteria") ?? .None) is .Some(ac_arr) {
+                    let ac_cur = ac_arr
+                    while true {
+                        let anext = ac_cur.next_elem() ?? .None
+                        if anext is .Some(ael) {
+                            if (try ael.as_str()) is .Ok(s) {
+                                if !s.trim().is_empty() {
+                                    acs.push(s.trim().clone())
+                                }
+                            }
+                        } else {
+                            break
+                        }
+                    }
+                }
+                if !title.is_empty() {
+                    idx += 1
+                    out.push(domain.SuggestedCardDraft {
+                        id: "sel_$idx",
+                        title,
+                        description: if desc.is_empty() { title.clone() } else { desc },
+                        lead_restatement: restate,
+                        acceptance_criteria: acs,
+                        selected: true,
+                    })
+                }
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
