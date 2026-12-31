@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Code2,
+  Cpu,
   FileWarning,
   GitBranch,
   Lock,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { CardThreadPanel } from '@/components/CardThreadPanel';
 import { LiveSessionPanel } from '@/components/LiveSessionPanel';
+import { PlainFlowDiagram } from '@/components/PlainFlowDiagram';
 import { SyncedVideoCompare } from '@/components/SyncedVideoCompare';
 import { TenSecondDecisionCard } from '@/components/TenSecondDecisionCard';
 import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
@@ -32,6 +34,8 @@ import {
   localizeBreakerCheck,
   localizeBreakerDetail,
   localizeColumn,
+  localizeEffort,
+  localizeEngineLabel,
   localizeExternalOp,
   localizeGatekeeperNotes,
   localizeGatekeeperStatus,
@@ -49,10 +53,72 @@ import type {
   CardMessage,
   CardStageStep,
   FactoryDetailResponse,
+  FlowDiagramEdge,
+  FlowDiagramNode,
+  FlowDiagramSpec,
   MorningBriefingResponse,
 } from '@/types';
 
 const STAGE_STEPS: CardStageStep[] = ['reproduce', 'code', 'clean', 'verify'];
+
+export function parseMermaidFlowDiagram(mermaid: string): FlowDiagramSpec | null {
+  const raw = mermaid.trim();
+  if (!raw) return null;
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('%%'));
+
+  let direction: 'LR' | 'TD' = 'LR';
+  const nodesMap = new Map<string, FlowDiagramNode>();
+  const edges: FlowDiagramEdge[] = [];
+
+  const registerNode = (token: string): string | null => {
+    const clean = token.trim().replace(/;$/, '');
+    if (!clean) return null;
+    const match = clean.match(/^([A-Za-z0-9_-]+)\s*(?:\[\s*"?([^"\]]+)"?\s*\]|\(\s*"?([^")]+)"?\s*\)|\{\s*"?([^"}]+)"?\s*\})?$/);
+    if (!match) return null;
+    const id = match[1];
+    const label = (match[2] ?? match[3] ?? match[4] ?? id).trim();
+    const isFaultNode = /fail|fault|inject|catch|error|assert|阻断|故障|报错|反例/i.test(label);
+    const existing = nodesMap.get(id);
+    if (!existing || (existing.label === id && label !== id)) {
+      nodesMap.set(id, { id, label, changed: isFaultNode || existing?.changed });
+    }
+    return id;
+  };
+
+  for (const line of lines) {
+    const dirMatch = line.match(/^(?:flowchart|graph)\s+(LR|TD|TB|RL)/i);
+    if (dirMatch) {
+      direction = dirMatch[1].toUpperCase() === 'TD' || dirMatch[1].toUpperCase() === 'TB' ? 'TD' : 'LR';
+      continue;
+    }
+    const edgeMatch = line.match(/^(.+?)\s*(?:-->|-\.->|==>)\s*(?:\|([^|]+)\|\s*)?(.+)$/);
+    if (edgeMatch) {
+      const fromId = registerNode(edgeMatch[1]);
+      const toId = registerNode(edgeMatch[3]);
+      if (fromId && toId) {
+        edges.push({
+          from: fromId,
+          to: toId,
+          label: edgeMatch[2]?.trim() || undefined,
+        });
+      }
+      continue;
+    }
+    registerNode(line);
+  }
+
+  const nodes = Array.from(nodesMap.values()).slice(0, 6);
+  if (nodes.length === 0) return null;
+  return {
+    mermaid: raw,
+    direction,
+    nodes,
+    edges,
+  };
+}
 
 type TechTabId = 'diff' | 'verification' | 'log' | 'external';
 
@@ -127,11 +193,13 @@ export function CardDetailView() {
   const [translating, setTranslating] = useState(false);
   const [lockingUpstream, setLockingUpstream] = useState(false);
   const [verifierBusy, setVerifierBusy] = useState(false);
+  const [showRawMermaid, setShowRawMermaid] = useState(false);
 
   useEffect(() => {
     setExplicitConfirm(false);
     setTechDrawerOpen(false);
     setActiveTechTab(null);
+    setShowRawMermaid(false);
   }, [selectedCardId]);
 
   const reviewQueue = useMemo(
@@ -797,6 +865,47 @@ export function CardDetailView() {
     );
   };
 
+  const renderAbleToFailDiagram = () => {
+    const rawMermaid = card?.ableToFailMermaid?.trim();
+    if (!rawMermaid) return null;
+    const parsed = parseMermaidFlowDiagram(rawMermaid);
+    return (
+      <section
+        data-testid="able-to-fail-mermaid-section"
+        className="rounded-2xl border border-[var(--color-warning)]/35 bg-[var(--bg-card)] p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+              <ShieldAlert className="h-3.5 w-3.5 text-[var(--color-warning)]" />
+              <span>{t('v4.card.ableToFailHeading')}</span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              {t('v4.card.ableToFailHint')}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="able-to-fail-raw-toggle"
+            onClick={() => setShowRawMermaid((v) => !v)}
+            className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {t('v4.card.mermaidSourceToggle')}
+          </button>
+        </div>
+        {parsed && <PlainFlowDiagram diagram={parsed} />}
+        {(showRawMermaid || !parsed) && (
+          <pre
+            data-testid="able-to-fail-raw-source"
+            className="mt-2.5 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-terminal)] p-3 font-mono text-[11px] text-[var(--text-terminal)]"
+          >
+            {rawMermaid}
+          </pre>
+        )}
+      </section>
+    );
+  };
+
   const renderTaskContext = () => {
     if (!leadRestatement && !goalText && acceptanceCriteria.length === 0) return null;
     return (
@@ -935,6 +1044,31 @@ export function CardDetailView() {
                   })}
                 </span>
               )}
+              {card &&
+                (card.effectiveEngine ||
+                  card.effectiveModel ||
+                  card.effectiveEffort ||
+                  card.channelLabel) && (
+                  <span
+                    data-testid="card-effective-route-badge"
+                    title={t('v4.card.routeBadgeTitle')}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
+                  >
+                    <Cpu className="h-3 w-3 shrink-0 text-[var(--accent-primary)]" />
+                    {[
+                      card.effectiveEngine
+                        ? localizeEngineLabel(locale, card.effectiveEngine)
+                        : null,
+                      card.effectiveModel ?? null,
+                      card.effectiveEffort
+                        ? localizeEffort(locale, card.effectiveEffort)
+                        : null,
+                      card.channelLabel ?? null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                )}
             </div>
 
             {card?.branchName && (
@@ -1077,6 +1211,7 @@ export function CardDetailView() {
 
               {liveRuns.length > 0 && <LiveSessionPanel runs={liveRuns} />}
 
+              {renderAbleToFailDiagram()}
               {renderTaskContext()}
               {renderTechDrawer()}
             </div>
@@ -1174,6 +1309,8 @@ export function CardDetailView() {
               )}
 
               {liveRuns.length > 0 && <LiveSessionPanel runs={liveRuns} />}
+
+              {renderAbleToFailDiagram()}
 
               {!hasMedia && renderTaskContext()}
 

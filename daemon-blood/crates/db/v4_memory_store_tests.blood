@@ -1,0 +1,355 @@
+namespace db
+
+priv fn mem_test_read_text(path: str) -> str needs { std.sys.Fs } fails { DbError } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path: p, .. } => fail DbError { message: "failed to read $p" }
+        _ => fail DbError { message: "malformed utf8 reading $path" }
+    }
+}
+
+test "v4_memory_store: isolated SQLite + dual-track markdown snapshots and path isolation" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4-memdb-")?
+        let data_dir = std.path.join(dir.path(), "factory-data")
+
+        // Reject forbidden ~/.gemini and ~/.agents paths
+        match (try open_memory_store(std.path.join(dir.path(), ".gemini"))) {
+            .Ok(s) => {
+                close_memory_store(move s)
+                assert false
+            }
+            .Err(_) => {}
+        }
+        match (try open_memory_store(std.path.join(dir.path(), ".agents"))) {
+            .Ok(s) => {
+                close_memory_store(move s)
+                assert false
+            }
+            .Err(_) => {}
+        }
+        assert (try l1_stack_md_path(data_dir, "../escape")).is_ok() // normalized to safe slug without '..'
+        assert (try l2_private_rules_path(data_dir, "../escape")).is_err()
+
+        let ms = match (try open_memory_store(data_dir)) {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open_memory_store failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+
+        let res = try {
+            let l0_path = l0_global_md_path(data_dir)?
+            let rust_path = l1_stack_md_path(data_dir, "rust")?
+            let l2_path = l2_private_rules_path(data_dir, "repo_clean")?
+
+            upsert_memory_entry_v4(
+                mut ms,
+                domain.MemoryEntryV4 {
+                    id: "mem_l0_1",
+                    scope: .L0Global,
+                    stack_tag: .None,
+                    repo_id: .None,
+                    canonical_en: "Reproduce defects with an automated check before editing production code",
+                    display_zh: "修改业务代码前必须先用自动化检查复现缺陷",
+                    source_rule_ids: ["r1", "r2"],
+                    verified_repo_ids: ["repo_a", "repo_b"],
+                    status: "active",
+                    storage_path: l0_path.clone(),
+                    created_at: 100,
+                    updated_at: 100,
+                },
+            )?
+            upsert_memory_entry_v4(
+                mut ms,
+                domain.MemoryEntryV4 {
+                    id: "mem_l1_rust_1",
+                    scope: .L1Stack,
+                    stack_tag: .Some("rust"),
+                    repo_id: .None,
+                    canonical_en: "Prefer checked arithmetic when indexing untrusted Rust buffers",
+                    display_zh: "在 Rust 处理不可信缓冲区索引时使用受检算术",
+                    source_rule_ids: ["r3"],
+                    verified_repo_ids: ["repo_a", "repo_c"],
+                    status: "active",
+                    storage_path: rust_path.clone(),
+                    created_at: 110,
+                    updated_at: 110,
+                },
+            )?
+            upsert_memory_entry_v4(
+                mut ms,
+                domain.MemoryEntryV4 {
+                    id: "mem_l2_clean_1",
+                    scope: .L2Project,
+                    stack_tag: .None,
+                    repo_id: .Some("repo_clean"),
+                    canonical_en: "Keep billing webhook idempotency keys valid for 24 hours",
+                    display_zh: "计费 Webhook 幂等键保留 24 小时",
+                    source_rule_ids: ["r4"],
+                    verified_repo_ids: ["repo_clean"],
+                    status: "active",
+                    storage_path: l2_path.clone(),
+                    created_at: 120,
+                    updated_at: 120,
+                },
+            )?
+
+            sync_memory_markdown_files(mut ms)?
+
+            // Verify isolated DB file + readable dual-track markdown files exist strictly under data_dir
+            assert std.sys.Fs.exists(memory_db_path(data_dir)?) ?? false
+            let l0_md = mem_test_read_text(l0_path)?
+            assert l0_md.contains("Reproduce defects with an automated check")
+            assert l0_md.contains("修改业务代码前必须先用自动化检查复现缺陷")
+
+            let rust_md = mem_test_read_text(rust_path)?
+            assert rust_md.contains("Prefer checked arithmetic")
+            assert rust_md.contains("受检算术")
+
+            let l2_md = mem_test_read_text(l2_path)?
+            assert l2_md.contains("idempotency keys valid for 24 hours")
+            assert l2_md.contains("计费 Webhook 幂等键保留 24 小时")
+
+            // Verify filtered queries
+            let only_l0 = list_memory_entries_v4(mut ms, .Some(.L0Global), .None, .None)?
+            assert only_l0.len() == 1
+            assert only_l0[0].source_rule_ids.len() == 2
+
+            let only_rust = list_memory_entries_v4(mut ms, .Some(.L1Stack), .Some("RustLang"), .None)?
+            assert only_rust.len() == 1
+            assert only_rust[0].id == "mem_l1_rust_1"
+
+            let only_l2 = list_memory_entries_v4(mut ms, .Some(.L2Project), .None, .Some("repo_clean"))?
+            assert only_l2.len() == 1
+            assert only_l2[0].id == "mem_l2_clean_1"
+            true
+        }
+        close_memory_store(move ms)
+        let _ = try dir.close()
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("v4_memory_store test failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "v4_memory_store: L0 12 hard cap enforcement and atomic slot replacement" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4-l0cap-")?
+        let data_dir = std.path.join(dir.path(), "data")
+        let ms = match (try open_memory_store(data_dir)) {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+
+        let res = try {
+            let l0_path = l0_global_md_path(data_dir)?
+            let i: u64 = 1
+            while i <= 12 {
+                upsert_memory_entry_v4(
+                    mut ms,
+                    domain.MemoryEntryV4 {
+                        id: "slot_$i",
+                        scope: .L0Global,
+                        stack_tag: .None,
+                        repo_id: .None,
+                        canonical_en: "Core discipline principle $i",
+                        display_zh: "核心工程纪律第 $i 条",
+                        source_rule_ids: [],
+                        verified_repo_ids: ["r1", "r2"],
+                        status: "active",
+                        storage_path: l0_path.clone(),
+                        created_at: i.to_i64(),
+                        updated_at: i.to_i64(),
+                    },
+                )?
+                i += 1
+            }
+            assert count_active_l0_entries(mut ms)? == 12
+
+            // 13th active L0 entry MUST fail deterministically
+            let overflow_res = try upsert_memory_entry_v4(
+                mut ms,
+                domain.MemoryEntryV4 {
+                    id: "slot_13",
+                    scope: .L0Global,
+                    stack_tag: .None,
+                    repo_id: .None,
+                    canonical_en: "Thirteenth discipline principle",
+                    display_zh: "第十三条纪律",
+                    source_rule_ids: [],
+                    verified_repo_ids: ["r1", "r2"],
+                    status: "active",
+                    storage_path: l0_path.clone(),
+                    created_at: 13,
+                    updated_at: 13,
+                },
+            )
+            match overflow_res {
+                .Ok(()) => fail DbError { message: "expected 13th L0 entry to fail" }
+                .Err(e) => assert e.message.contains("l0_cap_reached")
+            }
+
+            // Atomic replacement swaps slot_1 -> retired and inserts slot_13 -> active, keeping count == 12
+            replace_l0_entry_atomic(
+                mut ms,
+                "slot_1",
+                domain.MemoryEntryV4 {
+                    id: "slot_13",
+                    scope: .L0Global,
+                    stack_tag: .None,
+                    repo_id: .None,
+                    canonical_en: "Thirteenth discipline principle",
+                    display_zh: "第十三条纪律",
+                    source_rule_ids: [],
+                    verified_repo_ids: ["r1", "r2"],
+                    status: "active",
+                    storage_path: l0_path.clone(),
+                    created_at: 13,
+                    updated_at: 13,
+                },
+                500,
+            )?
+            sync_memory_markdown_files(mut ms)?
+
+            assert count_active_l0_entries(mut ms)? == 12
+            let .Some(old_slot) = get_memory_entry_v4(mut ms, "slot_1")? else {
+                fail DbError { message: "slot_1 missing after replace" }
+            }
+            assert old_slot.status == "retired"
+            let .Some(new_slot) = get_memory_entry_v4(mut ms, "slot_13")? else {
+                fail DbError { message: "slot_13 missing after replace" }
+            }
+            assert new_slot.status == "active"
+
+            let md = mem_test_read_text(l0_path)?
+            assert md.contains("(12 / 12)")
+            assert md.contains("Thirteenth discipline principle")
+            true
+        }
+        close_memory_store(move ms)
+        let _ = try dir.close()
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("l0 cap test failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}
+
+test "v4_memory_store: save_weave_snapshot and restore_weave_snapshot restore exact DB rows and markdown files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4-snap-")?
+        let data_dir = std.path.join(dir.path(), "data")
+        let ms = match (try open_memory_store(data_dir)) {
+            .Ok(s) => s
+            .Err(e) => {
+                let _ = try dir.close()
+                dbg("open failed: ${e.message}")
+                assert false
+                return
+            }
+        }
+
+        let res = try {
+            let l0_path = l0_global_md_path(data_dir)?
+            let rust_path = l1_stack_md_path(data_dir, "rust")?
+            let py_path = l1_stack_md_path(data_dir, "python")?
+
+            upsert_memory_entry_v4(
+                mut ms,
+                domain.MemoryEntryV4 {
+                    id: "orig_rust",
+                    scope: .L1Stack,
+                    stack_tag: .Some("rust"),
+                    repo_id: .None,
+                    canonical_en: "Original Rust stack rule before weave",
+                    display_zh: "编织前的原始 Rust 规则",
+                    source_rule_ids: ["r1"],
+                    verified_repo_ids: ["repo_a"],
+                    status: "active",
+                    storage_path: rust_path.clone(),
+                    created_at: 10,
+                    updated_at: 10,
+                },
+            )?
+            sync_memory_markdown_files(mut ms)?
+
+            let pre_l0_md = mem_test_read_text(l0_path)?
+            let pre_rust_md = mem_test_read_text(rust_path)?
+            assert !(std.sys.Fs.exists(py_path) ?? false)
+
+            // Save snapshot before applying mutations
+            let snap_dir = save_weave_snapshot(mut ms, "weave_run_42", 1000)?
+            assert std.sys.Fs.exists(std.path.join(snap_dir, "entries.json")) ?? false
+            assert std.sys.Fs.exists(std.path.join(snap_dir, "manifest.json")) ?? false
+
+            // Apply mutations: retire orig_rust AND add brand new python stack entry
+            let _ = retire_memory_entry_v4(mut ms, "orig_rust", 2000)?
+            upsert_memory_entry_v4(
+                mut ms,
+                domain.MemoryEntryV4 {
+                    id: "post_py",
+                    scope: .L1Stack,
+                    stack_tag: .Some("python"),
+                    repo_id: .None,
+                    canonical_en: "Auto-promoted Python rule during weave",
+                    display_zh: "编织期间自动晋升的 Python 规则",
+                    source_rule_ids: ["r2", "r3"],
+                    verified_repo_ids: ["py_a", "py_b"],
+                    status: "active",
+                    storage_path: py_path.clone(),
+                    created_at: 2000,
+                    updated_at: 2000,
+                },
+            )?
+            sync_memory_markdown_files(mut ms)?
+
+            assert list_all_memory_entries_v4(mut ms)?.len() == 2
+            assert std.sys.Fs.exists(py_path) ?? false
+            let mutated_rust = get_memory_entry_v4(mut ms, "orig_rust")?
+            assert mutated_rust.is_some()
+            if mutated_rust is .Some(mr) {
+                assert mr.status == "retired"
+            }
+
+            // Restore snapshot -> exact pre-weave DB rows AND exact pre-weave markdown files!
+            restore_weave_snapshot(mut ms, snap_dir)?
+
+            let restored_all = list_all_memory_entries_v4(mut ms)?
+            assert restored_all.len() == 1
+            assert restored_all[0].id == "orig_rust"
+            assert restored_all[0].status == "active"
+            assert get_memory_entry_v4(mut ms, "post_py")?.is_none()
+            assert !(std.sys.Fs.exists(py_path) ?? false)
+
+            let post_l0_md = mem_test_read_text(l0_path)?
+            let post_rust_md = mem_test_read_text(rust_path)?
+            assert post_l0_md == pre_l0_md
+            assert post_rust_md == pre_rust_md
+            true
+        }
+        close_memory_store(move ms)
+        let _ = try dir.close()
+        match res {
+            .Ok(ok) => assert ok
+            .Err(e) => {
+                dbg("snapshot restore test failed: ${e.message}")
+                assert false
+            }
+        }
+    }
+}

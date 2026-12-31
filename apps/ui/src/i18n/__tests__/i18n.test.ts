@@ -40,6 +40,19 @@ import {
   translate,
   type MessageKey,
 } from '@/i18n';
+import {
+  localizeAuthProbeStatus,
+  localizeCapabilityTier,
+  localizeClaudeChannelSource,
+  localizeMemoryScope,
+  localizeMergeTrainBatchStatus,
+  localizeMergeTrainItemStatus,
+  localizeProxyMode,
+  localizeTaskSpecialty,
+  localizeVerifierDriftKind,
+  localizeVerifierStorageScope,
+  localizeWeaveActionKind,
+} from '@/i18n/semantic';
 import { ApiError } from '@/lib/api';
 import { computeThroughputMultiplier, formatRelativeTime } from '@/lib/format';
 import { useFactoryStore } from '@/store/factoryStore';
@@ -205,7 +218,29 @@ describe('i18n dictionaries', () => {
     expect(localizeCodificationLevel('zh-CN', 'type_constraint')).toBe('类型约束');
     expect(localizeStagingMode('zh-CN', 'ship_complete')).toBe('一次完整交付');
     expect(localizeDecisionForkKind('zh-CN', 'boundary_breach')).toContain('契约');
+    expect(localizeDecisionForkKind('zh-CN', 'merge_intent_conflict')).toBe('合流意图冲突');
+    expect(localizeDecisionForkKind('en-US', 'merge_intent_conflict')).toBe('Merge Intent Conflict');
     expect(localizeDefectSeverity('zh-CN', 'critical')).toBe('严重');
+
+    // V4 semantic localizers & error codes
+    expect(localizeMergeTrainItemStatus('zh-CN', 'verified')).toBe('车次已验');
+    expect(localizeMergeTrainItemStatus('en-US', 'evicted')).toBe('Evicted');
+    expect(localizeMergeTrainBatchStatus('zh-CN', 'landed')).toBe('已原子合入');
+    expect(localizeVerifierStorageScope('zh-CN', 'factory_private')).toBe('工厂私有');
+    expect(localizeVerifierStorageScope('en-US', 'repo_interop')).toBe('Repo Interop');
+    expect(localizeVerifierDriftKind('zh-CN', 'doc_drift')).toBe('文档漂移');
+    expect(localizeMemoryScope('zh-CN', 'l0_global')).toBe('全局底线');
+    expect(localizeMemoryScope('en-US', 'l1_stack')).toBe('Tech Stack');
+    expect(localizeWeaveActionKind('zh-CN', 'promote_l0_global')).toBe('晋升全局底线');
+    expect(localizeCapabilityTier('zh-CN', 't1_flagship')).toBe('T1 旗舰');
+    expect(localizeCapabilityTier('en-US', 't3_fast')).toBe('T3 Fast');
+    expect(localizeTaskSpecialty('zh-CN', 'ui_clean')).toBe('界面与交互实现');
+    expect(localizeAuthProbeStatus('zh-CN', 'unauthenticated')).toBe('未登录');
+    expect(localizeClaudeChannelSource('zh-CN', 'cc_switch_third_party')).toContain('cc-switch');
+    expect(localizeProxyMode('zh-CN', 'auto_system')).toBe('自动继承系统代理');
+    expect(localizeError('zh-CN', new ApiError(422, '/v1/memory/entries', 'cap', 'l0_cap_reached'))).toContain('12');
+    expect(localizeError('en-US', new ApiError(422, '/v1/engines/resolve-route', 'mismatch', 'channel_tier_mismatch'))).toContain('tier');
+    expect(localizeError('zh-CN', new ApiError(422, '/v1/merge-train/b1/land', 'fail', 'night_shift_invariant_failed'))).toContain('四项安全不变量');
 
     expect(formatThroughputDate('zh-CN', '2026-12-31')).toBe('12月31日');
     expect(formatThroughputDate('en-US', '2026-12-31')).toBe('Dec 31');

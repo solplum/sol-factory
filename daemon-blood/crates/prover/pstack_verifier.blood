@@ -1,0 +1,1289 @@
+namespace prover
+
+pub const MAX_REPAIR_ROUNDS: u64 = 2u64
+
+pub struct PstackVerifyInput {
+    pub sandbox_dir: str
+    pub repo_id: str
+    pub repo_root: str
+    pub data_dir: str
+    pub rigor_tier: domain.RigorTier
+    pub test_command: Option<str>
+    pub lint_command: Option<str>
+    pub changed_files: Vec<str>
+    pub diff_text: str
+    pub card_title: str
+    pub card_description: str
+    pub reviewer_engine_a: str
+    pub reviewer_model_a: Option<str>
+    pub reviewer_engine_b: str
+    pub reviewer_model_b: Option<str>
+    pub candidate_findings: Vec<domain.AdversarialFindingV4>
+    pub benchmark_notes: Option<str>
+    pub mutation_target_file: Option<str>
+    pub repair_rounds_used: u64
+    pub timeout_ms: u64
+    pub now_ms: i64
+}
+
+pub struct PstackVerifyOutcome {
+    pub passed: bool
+    pub should_evict: bool
+    pub report: domain.MergeTrainVerifyReport
+    pub able_to_fail_mermaid: Option<str>
+}
+
+pub fn can_attempt_repair_round(repair_rounds_used: u64) -> bool {
+    repair_rounds_used < MAX_REPAIR_ROUNDS
+}
+
+/// Strictly filters adversarial reviewer findings:
+/// Any finding lacking a real non-empty `command` OR lacking a real non-empty `output_snippet`
+/// is DROPPED and increments `dropped_unproven_count`.
+pub fn filter_adversarial_findings(
+    raw_findings: [domain.AdversarialFindingV4],
+) -> (Vec<domain.AdversarialFindingV4>, u64) {
+    let proven: Vec<domain.AdversarialFindingV4> = []
+    let dropped: u64 = 0u64
+
+    for f in raw_findings {
+        let cmd_clean = f.command.trim()
+        let out_clean = f.output_snippet.trim()
+        if cmd_clean.is_empty() || out_clean.is_empty() {
+            dropped += 1u64
+        } else {
+            let sev_lower = std.text.ascii_lower_str(f.severity.trim())
+            let sev = match sev_lower {
+                "critical" => "critical"
+                "high" => "high"
+                _ => "medium"
+            }
+            proven.push(domain.AdversarialFindingV4 {
+                id: f.id.clone(),
+                reviewer_index: f.reviewer_index,
+                reviewer_engine: f.reviewer_engine.clone(),
+                reviewer_model: f.reviewer_model.clone(),
+                title: f.title.trim(),
+                command: cmd_clean,
+                output_snippet: out_clean,
+                severity: sev,
+                confirmed: true,
+                dropped_reason: .None,
+            })
+        }
+    }
+    (proven, dropped)
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn has_numeric_unit_token(lower: str) -> bool {
+    let units: [str; 12] = [
+        "x faster",
+        "x speedup",
+        "x slower",
+        "% faster",
+        "% slower",
+        "% lower",
+        "% higher",
+        "% reduction",
+        "ms",
+        "us",
+        "ns",
+        "fps",
+    ]
+    let n = lower.len()
+    let i: u64 = 0u64
+    while i < n {
+        if is_ascii_digit(lower.byte(i)) {
+            let j = i
+            while j < n && (is_ascii_digit(lower.byte(j)) || lower.byte(j) == 46u8) {
+                j += 1u64
+            }
+            let tail = lower[j..n]
+            // Allow optional single space between number and unit
+            let tail_trim = if tail.starts_with(" ") { tail[1..tail.len()] } else { tail }
+            for u in units {
+                if tail_trim.starts_with(u) {
+                    return true
+                }
+            }
+            // Check standalone "<num>x" followed by boundary (e.g. "3x improvement")
+            if tail.starts_with("x") {
+                if tail.len() == 1u64 {
+                    return true
+                }
+                let next_b = tail.byte(1u64)
+                if next_b == 32u8 || next_b == 44u8 || next_b == 46u8 || next_b == 10u8 || next_b == 41u8 {
+                    return true
+                }
+            }
+            i = j
+            continue
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Detects whether text makes quantitative performance/benchmark claims that trigger the 7-question gate.
+pub fn has_performance_claims(text: str) -> bool {
+    let lower = std.text.ascii_lower_str(text)
+    if lower.trim().is_empty() {
+        return false
+    }
+    let perf_context: [str; 17] = [
+        "benchmark",
+        "speedup",
+        "faster",
+        "latency",
+        "throughput",
+        "p50",
+        "p95",
+        "p99",
+        "qps",
+        "rps",
+        "ops/s",
+        "ops/sec",
+        "mb/s",
+        "gb/s",
+        "perf",
+        "性能",
+        "提速",
+    ]
+    let has_ctx = for kw in perf_context {
+        if lower.contains(kw) {
+            break true
+        }
+    } else {
+        false
+    }
+    has_ctx && has_numeric_unit_token(lower)
+}
+
+priv fn check_bench_question(
+    id: str,
+    question: str,
+    lower_text: str,
+    markers: [str],
+    mut unverified: Vec<str>,
+) -> domain.BenchmarkChecklistQuestion {
+    let matched: Option<str> = .None
+    for m in markers {
+        if lower_text.contains(m) {
+            matched = .Some(m.clone())
+            break
+        }
+    }
+    match matched {
+        .Some(evidence) => domain.BenchmarkChecklistQuestion {
+            id: id.clone(),
+            question: question.clone(),
+            answered: true,
+            passed: true,
+            note: .Some("Verified marker: '$evidence'"),
+        }
+        .None => {
+            unverified.push("$id: $question")
+            domain.BenchmarkChecklistQuestion {
+                id: id.clone(),
+                question: question.clone(),
+                answered: false,
+                passed: false,
+                note: .Some("Missing objective verification evidence"),
+            }
+        }
+    }
+}
+
+/// 7-question benchmark-checklist gate:
+/// Triggered whenever performance numbers appear in card/diff/benchmark notes.
+/// Unverified claims fail the checklist and send the card back.
+pub fn evaluate_benchmark_checklist(text: str) -> domain.BenchmarkChecklistResult {
+    if !has_performance_claims(text) {
+        return domain.BenchmarkChecklistResult {
+            applicable: false,
+            passed: true,
+            questions: [],
+            unverified_claims: [],
+        }
+    }
+
+    let lower = std.text.ascii_lower_str(text)
+    let questions: Vec<domain.BenchmarkChecklistQuestion> = []
+    let unverified: Vec<str> = []
+
+    let q1_markers: [str; 12] = [
+        "bottleneck",
+        "limiter",
+        "cpu-bound",
+        "io-bound",
+        "memory-bound",
+        "profile",
+        "flamegraph",
+        "pprof",
+        "profiler",
+        "hot path",
+        "瓶颈",
+        "剖析",
+    ]
+    questions.push(check_bench_question(
+        "limiter_identified",
+        "Did we identify the actual bottleneck / limiter (CPU, memory, IO, lock, network)?",
+        lower,
+        q1_markers,
+        mut unverified,
+    ))
+
+    let q2_markers: [str; 10] = [
+        "baseline",
+        "release",
+        "--release",
+        "-o2",
+        "-o3",
+        "tuned",
+        "control",
+        "before:",
+        "vs ",
+        "基线",
+    ]
+    questions.push(check_bench_question(
+        "tuned_baseline",
+        "Was the comparison measured against a properly tuned / release baseline?",
+        lower,
+        q2_markers,
+        mut unverified,
+    ))
+
+    let q3_markers: [str; 14] = [
+        "p50",
+        "p95",
+        "p99",
+        "stddev",
+        "std dev",
+        "+/-",
+        "±",
+        "iqr",
+        "median",
+        "variance",
+        "confidence interval",
+        "trials",
+        "samples",
+        "方差",
+    ]
+    questions.push(check_bench_question(
+        "variance_reported",
+        "Are distribution / variance statistics reported (p50/p95/p99, stddev, IQR, CI, or multiple runs)?",
+        lower,
+        q3_markers,
+        mut unverified,
+    ))
+
+    let q4_markers: [str; 10] = [
+        "end-to-end",
+        "end to end",
+        "e2e",
+        "real workload",
+        "production-like",
+        "wall-clock",
+        "user-visible",
+        "full pipeline",
+        "端到端",
+        "真实负载",
+    ]
+    questions.push(check_bench_question(
+        "end_to_end_relevant",
+        "Is the measured improvement end-to-end relevant rather than a microbenchmark artifact?",
+        lower,
+        q4_markers,
+        mut unverified,
+    ))
+
+    let q5_markers: [str; 10] = [
+        "same hardware",
+        "same machine",
+        "same dataset",
+        "same input",
+        "same host",
+        "identical fixture",
+        "same env",
+        "同硬件",
+        "同数据集",
+        "同环境",
+    ]
+    questions.push(check_bench_question(
+        "same_hardware_and_data",
+        "Were before and after measured on the same hardware, OS, and dataset?",
+        lower,
+        q5_markers,
+        mut unverified,
+    ))
+
+    let q6_markers: [str; 8] = [
+        "warmup",
+        "warm-up",
+        "warm up",
+        "steady-state",
+        "steady state",
+        "cold start excluded",
+        "after warmup",
+        "预热",
+    ]
+    questions.push(check_bench_question(
+        "warmup_excluded",
+        "Were cold-start / JIT / cache warmup iterations excluded?",
+        lower,
+        q6_markers,
+        mut unverified,
+    ))
+
+    let q7_markers: [str; 10] = [
+        "no regression",
+        "regression check",
+        "correctness verified",
+        "memory unchanged",
+        "peak rss",
+        "tail latency",
+        "all tests pass",
+        "zero regression",
+        "回归检查",
+        "无回归",
+    ]
+    questions.push(check_bench_question(
+        "regression_checked",
+        "Were regressions in correctness, memory, and tail latency verified?",
+        lower,
+        q7_markers,
+        mut unverified,
+    ))
+
+    let passed = unverified.is_empty()
+    domain.BenchmarkChecklistResult {
+        applicable: true,
+        passed,
+        questions,
+        unverified_claims: unverified,
+    }
+}
+
+/// Builds a concise blast-radius summary and assigns the objective L1-L5 evidence level.
+priv fn build_blast_radius_summary(
+    changed_files: [str],
+    diff_text: str,
+    tests_passed: bool,
+    lint_passed: bool,
+    verify_app_passed: Option<bool>,
+) -> (str, domain.EvidenceLevel) {
+    let modules: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    for f in changed_files {
+        let trimmed = f.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = trimmed.split("/")
+        let mod_name = if parts.len() >= 2u64 {
+            "${parts[0]}/${parts[1]}"
+        } else {
+            parts[0].clone()
+        }
+        if !seen.contains(mod_name) {
+            seen.insert(mod_name.clone())
+            modules.push(mod_name)
+        }
+    }
+    modules.sort()
+
+    let added_lines: u64 = 0u64
+    let deleted_lines: u64 = 0u64
+    for line in diff_text.lines() {
+        if line.starts_with("+") && !line.starts_with("+++") {
+            added_lines += 1u64
+        } else if line.starts_with("-") && !line.starts_with("---") {
+            deleted_lines += 1u64
+        }
+    }
+
+    let level = if tests_passed && lint_passed && verify_app_passed == .Some(true) {
+        domain.EvidenceLevel.L5
+    } else if tests_passed && lint_passed {
+        domain.EvidenceLevel.L4
+    } else if tests_passed {
+        domain.EvidenceLevel.L3
+    } else if lint_passed {
+        domain.EvidenceLevel.L2
+    } else {
+        domain.EvidenceLevel.L1
+    }
+
+    let mods_str = if modules.is_empty() {
+        "sandbox-root"
+    } else {
+        std.text.join(modules, ", ")
+    }
+    let summary = "Blast radius: ${changed_files.len()} file(s), ${modules.len()} module(s) [$mods_str], +$added_lines/-$deleted_lines lines | Evidence ${domain.evidence_level_to_wire(level)}"
+    (summary, level)
+}
+
+priv fn snippet_cap(s: str, max_len: u64) -> str {
+    let t = s.trim()
+    if t.len() <= max_len {
+        return t
+    }
+    let cut = t.floor_char_boundary(max_len)
+    t[0..cut].clone()
+}
+
+priv fn exit_code_i64(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code { code } => code.to_i64()
+        .Signal { number } => 128i64 + number.to_i64()
+        .Unknown => -1i64
+    }
+}
+
+priv fn build_shell_cmd(cwd: str, command_line: str, timeout_ms: u64) -> std.sys.Command {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    cmd.args.push(command_line.clone())
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = timeout_ms * 1_000_000u64
+    cmd
+}
+
+priv struct AdversarialProbeSpec {
+    pub probe_id: str
+    pub probe_title: str
+    pub probe_cmd: str
+    pub severity: str
+}
+
+/// Runs a single real adversarial reviewer probe in `sandbox_dir`.
+/// Every emitted finding is backed by the exact executed command and real non-empty outputSnippet.
+priv fn run_adversarial_probe_single(
+    sandbox_dir: str,
+    reviewer_index: u64,
+    reviewer_engine: str,
+    reviewer_model: Option<str>,
+    spec: AdversarialProbeSpec,
+    timeout_ms: u64,
+) -> Option<domain.AdversarialFindingV4> needs { std.sys.Process } {
+    if (try run_shell_command(sandbox_dir, spec.probe_cmd, timeout_ms)) is .Ok(res) {
+        let combined = "${res.stdout}\n${res.stderr}".trim()
+        if !res.passed && !combined.is_empty() {
+            return .Some(domain.AdversarialFindingV4 {
+                id: spec.probe_id.clone(),
+                reviewer_index,
+                reviewer_engine: reviewer_engine.clone(),
+                reviewer_model: reviewer_model.clone(),
+                title: spec.probe_title.clone(),
+                command: spec.probe_cmd.clone(),
+                output_snippet: snippet_cap(combined, 600u64),
+                severity: spec.severity.clone(),
+                confirmed: true,
+                dropped_reason: .None,
+            })
+        }
+    }
+    .None
+}
+
+/// Runs TWO independent adversarial reviewer OS processes genuinely in parallel via `std.sys.spawn_io`
+/// (requiring only `std.sys.Process`, zero scheduler dependency) and collects proven findings.
+priv fn run_parallel_adversarial_reviewers(
+    sandbox_dir: str,
+    engine_a: str,
+    model_a: Option<str>,
+    engine_b: str,
+    model_b: Option<str>,
+    timeout_ms: u64,
+) -> Vec<domain.AdversarialFindingV4> needs { std.sys.Process } {
+    let findings: Vec<domain.AdversarialFindingV4> = []
+
+    // Reviewer 1: conflict markers & unresolved merge residue probe
+    let cmd_a = "if grep -rnE '^(<<<<<<<|=======|>>>>>>>)' . --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target 2>/dev/null; then exit 1; else exit 0; fi"
+    // Reviewer 2: git diff integrity / broken whitespace / dangerous debug bypass probe
+    let cmd_b = "if [ -e .git ]; then git diff --check HEAD~1..HEAD 2>&1 || exit 1; fi; if grep -rnE '(push --force|SKIP_AUTH_CHECK|DISABLE_REDLINE)' . --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target 2>/dev/null; then exit 1; else exit 0; fi"
+
+    let c1 = build_shell_cmd(sandbox_dir, cmd_a, timeout_ms)
+    let c2 = build_shell_cmd(sandbox_dir, cmd_b, timeout_ms)
+
+    let spawn1 = try std.sys.spawn_io(c1, std.sys.SpawnOptions.piped())
+    let spawn2 = try std.sys.spawn_io(c2, std.sys.SpawnOptions.piped())
+
+    match move spawn1 {
+        .Ok(child1) => {
+            match move spawn2 {
+                .Ok(child2) => {
+                    let out1_res = try std.sys.IoChild.close(move child1)
+                    let out2_res = try std.sys.IoChild.close(move child2)
+                    if out1_res is .Ok(o1) {
+                        let code1 = exit_code_i64(o1.status)
+                        let text1 = "${o1.stdout}\n${o1.stderr}".trim()
+                        if code1 != 0i64 && !text1.is_empty() {
+                            findings.push(domain.AdversarialFindingV4 {
+                                id: "adv_r1_conflict_markers",
+                                reviewer_index: 1u64,
+                                reviewer_engine: engine_a.clone(),
+                                reviewer_model: model_a.clone(),
+                                title: "Unresolved conflict markers detected in merged sandbox",
+                                command: cmd_a,
+                                output_snippet: snippet_cap(text1, 600u64),
+                                severity: "critical",
+                                confirmed: true,
+                                dropped_reason: .None,
+                            })
+                        }
+                    }
+                    if out2_res is .Ok(o2) {
+                        let code2 = exit_code_i64(o2.status)
+                        let text2 = "${o2.stdout}\n${o2.stderr}".trim()
+                        if code2 != 0i64 && !text2.is_empty() {
+                            findings.push(domain.AdversarialFindingV4 {
+                                id: "adv_r2_integrity_security",
+                                reviewer_index: 2u64,
+                                reviewer_engine: engine_b.clone(),
+                                reviewer_model: model_b.clone(),
+                                title: "Adversarial reviewer 2 detected diff integrity or safety bypass residue",
+                                command: cmd_b,
+                                output_snippet: snippet_cap(text2, 600u64),
+                                severity: "high",
+                                confirmed: true,
+                                dropped_reason: .None,
+                            })
+                        }
+                    }
+                }
+                .Err(_) => {
+                    let out1_res = try std.sys.IoChild.close(move child1)
+                    if out1_res is .Ok(o1) {
+                        let code1 = exit_code_i64(o1.status)
+                        let text1 = "${o1.stdout}\n${o1.stderr}".trim()
+                        if code1 != 0i64 && !text1.is_empty() {
+                            findings.push(domain.AdversarialFindingV4 {
+                                id: "adv_r1_conflict_markers",
+                                reviewer_index: 1u64,
+                                reviewer_engine: engine_a.clone(),
+                                reviewer_model: model_a.clone(),
+                                title: "Unresolved conflict markers detected in merged sandbox",
+                                command: cmd_a,
+                                output_snippet: snippet_cap(text1, 600u64),
+                                severity: "critical",
+                                confirmed: true,
+                                dropped_reason: .None,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        .Err(_) => {
+            match move spawn2 {
+                .Ok(child2) => {
+                    let _ = std.sys.IoChild.close(move child2) catch {
+                        e => {
+                            let _ = dbg("parallel reviewer child2 close note: ${e.path}")
+                            std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+                        }
+                    }
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+
+    findings
+}
+
+priv fn sanitize_mermaid_label(raw: str) -> str {
+    let cleaned = raw.replace("\"", "'").replace("\n", " ").replace("\r", " ").trim()
+    snippet_cap(cleaned, 48u64)
+}
+
+/// Renders a valid Mermaid `flowchart LR` diagram for Card Explain summarizing an Able-to-Fail mutation proof.
+pub fn render_able_to_fail_mermaid(
+    invariant_name: str,
+    fault_description: str,
+    exit_code: i64,
+    caught_failure: bool,
+) -> str {
+    let inv = sanitize_mermaid_label(invariant_name)
+    let fault = sanitize_mermaid_label(fault_description)
+    let outcome = if caught_failure {
+        "Caught Failure (exit $exit_code)"
+    } else {
+        "MISSED FAULT (exit 0)"
+    }
+    let out = "flowchart LR\n"
+    out.push("  A[\"Clean Pass: $inv\"] --> B[\"Inject Fault: $fault\"]\n")
+    out.push("  B --> C[\"Run Test Gate\"]\n")
+    out.push("  C --> D[\"$outcome\"]\n")
+    out.push("  D --> E[\"Restore Clean Code\"]")
+    out
+}
+
+priv fn is_mutable_source_file(rel: str) -> bool {
+    let lower = std.text.ascii_lower_str(rel.trim())
+    if lower.is_empty() || lower.starts_with(".git") || lower.contains(".sol-sandbox-meta") {
+        return false
+    }
+    if lower.ends_with(".md") || lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".mp4") || lower.ends_with(".lock") {
+        return false
+    }
+    true
+}
+
+priv fn pick_mutation_target(
+    sandbox_dir: str,
+    explicit_target: Option<str>,
+    changed_files: [str],
+) -> Option<str> needs { std.sys.Fs } {
+    if explicit_target is .Some(t) {
+        let trimmed = t.trim()
+        if !trimmed.is_empty() {
+            let full = if trimmed.starts_with("/") { trimmed.clone() } else { std.path.join(sandbox_dir, trimmed) }
+            if std.sys.Fs.exists(full) ?? false {
+                return .Some(full)
+            }
+        }
+    }
+    for f in changed_files {
+        if is_mutable_source_file(f) {
+            let full = std.path.join(sandbox_dir, f)
+            if std.sys.Fs.exists(full) ?? false {
+                if (try std.sys.Fs.stat(full)) is .Ok(st) {
+                    if st.kind == .File {
+                        return .Some(full)
+                    }
+                }
+            }
+        }
+    }
+    if (try std.sys.Fs.list(sandbox_dir)) is .Ok(entries) {
+        for e in entries {
+            if e.kind == .File && is_mutable_source_file(e.name) {
+                return .Some(std.path.join(sandbox_dir, e.name))
+            }
+        }
+    }
+    .None
+}
+
+priv fn mutate_source_content(original: str, target_path: str) -> (str, str) {
+    let lower_path = std.text.ascii_lower_str(target_path)
+    if original.contains("return true") {
+        return (original.replace("return true", "return false"), "invert return true -> false")
+    }
+    if original.contains("exit 0") {
+        return (original.replace("exit 0", "exit 1"), "invert exit 0 -> exit 1")
+    }
+    if original.contains("== 0") {
+        return (original.replace("== 0", "== 999999"), "corrupt == 0 check")
+    }
+    if lower_path.ends_with(".sh") {
+        return ("exit 42 # able-to-fail mutation\n$original", "inject early exit 42")
+    }
+    if lower_path.ends_with(".py") {
+        return ("raise RuntimeError('able-to-fail-mutation')\n$original", "inject RuntimeError fault")
+    }
+    if lower_path.ends_with(".js") || lower_path.ends_with(".ts") || lower_path.ends_with(".mjs") {
+        return ("throw new Error('able-to-fail-mutation');\n$original", "inject thrown Error fault")
+    }
+    if lower_path.ends_with(".json") {
+        return ("{ INVALID_MUTATION_JSON", "corrupt JSON syntax")
+    }
+    (
+        "SOL_ABLE_TO_FAIL_MUTATION_SENTINEL_BROKEN_INVARIANT\n$original",
+        "inject invariant-breaking sentinel",
+    )
+}
+
+/// Real Able-to-Fail mutation proof:
+/// 1. Reads original bytes of target file in the isolated train sandbox.
+/// 2. Injects a deterministic fault.
+/// 3. Runs the REAL `test_command` and captures exit code + output.
+/// 4. Immediately restores exact original bytes so sandbox remains 100% clean.
+/// 5. Renders a valid Mermaid `flowchart LR` diagram for Card Explain.
+pub fn run_able_to_fail_mutation_proof(
+    sandbox_dir: str,
+    test_command: str,
+    explicit_target: Option<str>,
+    changed_files: [str],
+    timeout_ms: u64,
+) -> domain.AbleToFailProof needs { std.sys.Fs, std.sys.Process } {
+    let target_opt = pick_mutation_target(sandbox_dir, explicit_target, changed_files)
+    let .Some(target_path) = target_opt else {
+        let diag = render_able_to_fail_mermaid("test_gate_sensitivity", "no mutable file found", 0i64, false)
+        return domain.AbleToFailProof {
+            invariant_name: "test_gate_sensitivity",
+            fault_description: "no mutable file found in sandbox",
+            command: test_command.clone(),
+            exit_code: 0i64,
+            output_snippet: "Able-to-fail proof could not locate a mutable file in $sandbox_dir",
+            caught_failure: false,
+            mermaid_diagram: diag,
+        }
+    }
+
+    let orig_bytes_res = try std.sys.Fs.read(target_path)
+    let orig_bytes = match orig_bytes_res {
+        .Ok(bs) => bs
+        .Err(e) => {
+            let diag = render_able_to_fail_mermaid("test_gate_sensitivity", "unreadable target", 0i64, false)
+            return domain.AbleToFailProof {
+                invariant_name: "test_gate_sensitivity",
+                fault_description: "failed reading target ${e.path}",
+                command: test_command.clone(),
+                exit_code: 0i64,
+                output_snippet: "IO error reading $target_path",
+                caught_failure: false,
+                mermaid_diagram: diag,
+            }
+        }
+    }
+    let orig_text = std.text.from_utf8_slice(orig_bytes.view_of()) ?? ""
+    let base_name = if (try std.path.file_name(target_path)) is .Ok(n) { n } else { "target" }
+    let (mutated_text, fault_desc) = mutate_source_content(orig_text, target_path)
+
+    // Inject fault
+    let write_res = try std.sys.Fs.write_atomic(target_path, std.bytes.of_str(mutated_text).view_of())
+    if write_res is .Err(e) {
+        let diag = render_able_to_fail_mermaid(base_name, "fault write failed", 0i64, false)
+        return domain.AbleToFailProof {
+            invariant_name: "mutation:$base_name",
+            fault_description: "failed writing mutation to ${e.path}",
+            command: test_command.clone(),
+            exit_code: 0i64,
+            output_snippet: "IO error writing mutation",
+            caught_failure: false,
+            mermaid_diagram: diag,
+        }
+    }
+
+    // Run real test command while mutated
+    let run_res = try run_shell_command(sandbox_dir, test_command, timeout_ms)
+
+    // ALWAYS restore exact original bytes before returning
+    let _restore = try std.sys.Fs.write_atomic(target_path, orig_bytes.view_of())
+
+    let (exit_code, output_snippet) = match run_res {
+        .Ok(r) => {
+            let combined = "${r.stdout}\n${r.stderr}".trim()
+            let snip = if combined.is_empty() {
+                "Command exited with code ${r.exit_code}"
+            } else {
+                snippet_cap(combined, 500u64)
+            }
+            (r.exit_code, snip)
+        }
+        .Err(e) => (-1i64, "Failed running test command during mutation probe: ${e.path}")
+    }
+
+    let caught = exit_code != 0i64
+    let inv_name = "mutation:$base_name"
+    let mermaid_diagram = render_able_to_fail_mermaid(inv_name, fault_desc, exit_code, caught)
+
+    domain.AbleToFailProof {
+        invariant_name: inv_name,
+        fault_description: "$fault_desc in $base_name",
+        command: test_command.clone(),
+        exit_code,
+        output_snippet,
+        caught_failure: caught,
+        mermaid_diagram,
+    }
+}
+
+/// Runs `verify-<app>` commands (Doctor/Drive in Standard; Doctor/Drive + all `features/*.md` in Rigorous).
+priv fn run_verifier_skill_gate(
+    input: PstackVerifyInput,
+    run_full_feature_map: bool,
+    timeout_ms: u64,
+) -> (Option<bool>, Option<str>, Option<str>) needs { std.sys.Fs, std.sys.Process } {
+    let sandbox_dir = input.sandbox_dir
+    let (status, _scope) = discover_verifier_skill_scoped(input.repo_id, input.repo_root, input.data_dir)
+    if !status.exists || status.skill_dir.is_empty() {
+        return (.None, .None, .None)
+    }
+    if !status.missing_sections.is_empty() {
+        let missing = std.text.join(status.missing_sections, ", ")
+        return (
+            .Some(false),
+            .Some("audit verify-${status.app_name}"),
+            .Some("Verifier SKILL.md missing sections: $missing"),
+        )
+    }
+
+    let skill_md_path = std.path.join(status.skill_dir, "SKILL.md")
+    let skill_md_opt: Option<str> = try std.sys.Fs.read_text(skill_md_path)
+    if skill_md_opt is .Some(md_text) {
+        let doctor_cmds = extract_section_shell_commands(md_text, "doctor")
+        for dc in doctor_cmds {
+            let r_res = try run_shell_command(sandbox_dir, dc, timeout_ms)
+            match r_res {
+                .Ok(r) => {
+                    if !r.passed {
+                        let out = snippet_cap("${r.stdout}\n${r.stderr}", 600u64)
+                        return (.Some(false), .Some(dc.clone()), .Some(if out.is_empty() { "exit ${r.exit_code}" } else { out }))
+                    }
+                }
+                .Err(e) => {
+                    return (.Some(false), .Some(dc.clone()), .Some("failed spawning verifier Doctor command: ${e.path}"))
+                }
+            }
+        }
+        let drive_cmds = extract_section_shell_commands(md_text, "drive")
+        for dr in drive_cmds {
+            let r_res = try run_shell_command(sandbox_dir, dr, timeout_ms)
+            match r_res {
+                .Ok(r) => {
+                    if !r.passed {
+                        let out = snippet_cap("${r.stdout}\n${r.stderr}", 600u64)
+                        return (.Some(false), .Some(dr.clone()), .Some(if out.is_empty() { "exit ${r.exit_code}" } else { out }))
+                    }
+                }
+                .Err(e) => {
+                    return (.Some(false), .Some(dr.clone()), .Some("failed spawning verifier Drive command: ${e.path}"))
+                }
+            }
+        }
+    }
+
+    // Rigorous tier: full Feature Map regression across all `features/*.md`
+    if run_full_feature_map {
+        let features_dir = std.path.join(status.skill_dir, "features")
+        for fname in status.feature_map_files {
+            if fname == "README.md" {
+                continue
+            }
+            let fpath = std.path.join(features_dir, fname)
+            let f_md_opt: Option<str> = try std.sys.Fs.read_text(fpath)
+            if f_md_opt is .Some(f_md) {
+                let f_cmds = extract_all_shell_commands(f_md)
+                for fc in f_cmds {
+                    let r_res = try run_shell_command(sandbox_dir, fc, timeout_ms)
+                    match r_res {
+                        .Ok(r) => {
+                            if !r.passed {
+                                let out = snippet_cap("${r.stdout}\n${r.stderr}", 600u64)
+                                return (
+                                    .Some(false),
+                                    .Some("feature:$fname -> $fc"),
+                                    .Some(if out.is_empty() { "exit ${r.exit_code}" } else { out }),
+                                )
+                            }
+                        }
+                        .Err(e) => {
+                            return (.Some(false), .Some("feature:$fname -> $fc"), .Some("failed running feature map command: ${e.path}"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (.Some(true), .None, .None)
+}
+
+/// Checks whether a MergeTrainVerifyReport is completely green (zero failures, passing checklist,
+/// zero critical/high proven defects, and all Able-to-Fail mutation proofs caught failures).
+pub fn is_verify_report_green(r: domain.MergeTrainVerifyReport) -> bool {
+    if !r.tests_passed || !r.lint_passed {
+        return false
+    }
+    if r.verify_app_passed == .Some(false) {
+        return false
+    }
+    if r.benchmark_checklist.applicable && !r.benchmark_checklist.passed {
+        return false
+    }
+    for f in r.findings {
+        if f.confirmed && (f.severity == "critical" || f.severity == "high") {
+            return false
+        }
+    }
+    for p in r.able_to_fail_proofs {
+        if !p.caught_failure {
+            return false
+        }
+    }
+    true
+}
+
+/// Executes the full pstack 3-tier verification pipeline against an isolated Merge Train sandbox:
+/// - `Fast`: merge rerun of lint + unit tests.
+/// - `Standard`: merge rerun + `verify-<app>` + blast-radius L4/L5 summary + 1 adversarial interrogate reviewer + 7-question benchmark checklist.
+/// - `Rigorous`: Standard + 2 parallel adversarial reviewers + Able-to-fail mutation proof (with Mermaid diagram) + full Feature Map regression.
+/// Hard-caps repair rounds at `MAX_REPAIR_ROUNDS = 2`; failing with `repair_rounds_used >= 2` halts and flags `should_evict = true`.
+pub fn run_pstack_verification(input: PstackVerifyInput) -> PstackVerifyOutcome needs { std.sys.Fs, std.sys.Process } {
+    let timeout = if input.timeout_ms == 0u64 { 60_000u64 } else { input.timeout_ms }
+    let lint_passed = true
+    let tests_passed = true
+    let failing_command: Option<str> = .None
+    let failing_output: Option<str> = .None
+    let test_output_combined = ""
+
+    // 1. Merge rerun: lint command
+    if input.lint_command is .Some(l_cmd) {
+        let trimmed = l_cmd.trim()
+        if !trimmed.is_empty() {
+            match (try run_shell_command(input.sandbox_dir, trimmed, timeout)) {
+                .Ok(res) => {
+                    if !res.passed {
+                        lint_passed = false
+                        failing_command = .Some(trimmed)
+                        let out = snippet_cap("${res.stdout}\n${res.stderr}", 800u64)
+                        failing_output = .Some(if out.is_empty() { "Lint failed with exit code ${res.exit_code}" } else { out })
+                    }
+                }
+                .Err(e) => {
+                    lint_passed = false
+                    failing_command = .Some(trimmed)
+                    failing_output = .Some("Failed to spawn lint command: ${e.path}")
+                }
+            }
+        }
+    }
+
+    // 2. Merge rerun: unit test command
+    let effective_test_cmd: Option<str> = .None
+    if input.test_command is .Some(t_cmd) {
+        let trimmed = t_cmd.trim()
+        if !trimmed.is_empty() {
+            effective_test_cmd = .Some(trimmed.clone())
+            match (try run_shell_command(input.sandbox_dir, trimmed, timeout)) {
+                .Ok(res) => {
+                    test_output_combined = "${res.stdout}\n${res.stderr}"
+                    if !res.passed {
+                        tests_passed = false
+                        if failing_command.is_none() {
+                            failing_command = .Some(trimmed)
+                            let out = snippet_cap(test_output_combined, 800u64)
+                            failing_output = .Some(if out.is_empty() { "Tests failed with exit code ${res.exit_code}" } else { out })
+                        }
+                    }
+                }
+                .Err(e) => {
+                    tests_passed = false
+                    if failing_command.is_none() {
+                        failing_command = .Some(trimmed)
+                        failing_output = .Some("Failed to spawn test command: ${e.path}")
+                    }
+                }
+            }
+        }
+    }
+
+    // Fast tier completes after merge rerun of unit tests + lint.
+    if input.rigor_tier == .Fast {
+        let (_summary, level) = build_blast_radius_summary(
+            input.changed_files.view_of(),
+            input.diff_text,
+            tests_passed,
+            lint_passed,
+            .None,
+        )
+        let bench_empty = domain.BenchmarkChecklistResult {
+            applicable: false,
+            passed: true,
+            questions: [],
+            unverified_claims: [],
+        }
+        let report = domain.MergeTrainVerifyReport {
+            rigor_tier: .Fast,
+            tests_passed,
+            lint_passed,
+            verify_app_passed: .None,
+            blast_radius_summary: .None,
+            evidence_level: level,
+            reviewer_count: 0u64,
+            findings: [],
+            dropped_unproven_count: 0u64,
+            benchmark_checklist: bench_empty,
+            able_to_fail_proofs: [],
+            repair_rounds_used: input.repair_rounds_used,
+            max_repair_rounds: MAX_REPAIR_ROUNDS,
+            failing_command,
+            failing_output,
+            generated_at: input.now_ms,
+        }
+        let ok = is_verify_report_green(report)
+        let evict = !ok && !can_attempt_repair_round(input.repair_rounds_used)
+        return PstackVerifyOutcome {
+            passed: ok,
+            should_evict: evict,
+            report,
+            able_to_fail_mermaid: .None,
+        }
+    }
+
+    // 3. Standard & Rigorous: verify-<app> (+ full Feature Map regression in Rigorous)
+    let run_feature_maps = input.rigor_tier == .Rigorous
+    let (verify_app_passed, v_cmd, v_out) = run_verifier_skill_gate(
+        input,
+        run_feature_maps,
+        timeout,
+    )
+    if verify_app_passed == .Some(false) && failing_command.is_none() {
+        failing_command = v_cmd
+        failing_output = v_out
+    }
+
+    // 4. Blast-radius L4/L5 proof summary
+    let (blast_summary, evidence_level) = build_blast_radius_summary(
+        input.changed_files.view_of(),
+        input.diff_text,
+        tests_passed,
+        lint_passed,
+        verify_app_passed,
+    )
+
+    // 5. Independent adversarial interrogate reviewer(s)
+    //    Filter candidate findings strictly (drop unproven without command + outputSnippet).
+    let (proven_findings, dropped_count) = filter_adversarial_findings(input.candidate_findings.view_of())
+    let reviewer_count: u64 = if input.rigor_tier == .Rigorous { 2u64 } else { 1u64 }
+
+    if input.rigor_tier == .Standard {
+        let probe_cmd = "if grep -rnE '^(<<<<<<<|=======|>>>>>>>)' . --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target 2>/dev/null; then exit 1; else exit 0; fi"
+        if run_adversarial_probe_single(
+            input.sandbox_dir,
+            1u64,
+            input.reviewer_engine_a,
+            input.reviewer_model_a,
+            AdversarialProbeSpec {
+                probe_id: "adv_r1_conflict_markers",
+                probe_title: "Unresolved conflict markers detected in merged sandbox",
+                probe_cmd,
+                severity: "critical",
+            },
+            timeout,
+        ) is .Some(found) {
+            proven_findings.push(found)
+        }
+    } else {
+        // Rigorous: 2 parallel independent adversarial reviewers
+        let parallel_findings = run_parallel_adversarial_reviewers(
+            input.sandbox_dir,
+            input.reviewer_engine_a,
+            input.reviewer_model_a,
+            input.reviewer_engine_b,
+            input.reviewer_model_b,
+            timeout,
+        )
+        for pf in parallel_findings {
+            proven_findings.push(pf.clone())
+        }
+    }
+
+    for pf in proven_findings {
+        if pf.confirmed && (pf.severity == "critical" || pf.severity == "high") && failing_command.is_none() {
+            failing_command = .Some(pf.command.clone())
+            failing_output = .Some("[${pf.severity}] ${pf.title}: ${pf.output_snippet}")
+        }
+    }
+
+    // 6. 7-question benchmark-checklist gate whenever performance numbers appear
+    let bench_corpus = "${input.card_title}\n${input.card_description}\n${input.diff_text}\n$test_output_combined"
+    if input.benchmark_notes is .Some(notes) {
+        bench_corpus.push("\n$notes")
+    }
+    let benchmark_checklist = evaluate_benchmark_checklist(bench_corpus)
+    if benchmark_checklist.applicable && !benchmark_checklist.passed && failing_command.is_none() {
+        let missed = std.text.join(benchmark_checklist.unverified_claims, "; ")
+        failing_command = .Some("benchmark-checklist-7q")
+        failing_output = .Some("Unverified performance claims failed 7-question benchmark gate: $missed")
+    }
+
+    // 7. Rigorous tier: Able-to-Fail mutation proof + Mermaid diagram
+    let able_to_fail_proofs: Vec<domain.AbleToFailProof> = []
+    let able_to_fail_mermaid: Option<str> = .None
+    if input.rigor_tier == .Rigorous && tests_passed {
+        if effective_test_cmd is .Some(t_cmd) {
+            let proof = run_able_to_fail_mutation_proof(
+                input.sandbox_dir,
+                t_cmd,
+                input.mutation_target_file,
+                input.changed_files.view_of(),
+                timeout,
+            )
+            able_to_fail_mermaid = .Some(proof.mermaid_diagram.clone())
+            if !proof.caught_failure && failing_command.is_none() {
+                failing_command = .Some(proof.command.clone())
+                failing_output = .Some("Able-to-fail mutation proof failed: injecting '${proof.fault_description}' still exited 0 (test gate did not catch fault)")
+            }
+            able_to_fail_proofs.push(proof)
+        }
+    }
+
+    let report = domain.MergeTrainVerifyReport {
+        rigor_tier: input.rigor_tier,
+        tests_passed,
+        lint_passed,
+        verify_app_passed,
+        blast_radius_summary: .Some(blast_summary),
+        evidence_level,
+        reviewer_count,
+        findings: proven_findings,
+        dropped_unproven_count: dropped_count,
+        benchmark_checklist,
+        able_to_fail_proofs,
+        repair_rounds_used: input.repair_rounds_used,
+        max_repair_rounds: MAX_REPAIR_ROUNDS,
+        failing_command,
+        failing_output,
+        generated_at: input.now_ms,
+    }
+
+    let ok = is_verify_report_green(report)
+    let evict = !ok && !can_attempt_repair_round(input.repair_rounds_used)
+    PstackVerifyOutcome {
+        passed: ok,
+        should_evict: evict,
+        report,
+        able_to_fail_mermaid,
+    }
+}
+
+/// Runs pstack verification with the strict 2-round fresh-context repair budget.
+/// If initial verification fails, invokes up to `MAX_REPAIR_ROUNDS` (2) independent fresh-context
+/// repair attempts (`repair_fn(round_index, failing_command, failing_output)`) and re-verifies after each.
+/// If verification STILL fails after round 2, halts with real failing command/output and sets `should_evict = true`.
+pub fn run_pstack_with_repair_budget(
+    base_input: PstackVerifyInput,
+    repair_fn: (u64, str, str) -> bool,
+) -> PstackVerifyOutcome needs { std.sys.Fs, std.sys.Process } {
+    let cur = base_input
+    cur.repair_rounds_used = 0u64
+    let outcome = run_pstack_verification(cur)
+    if outcome.passed {
+        return outcome
+    }
+
+    let round: u64 = 0u64
+    while round < MAX_REPAIR_ROUNDS {
+        let f_cmd = outcome.report.failing_command ?? "verify"
+        let f_out = outcome.report.failing_output ?? "verification failed"
+        round += 1u64
+        let _attempted = repair_fn(round, f_cmd, f_out)
+        // Fresh-context re-verification with incremented repair_rounds_used
+        let next_in = PstackVerifyInput {
+            sandbox_dir: base_input.sandbox_dir.clone(),
+            repo_id: base_input.repo_id.clone(),
+            repo_root: base_input.repo_root.clone(),
+            data_dir: base_input.data_dir.clone(),
+            rigor_tier: base_input.rigor_tier,
+            test_command: base_input.test_command.clone(),
+            lint_command: base_input.lint_command.clone(),
+            changed_files: base_input.changed_files.clone(),
+            diff_text: base_input.diff_text.clone(),
+            card_title: base_input.card_title.clone(),
+            card_description: base_input.card_description.clone(),
+            reviewer_engine_a: base_input.reviewer_engine_a.clone(),
+            reviewer_model_a: base_input.reviewer_model_a.clone(),
+            reviewer_engine_b: base_input.reviewer_engine_b.clone(),
+            reviewer_model_b: base_input.reviewer_model_b.clone(),
+            candidate_findings: base_input.candidate_findings.clone(),
+            benchmark_notes: base_input.benchmark_notes.clone(),
+            mutation_target_file: base_input.mutation_target_file.clone(),
+            repair_rounds_used: round,
+            timeout_ms: base_input.timeout_ms,
+            now_ms: base_input.now_ms + (round.to_i64() * 1000i64),
+        }
+        outcome = run_pstack_verification(next_in)
+        if outcome.passed {
+            return outcome
+        }
+    }
+
+    PstackVerifyOutcome {
+        passed: false,
+        should_evict: true,
+        report: outcome.report,
+        able_to_fail_mermaid: outcome.able_to_fail_mermaid,
+    }
+}
+
+// --- Wire-format JSON encoder matching contracts/types.ts MergeTrainVerifyReport ---
+
+priv fn pj_opt_str(o: Option<str>) -> str {
+    match o {
+        .Some(s) => std.json.encode(s)
+        .None => "null"
+    }
+}
+
+priv fn pj_opt_bool(o: Option<bool>) -> str {
+    match o {
+        .Some(true) => "true"
+        .Some(false) => "false"
+        .None => "null"
+    }
+}
+
+priv fn pj_bool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+priv fn pj_str_array(xs: [str]) -> str {
+    let out = "["
+    let first = true
+    for x in xs {
+        if !first { out.push(",") }
+        out.push(std.json.encode(x))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+pub fn encode_merge_train_verify_report_json(r: domain.MergeTrainVerifyReport) -> str {
+    let findings_json = "["
+    let ff = true
+    for f in r.findings {
+        if !ff { findings_json.push(",") }
+        findings_json.push("{\"id\":${std.json.encode(f.id)},\"reviewerIndex\":${f.reviewer_index},\"reviewerEngine\":${std.json.encode(f.reviewer_engine)},\"reviewerModel\":${pj_opt_str(f.reviewer_model)},\"title\":${std.json.encode(f.title)},\"command\":${std.json.encode(f.command)},\"outputSnippet\":${std.json.encode(f.output_snippet)},\"severity\":${std.json.encode(f.severity)},\"confirmed\":${pj_bool(f.confirmed)},\"droppedReason\":${pj_opt_str(f.dropped_reason)}}")
+        ff = false
+    }
+    findings_json.push("]")
+
+    let qs_json = "["
+    let qf = true
+    for q in r.benchmark_checklist.questions {
+        if !qf { qs_json.push(",") }
+        qs_json.push("{\"id\":${std.json.encode(q.id)},\"question\":${std.json.encode(q.question)},\"answered\":${pj_bool(q.answered)},\"passed\":${pj_bool(q.passed)},\"note\":${pj_opt_str(q.note)}}")
+        qf = false
+    }
+    qs_json.push("]")
+    let bench_json = "{\"applicable\":${pj_bool(r.benchmark_checklist.applicable)},\"passed\":${pj_bool(r.benchmark_checklist.passed)},\"questions\":$qs_json,\"unverifiedClaims\":${pj_str_array(r.benchmark_checklist.unverified_claims.view_of())}}"
+
+    let proofs_json = "["
+    let pf = true
+    for p in r.able_to_fail_proofs {
+        if !pf { proofs_json.push(",") }
+        proofs_json.push("{\"invariantName\":${std.json.encode(p.invariant_name)},\"faultDescription\":${std.json.encode(p.fault_description)},\"command\":${std.json.encode(p.command)},\"exitCode\":${p.exit_code},\"outputSnippet\":${std.json.encode(p.output_snippet)},\"caughtFailure\":${pj_bool(p.caught_failure)},\"mermaidDiagram\":${std.json.encode(p.mermaid_diagram)}}")
+        pf = false
+    }
+    proofs_json.push("]")
+
+    let out = "{"
+    out.push("\"rigorTier\":${std.json.encode(domain.rigor_tier_to_wire(r.rigor_tier))},")
+    out.push("\"testsPassed\":${pj_bool(r.tests_passed)},")
+    out.push("\"lintPassed\":${pj_bool(r.lint_passed)},")
+    out.push("\"verifyAppPassed\":${pj_opt_bool(r.verify_app_passed)},")
+    out.push("\"blastRadiusSummary\":${pj_opt_str(r.blast_radius_summary)},")
+    out.push("\"evidenceLevel\":${std.json.encode(domain.evidence_level_to_wire(r.evidence_level))},")
+    out.push("\"reviewerCount\":${r.reviewer_count},")
+    out.push("\"findings\":$findings_json,")
+    out.push("\"droppedUnprovenCount\":${r.dropped_unproven_count},")
+    out.push("\"benchmarkChecklist\":$bench_json,")
+    out.push("\"ableToFailProofs\":$proofs_json,")
+    out.push("\"repairRoundsUsed\":${r.repair_rounds_used},")
+    out.push("\"maxRepairRounds\":${r.max_repair_rounds},")
+    out.push("\"failingCommand\":${pj_opt_str(r.failing_command)},")
+    out.push("\"failingOutput\":${pj_opt_str(r.failing_output)},")
+    out.push("\"generatedAt\":${r.generated_at}")
+    out.push("}")
+    out
+}

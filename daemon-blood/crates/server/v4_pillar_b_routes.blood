@@ -1,0 +1,1430 @@
+namespace server
+
+// --- V4 Pillar B: Cross-Project Memory Weaving Engine HTTP Routes & Real Scanners ---
+
+priv fn pillar_b_is_ignored_dir(name: str) -> bool {
+    match name {
+        ".git"
+        | "node_modules"
+        | "target"
+        | "dist"
+        | "build"
+        | ".next"
+        | ".venv"
+        | "__pycache__"
+        | ".cache"
+        | ".DS_Store"
+        | ".turbo" => true
+        _ => false
+    }
+}
+
+priv fn read_opt_text_bounded(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) {
+        return .None
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, 131_072) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    match (try bytes.to_str()) {
+        .Ok(s) => .Some(s)
+        .Err(_) => .None
+    }
+}
+
+/// Real on-disk repository stack fingerprinting inspecting top-level and 1-level nested
+/// workspace directories (`workspace.blood`, `Cargo.toml`, `package.json`, `pyproject.toml`,
+/// `go.mod`, `Package.swift`, `Dockerfile`, etc.) and real manifest contents.
+pub fn scan_repo_stack_fingerprint(repo_root: str) -> Vec<str> needs { std.sys.Fs } {
+    let trimmed = repo_root.trim()
+    if trimmed.is_empty() || !(std.sys.Fs.exists(trimmed) ?? false) {
+        return []
+    }
+    let rel_files: Vec<str> = []
+    let pkg_json_combined = ""
+    let cargo_toml_combined = ""
+    let pyproject_combined = ""
+
+    let top_entries = std.sys.Fs.list(trimmed) catch { std.sys.IoError { .. } => [] }
+    let subdirs: Vec<str> = []
+    for e in top_entries {
+        if pillar_b_is_ignored_dir(e.name) {
+            continue
+        }
+        if e.kind == .Dir {
+            if !e.name.starts_with(".") {
+                subdirs.push(e.name.clone())
+            }
+            let lower = std.text.ascii_lower_str(e.name)
+            if lower.ends_with(".xcodeproj") || lower.ends_with(".xcworkspace") {
+                rel_files.push(e.name.clone())
+            }
+        } else {
+            rel_files.push(e.name.clone())
+            if e.name == "package.json" {
+                if read_opt_text_bounded(std.path.join(trimmed, e.name)) is .Some(t) {
+                    pkg_json_combined.push(t)
+                    pkg_json_combined.push("\n")
+                }
+            } else if e.name == "Cargo.toml" {
+                if read_opt_text_bounded(std.path.join(trimmed, e.name)) is .Some(t) {
+                    cargo_toml_combined.push(t)
+                    cargo_toml_combined.push("\n")
+                }
+            } else if e.name == "pyproject.toml" {
+                if read_opt_text_bounded(std.path.join(trimmed, e.name)) is .Some(t) {
+                    pyproject_combined.push(t)
+                    pyproject_combined.push("\n")
+                }
+            }
+        }
+    }
+
+    // Scan 1-level subdirectories (e.g. daemon-blood/, src-tauri/, web/, apps/, frontend/, backend/)
+    for sd in subdirs {
+        let sub_path = std.path.join(trimmed, sd)
+        let sub_entries = std.sys.Fs.list(sub_path) catch { std.sys.IoError { .. } => [] }
+        for se in sub_entries {
+            if pillar_b_is_ignored_dir(se.name) {
+                continue
+            }
+            let rel = "$sd/${se.name}"
+            if se.kind == .File {
+                rel_files.push(rel)
+                if se.name == "package.json" {
+                    if read_opt_text_bounded(std.path.join(sub_path, se.name)) is .Some(t) {
+                        pkg_json_combined.push(t)
+                        pkg_json_combined.push("\n")
+                    }
+                } else if se.name == "Cargo.toml" {
+                    if read_opt_text_bounded(std.path.join(sub_path, se.name)) is .Some(t) {
+                        cargo_toml_combined.push(t)
+                        cargo_toml_combined.push("\n")
+                    }
+                } else if se.name == "pyproject.toml" {
+                    if read_opt_text_bounded(std.path.join(sub_path, se.name)) is .Some(t) {
+                        pyproject_combined.push(t)
+                        pyproject_combined.push("\n")
+                    }
+                }
+            } else if se.kind == .Dir {
+                let lower = std.text.ascii_lower_str(se.name)
+                if lower.ends_with(".xcodeproj") || lower.ends_with(".xcworkspace") {
+                    rel_files.push(rel)
+                }
+            }
+        }
+    }
+
+    let pkg_opt: Option<str> = if pkg_json_combined.is_empty() { .None } else { .Some(pkg_json_combined) }
+    let cargo_opt: Option<str> = if cargo_toml_combined.is_empty() { .None } else { .Some(cargo_toml_combined) }
+    let py_opt: Option<str> = if pyproject_combined.is_empty() { .None } else { .Some(pyproject_combined) }
+
+    domain.detect_repo_stack_fingerprint(rel_files.view_of(), pkg_opt, cargo_opt, py_opt)
+}
+
+/// Checks real repo root for existing `AGENTS.md` or `.agents/skills/` to resolve zero-pollution scope.
+pub fn detect_repo_storage_scope(repo_root: str) -> domain.VerifierStorageScope needs { std.sys.Fs } {
+    let has_agents_md = std.sys.Fs.exists(std.path.join(repo_root, "AGENTS.md")) ?? false
+    let has_agents_skills = std.sys.Fs.exists(std.path.join(repo_root, ".agents/skills")) ?? false
+    domain.resolve_l2_storage_scope(domain.RepoAgentsPresence { has_agents_md, has_agents_skills })
+}
+
+priv fn has_factory_private_verifier_skill(data_dir: str, repo_id: str) -> bool needs { std.sys.Fs } {
+    let proj_dir = std.path.join(data_dir, "projects/$repo_id")
+    if (try std.sys.Fs.list(proj_dir)) is .Ok(entries) {
+        for e in entries {
+            if e.kind == .Dir && std.text.ascii_lower_str(e.name).starts_with("verify-") {
+                if std.sys.Fs.exists(std.path.join(std.path.join(proj_dir, e.name), "SKILL.md")) ?? false {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn detect_repo_codification_flags(
+    data_dir: str,
+    repo: domain.Repo,
+) -> (bool, bool, bool, bool) needs { std.sys.Fs } {
+    let has_lint = match repo.lint_command {
+        .Some(c) => !c.trim().is_empty()
+        .None => false
+    }
+    if !has_lint {
+        let lint_files: [str; 7] = [
+            "eslint.config.js",
+            "eslint.config.mjs",
+            ".eslintrc.json",
+            ".eslintrc.js",
+            "biome.json",
+            "ruff.toml",
+            "clippy.toml",
+        ]
+        for lf in lint_files {
+            if std.sys.Fs.exists(std.path.join(repo.root_path, lf)) ?? false {
+                has_lint = true
+                break
+            }
+        }
+    }
+    let has_test = match repo.test_command {
+        .Some(c) => !c.trim().is_empty()
+        .None => false
+    }
+    let has_typecheck = (std.sys.Fs.exists(std.path.join(repo.root_path, "tsconfig.json")) ?? false)
+        || (std.sys.Fs.exists(std.path.join(repo.root_path, "Cargo.toml")) ?? false)
+        || (std.sys.Fs.exists(std.path.join(repo.root_path, "workspace.blood")) ?? false)
+        || (std.sys.Fs.exists(std.path.join(repo.root_path, "go.mod")) ?? false)
+    let repo_skill = prover.discover_verifier_skill(repo.id, repo.root_path)
+    let has_verifier = repo_skill.exists || has_factory_private_verifier_skill(data_dir, repo.id)
+    (has_lint, has_test, has_typecheck, has_verifier)
+}
+
+/// Executes real `git log --regexp-ignore-case --grep=revert --grep=rollback` inside `repo_root`
+/// to collect real revert/rollback commit evidence for dual-source ghost-lesson filtering.
+pub fn scan_repo_git_reverts(
+    repo_id: str,
+    repo_root: str,
+) -> (bool, Vec<domain.GitRevertRecord>) needs { std.sys.Process } {
+    if !git_ops.git_is_repo(repo_root) {
+        return (false, [])
+    }
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, repo_root)
+    std.sys.arg(mut cmd, "log")
+    std.sys.arg(mut cmd, "-n")
+    std.sys.arg(mut cmd, "100")
+    std.sys.arg(mut cmd, "--regexp-ignore-case")
+    std.sys.arg(mut cmd, "--grep=revert")
+    std.sys.arg(mut cmd, "--grep=rollback")
+    std.sys.arg(mut cmd, "--format=%H%x1f%s%x1f%b%x1e")
+
+    let out_res = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = out_res else {
+        return (true, [])
+    }
+    let ok = match out.status {
+        .Code { code } => code == 0u8
+        _ => false
+    }
+    if !ok || out.stdout.trim().is_empty() {
+        return (true, [])
+    }
+
+    let records: Vec<domain.GitRevertRecord> = []
+    let rec_sep = std.text.from_utf8_slice([30u8]) ?? "\n"
+    let fld_sep = std.text.from_utf8_slice([31u8]) ?? "\t"
+    for raw_rec in out.stdout.split(rec_sep) {
+        let trimmed = raw_rec.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = trimmed.split(fld_sep)
+        if parts.len() >= 2 {
+            let sha = parts[0].trim().clone()
+            let subject = parts[1].trim().clone()
+            let body = if parts.len() >= 3 { parts[2].trim().clone() } else { "" }
+            if !sha.is_empty() {
+                let reverted_sha = domain.parse_reverted_sha_from_body(body)
+                records.push(domain.GitRevertRecord {
+                    repo_id: repo_id.clone(),
+                    commit_sha: sha,
+                    subject,
+                    body,
+                    reverted_sha,
+                })
+            }
+        }
+    }
+    (true, records)
+}
+
+// --- JSON Wire Codecs (Exact camelCase matching contracts/types.ts) ---
+
+pub fn encode_memory_entry_v4(e: domain.MemoryEntryV4) -> str {
+    domain.encode_memory_entry_v4_json(e)
+}
+
+pub fn encode_memory_entries_v4(xs: [domain.MemoryEntryV4]) -> str {
+    domain.encode_memory_entries_v4_json(xs)
+}
+
+pub fn encode_weave_decision_item(it: domain.WeaveDecisionItem) -> str {
+    let approved_wire = match it.approved {
+        .Some(v) => j_bool(v)
+        .None => "null"
+    }
+    let rep_json = if it.replace_candidates_json.trim().is_empty() {
+        "[]"
+    } else {
+        it.replace_candidates_json.trim().clone()
+    }
+    let out = "{"
+    out.push("\"id\":${j_str(it.id)},")
+    out.push("\"bucket\":${j_str(domain.weave_bucket_to_wire(it.bucket))},")
+    out.push("\"actionKind\":${j_str(domain.weave_action_kind_to_wire(it.action_kind))},")
+    out.push("\"targetScope\":${j_str(domain.memory_scope_to_wire(it.target_scope))},")
+    out.push("\"stackTag\":${j_opt_str(it.stack_tag)},")
+    out.push("\"repoId\":${j_opt_str(it.repo_id)},")
+    out.push("\"canonicalEn\":${j_str(it.canonical_en)},")
+    out.push("\"displayZh\":${j_str(it.display_zh)},")
+    out.push("\"reason\":${j_str(it.reason)},")
+    out.push("\"sourceRuleIds\":${j_str_array(it.source_rule_ids.view_of())},")
+    out.push("\"verifiedRepoIds\":${j_str_array(it.verified_repo_ids.view_of())},")
+    out.push("\"conflictWithId\":${j_opt_str(it.conflict_with_id)},")
+    out.push("\"replaceCandidates\":$rep_json,")
+    out.push("\"revertedCommitEvidence\":${j_opt_str(it.reverted_commit_evidence)},")
+    out.push("\"applied\":${j_bool(it.applied)},")
+    out.push("\"approved\":$approved_wire,")
+    out.push("\"chosenReplaceId\":${j_opt_str(it.chosen_replace_id)}")
+    out.push("}")
+    out
+}
+
+pub fn encode_weave_decision_items(xs: [domain.WeaveDecisionItem]) -> str {
+    let out = "["
+    let first = true
+    for i in 0..xs.len() {
+        if !first { out.push(",") }
+        out.push(encode_weave_decision_item(xs[i]))
+        first = false
+    }
+    out.push("]")
+    out
+}
+
+priv fn decode_str_array_cursor(el: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if (el.opt_field(key) ?? .None) is .Some(arr_c) {
+        let cur = arr_c
+        while true {
+            let next_opt = cur.next_elem() ?? .None
+            let .Some(item) = next_opt else { break }
+            if (try item.as_str()) is .Ok(s) {
+                out.push(s)
+            }
+        }
+    }
+    out
+}
+
+pub fn decode_weave_decision_items(raw: str) -> Vec<domain.WeaveDecisionItem> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "[]" {
+        return []
+    }
+    let out: Vec<domain.WeaveDecisionItem> = []
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    while true {
+        let next_opt = cur.next_elem() ?? .None
+        let .Some(el) = next_opt else { break }
+        let id = el.str_or("id", "") ?? ""
+        if id.is_empty() {
+            continue
+        }
+        let rep_json = match (el.opt_field("replaceCandidates") ?? .None) {
+            .Some(rc) => match (try rc.raw()) {
+                .Ok(rb) => std.text.from_utf8_slice(rb) ?? "[]"
+                .Err(_) => "[]"
+            }
+            .None => "[]"
+        }
+        out.push(domain.WeaveDecisionItem {
+            id,
+            bucket: domain.weave_bucket_from_wire(el.str_or("bucket", "no_op") ?? "no_op"),
+            action_kind: domain.weave_action_kind_from_wire(el.str_or("actionKind", "reject_one_off") ?? "reject_one_off"),
+            target_scope: domain.memory_scope_from_wire(el.str_or("targetScope", "l2_project") ?? "l2_project"),
+            stack_tag: el.opt_str("stackTag") ?? .None,
+            repo_id: el.opt_str("repoId") ?? .None,
+            canonical_en: el.str_or("canonicalEn", "") ?? "",
+            display_zh: el.str_or("displayZh", "") ?? "",
+            reason: el.str_or("reason", "") ?? "",
+            source_rule_ids: decode_str_array_cursor(el, "sourceRuleIds"),
+            verified_repo_ids: decode_str_array_cursor(el, "verifiedRepoIds"),
+            conflict_with_id: el.opt_str("conflictWithId") ?? .None,
+            replace_candidates_json: rep_json,
+            reverted_commit_evidence: el.opt_str("revertedCommitEvidence") ?? .None,
+            applied: el.bool_or("applied", false) ?? false,
+            approved: el.opt_bool("approved") ?? .None,
+            chosen_replace_id: el.opt_str("chosenReplaceId") ?? .None,
+        })
+    }
+    out
+}
+
+pub fn encode_weave_run_report(r: domain.WeaveRunReport) -> str {
+    let items_wire = if r.items_json.trim().is_empty() {
+        "[]"
+    } else {
+        r.items_json.trim().clone()
+    }
+    let out = "{"
+    out.push("\"id\":${j_str(r.id)},")
+    out.push("\"trigger\":${j_str(r.trigger)},")
+    out.push("\"startedAt\":${r.started_at},")
+    out.push("\"completedAt\":${r.completed_at},")
+    out.push("\"scannedRules\":${r.scanned_rules},")
+    out.push("\"scannedGitRepos\":${r.scanned_git_repos},")
+    out.push("\"filteredRevertedCount\":${r.filtered_reverted_count},")
+    out.push("\"autoApplyCount\":${r.auto_apply_count},")
+    out.push("\"requireApprovalCount\":${r.require_approval_count},")
+    out.push("\"noOpCount\":${r.no_op_count},")
+    out.push("\"l0CountAfter\":${r.l0_count_after},")
+    out.push("\"l0MaxCap\":${r.l0_max_cap},")
+    out.push("\"snapshotPath\":${j_opt_str(r.snapshot_path)},")
+    out.push("\"reverted\":${j_bool(r.reverted)},")
+    out.push("\"items\":$items_wire,")
+    out.push("\"briefingLineZh\":${j_str(r.briefing_line_zh)},")
+    out.push("\"briefingLineEn\":${j_str(r.briefing_line_en)}")
+    out.push("}")
+    out
+}
+
+/// Builds the concise 1-line `MemoryWeaveBriefingSummary` JSON object from the most recent
+/// weave run so coordinator can plug it cleanly into `GET /v1/morning-briefing`.
+/// Returns `.None` if no weave run has been recorded yet.
+pub fn build_briefing_weave_summary(mut st: DaemonState) -> Option<str> needs { std.sys.Fs } {
+    let runs = db.list_memory_weave_runs(mut st.store) ?? []
+    if runs.is_empty() {
+        return .None
+    }
+    let latest = runs[0]
+    let items = decode_weave_decision_items(latest.items_json)
+    let retired_count: u64 = 0
+    let promoted_l1_count: u64 = 0
+    let deduped_count: u64 = 0
+    for it in items {
+        if it.bucket == .AutoApply {
+            match it.action_kind {
+                .RetireCodified => retired_count += 1
+                .PromoteL1Stack => promoted_l1_count += 1
+                .DedupeMerge => deduped_count += 1
+                _ => {}
+            }
+        }
+    }
+    let can_undo = !latest.reverted && latest.snapshot_path.is_some()
+    let out = "{"
+    out.push("\"runId\":${j_str(latest.id)},")
+    out.push("\"autoApplyCount\":${latest.auto_apply_count},")
+    out.push("\"retiredCount\":$retired_count,")
+    out.push("\"promotedL1Count\":$promoted_l1_count,")
+    out.push("\"dedupedCount\":$deduped_count,")
+    out.push("\"canUndo\":${j_bool(can_undo)},")
+    out.push("\"reverted\":${j_bool(latest.reverted)},")
+    out.push("\"lineZh\":${j_str(latest.briefing_line_zh)},")
+    out.push("\"lineEn\":${j_str(latest.briefing_line_en)},")
+    out.push("\"completedAt\":${latest.completed_at}")
+    out.push("}")
+    .Some(out)
+}
+
+// --- Route Handlers ---
+
+priv fn parse_scope_strict(raw: str) -> Option<domain.MemoryScope> {
+    match raw.trim() {
+        "l0_global" => .Some(.L0Global)
+        "l1_stack" => .Some(.L1Stack)
+        "l2_project" => .Some(.L2Project)
+        _ => .None
+    }
+}
+
+priv fn handle_get_memory_entries(
+    mut st: DaemonState,
+    query: str,
+) -> http.Response needs { std.sys.Fs } {
+    let scope_opt: Option<domain.MemoryScope> = match parse_query_param(query, "scope") {
+        .Some(raw) => {
+            if raw.trim().is_empty() {
+                .None
+            } else {
+                let .Some(sc) = parse_scope_strict(raw) else {
+                    return json_err(400, "invalid_scope", "scope must be l0_global, l1_stack, or l2_project")
+                }
+                .Some(sc)
+            }
+        }
+        .None => .None
+    }
+    let stack_opt: Option<str> = match parse_query_param(query, "stackTag") {
+        .Some(s) => if s.trim().is_empty() { .None } else { .Some(s.trim().clone()) }
+        .None => .None
+    }
+    let repo_opt: Option<str> = match parse_query_param(query, "repoId") {
+        .Some(r) => if r.trim().is_empty() { .None } else { .Some(r.trim().clone()) }
+        .None => .None
+    }
+
+    let ms = db.open_memory_store(st.data_dir) catch {
+        e => return json_err(500, "memory_store_error", e.message)
+    }
+
+    // When caller requests scope=l1_stack&repoId=<id> without stackTag, auto-mount strictly by repo stack fingerprint!
+    if scope_opt == .Some(.L1Stack) && stack_opt.is_none() {
+        if repo_opt is .Some(rid) {
+            let fp: Vec<str> = match (db.get_repo(mut st.store, rid) ?? .None) {
+                .Some(repo) => scan_repo_stack_fingerprint(repo.root_path)
+                .None => match (db.load_repo_v4_meta(mut st.store, rid) ?? .None) {
+                    .Some(meta) => meta.stack_fingerprint
+                    .None => []
+                }
+            }
+            let all_res = try db.list_all_memory_entries_v4(mut ms)
+            db.close_memory_store(move ms)
+            let all = match all_res {
+                .Ok(v) => v
+                .Err(e) => return json_err(500, "memory_store_error", e.message)
+            }
+            let mounted = domain.filter_l1_entries_for_repo(fp.view_of(), all.view_of())
+            return json_ok(encode_memory_entries_v4(mounted.view_of()))
+        }
+    }
+
+    let list_res = try db.list_memory_entries_v4(mut ms, scope_opt, stack_opt, repo_opt)
+    db.close_memory_store(move ms)
+    match list_res {
+        .Ok(entries) => json_ok(encode_memory_entries_v4(entries.view_of()))
+        .Err(e) => json_err(500, "memory_store_error", e.message)
+    }
+}
+
+priv fn verify_not_home_agent_dir(path: str) -> Result<(), domain.MemoryWeaveError> needs { std.sys.Env } {
+    if (try domain.assert_not_forbidden_agent_path(path)) is .Err(e) {
+        return .Err(e)
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let h = home.trim()
+        if !h.is_empty() {
+            let gemini_dir = std.path.join(h, ".gemini")
+            let agents_dir = std.path.join(h, ".agents")
+            if path == gemini_dir || path.starts_with("$gemini_dir/") || path == agents_dir || path.starts_with("$agents_dir/") {
+                return .Err(domain.MemoryWeaveError {
+                    code: "isolated_memory_path_violation",
+                    message: "Memory isolation violation: path targets user home agent directory ($path)",
+                })
+            }
+        }
+    }
+    .Ok(())
+}
+
+priv fn handle_post_memory_entry(
+    mut st: DaemonState,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if verify_not_home_agent_dir(st.data_dir) is .Err(we) {
+        return json_err(422, we.code, we.message)
+    }
+    let scope_raw = json_str_or(body, "scope", "")
+    let .Some(scope) = parse_scope_strict(scope_raw) else {
+        return json_err(400, "invalid_scope", "scope must be l0_global, l1_stack, or l2_project")
+    }
+    let canonical_en = json_str_or(body, "canonicalEn", "").trim().clone()
+    let display_zh = json_str_or(body, "displayZh", "").trim().clone()
+    if canonical_en.is_empty() {
+        return json_err(400, "invalid_request", "canonicalEn is required")
+    }
+    if display_zh.is_empty() {
+        return json_err(400, "invalid_request", "displayZh is required for dual-track memory storage")
+    }
+
+    // Hard-coded Blood safety floor ALWAYS runs first
+    if domain.check_rule_safety_floor(canonical_en, display_zh) is .Some(reason) {
+        return json_err(422, "rule_safety_rejected", reason)
+    }
+
+    let stack_tag: Option<str> = .None
+    let repo_id: Option<str> = .None
+    let storage_path = ""
+    let write_to_repo_agents_root: Option<str> = .None
+
+    let ms = db.open_memory_store(st.data_dir) catch {
+        e => return json_err(500, "memory_store_error", e.message)
+    }
+
+    match scope {
+        .L0Global => {
+            // Enforce MAX_L0_GLOBAL = 12 hard cap -> 422 l0_cap_reached
+            let cnt_res = try db.count_active_l0_entries(mut ms)
+            let cnt = match cnt_res {
+                .Ok(n) => n
+                .Err(e) => {
+                    db.close_memory_store(move ms)
+                    return json_err(500, "memory_store_error", e.message)
+                }
+            }
+            if (try domain.enforce_l0_cap(cnt)) is .Err(we) {
+                db.close_memory_store(move ms)
+                return json_err(422, we.code, we.message)
+            }
+            if (try domain.validate_l0_eligibility(canonical_en, display_zh)) is .Err(we) {
+                db.close_memory_store(move ms)
+                return json_err(422, we.code, we.message)
+            }
+            let p_res = try db.l0_global_md_path(st.data_dir)
+            match p_res {
+                .Ok(p) => storage_path = p
+                .Err(e) => {
+                    db.close_memory_store(move ms)
+                    return json_err(422, "isolated_memory_path_violation", e.message)
+                }
+            }
+        }
+        .L1Stack => {
+            let raw_tag = (json_opt_str(body, "stackTag") ?? "").trim().clone()
+            let norm = domain.normalize_stack_tag(raw_tag)
+            if norm.is_empty() {
+                db.close_memory_store(move ms)
+                return json_err(400, "invalid_stack_tag", "stackTag is required for l1_stack entries")
+            }
+            stack_tag = .Some(norm.clone())
+            let p_res = try db.l1_stack_md_path(st.data_dir, norm)
+            match p_res {
+                .Ok(p) => storage_path = p
+                .Err(e) => {
+                    db.close_memory_store(move ms)
+                    return json_err(422, "isolated_memory_path_violation", e.message)
+                }
+            }
+        }
+        .L2Project => {
+            let rid = (json_opt_str(body, "repoId") ?? "").trim().clone()
+            if rid.is_empty() {
+                db.close_memory_store(move ms)
+                return json_err(400, "invalid_request", "repoId is required for l2_project entries")
+            }
+            repo_id = .Some(rid.clone())
+            if (db.get_repo(mut st.store, rid) ?? .None) is .Some(repo) {
+                let has_agents_md = std.sys.Fs.exists(std.path.join(repo.root_path, "AGENTS.md")) ?? false
+                let has_agents_skills = std.sys.Fs.exists(std.path.join(repo.root_path, ".agents/skills")) ?? false
+                let r_res = try domain.resolve_l2_rules_path(
+                    st.data_dir,
+                    rid,
+                    repo.root_path,
+                    domain.RepoAgentsPresence { has_agents_md, has_agents_skills },
+                )
+                match r_res {
+                    .Ok((sc, p)) => {
+                        storage_path = p
+                        if sc == .RepoInterop {
+                            write_to_repo_agents_root = .Some(repo.root_path.clone())
+                        }
+                    }
+                    .Err(we) => {
+                        db.close_memory_store(move ms)
+                        return json_err(422, we.code, we.message)
+                    }
+                }
+            } else {
+                let p_res = try db.l2_private_rules_path(st.data_dir, rid)
+                match p_res {
+                    .Ok(p) => storage_path = p
+                    .Err(e) => {
+                        db.close_memory_store(move ms)
+                        return json_err(422, "isolated_memory_path_violation", e.message)
+                    }
+                }
+            }
+        }
+    }
+
+    let now = now_ms()
+    let entry_id = next_id(mut st, "mem")
+    let verified_repos: Vec<str> = match repo_id {
+        .Some(rid) => [rid.clone()]
+        .None => []
+    }
+    let entry = domain.MemoryEntryV4 {
+        id: entry_id.clone(),
+        scope,
+        stack_tag,
+        repo_id,
+        canonical_en: canonical_en.clone(),
+        display_zh,
+        source_rule_ids: [],
+        verified_repo_ids: verified_repos,
+        status: "active",
+        storage_path,
+        created_at: now,
+        updated_at: now,
+    }
+
+    let save_res = try {
+        db.upsert_memory_entry_v4(mut ms, domain.clone_memory_entry_v4(entry))?
+        db.sync_memory_markdown_files(mut ms)?
+    }
+    db.close_memory_store(move ms)
+    if save_res is .Err(e) {
+        if e.message.contains("l0_cap_reached") {
+            return json_err(422, "l0_cap_reached", e.message)
+        }
+        return json_err(500, "memory_store_error", e.message)
+    }
+
+    if write_to_repo_agents_root is .Some(rroot) {
+        if !domain.contains_cjk(canonical_en) {
+            if (try runners.apply_canonical_rule_en(rroot, "AGENTS.md", entry_id, canonical_en)) is .Err(re) {
+                return json_err(500, "agents_md_write_failed", re.message)
+            }
+        }
+    }
+
+    record_audit(mut st, "memory_entry", entry_id, "created", "human", canonical_en)
+    json_ok(encode_memory_entry_v4(entry))
+}
+
+priv fn handle_post_memory_weave(
+    mut st: DaemonState,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if verify_not_home_agent_dir(st.data_dir) is .Err(we) {
+        return json_err(422, we.code, we.message)
+    }
+    let trigger = json_str_or(body, "trigger", "manual").trim().clone()
+    if trigger != "manual" && trigger != "weekly_auto" {
+        return json_err(400, "invalid_trigger", "trigger must be 'manual' or 'weekly_auto'")
+    }
+    let filter_repo_ids = json_str_vec(body, "repoIds") ?? []
+    let has_repo_filter = !filter_repo_ids.is_empty()
+
+    let started_at = now_ms()
+    let run_id = next_id(mut st, "weave")
+
+    // 1. Inspect real target repos: stack fingerprints, zero-pollution scope, codification tooling, and real git reverts
+    let all_repos = db.list_repos(mut st.store) ?? []
+    let repo_profiles: Vec<domain.RepoWeaveProfile> = []
+    let git_reverts: Vec<domain.GitRevertRecord> = []
+    let scanned_git_repos: u64 = 0
+
+    for repo in all_repos {
+        if has_repo_filter && !filter_repo_ids.contains(repo.id) {
+            continue
+        }
+        let stack_tags = scan_repo_stack_fingerprint(repo.root_path)
+        let storage_scope = detect_repo_storage_scope(repo.root_path)
+        db.save_repo_v4_meta(
+            mut st.store,
+            domain.RepoV4Meta {
+                repo_id: repo.id.clone(),
+                stack_fingerprint: stack_tags.clone(),
+                verifier_storage_scope: storage_scope,
+            },
+        ) catch { e => return json_err(500, "db_error", e.message) }
+        let (has_lint, has_test, has_tc, has_ver) = detect_repo_codification_flags(st.data_dir, repo)
+        repo_profiles.push(domain.RepoWeaveProfile {
+            repo_id: repo.id.clone(),
+            repo_root: repo.root_path.clone(),
+            stack_tags,
+            storage_scope,
+            has_lint,
+            has_test,
+            has_typecheck: has_tc,
+            has_verifier_skill: has_ver,
+        })
+
+        let (is_git, revs) = scan_repo_git_reverts(repo.id, repo.root_path)
+        if is_git {
+            scanned_git_repos += 1
+            for rv in revs {
+                git_reverts.push(domain.GitRevertRecord {
+                    repo_id: rv.repo_id.clone(),
+                    commit_sha: rv.commit_sha.clone(),
+                    subject: rv.subject.clone(),
+                    body: rv.body.clone(),
+                    reverted_sha: rv.reverted_sha.clone(),
+                })
+            }
+        }
+    }
+
+    // 2. Collect real rules + V2 metadata + real card history (rejects / rollbacks / audit)
+    let all_rules = db.list_rules(mut st.store, .None, .None) ?? []
+    let candidates: Vec<domain.WeaveCandidateInput> = []
+    for ru in all_rules {
+        if has_repo_filter {
+            match ru.repo_id {
+                .Some(rid) => {
+                    if !filter_repo_ids.contains(rid) {
+                        continue
+                    }
+                }
+                .None => {}
+            }
+        }
+        let meta = db.load_rule_v2_meta(mut st.store, ru.id) ?? domain.default_rule_v2_meta(ru.id)
+        let canonical_en = match meta.canonical_en {
+            .Some(ce) => if ce.trim().is_empty() { ru.rule_text.trim().clone() } else { ce.trim().clone() }
+            .None => ru.rule_text.trim().clone()
+        }
+        let display_zh = match meta.display_zh {
+            .Some(zh) => if zh.trim().is_empty() { canonical_en.clone() } else { zh.trim().clone() }
+            .None => canonical_en.clone()
+        }
+
+        let card_title: Option<str> = .None
+        let card_merge_sha: Option<str> = .None
+        let card_reverted = false
+        let card_rollback_audit = false
+        let card_reject_count: u64 = 0
+        if ru.source_card_id is .Some(cid) {
+            if (db.get_card(mut st.store, cid) ?? .None) is .Some(card) {
+                card_title = .Some(card.title.clone())
+                card_merge_sha = card.merge_sha.clone()
+                card_reverted = card.reverted
+                card_reject_count = card.retry_count
+            }
+            let audits = db.list_audit_events_for_entity(mut st.store, "card", cid) ?? []
+            let reject_audits: u64 = 0
+            for ev in audits {
+                let act = std.text.ascii_lower_str(ev.action)
+                if act.contains("rollback") || act.contains("revert") {
+                    card_rollback_audit = true
+                }
+                if act.contains("reject") {
+                    reject_audits += 1
+                }
+            }
+            if reject_audits > card_reject_count {
+                card_reject_count = reject_audits
+            }
+        }
+
+        let wants_hardening = match meta.hardening_proposal {
+            .Some(hp) => hp.created_card_id.is_none()
+            .None => false
+        }
+        let wants_export = match ru.target_file {
+            .Some(tf) => {
+                let lower_tf = std.text.ascii_lower_str(tf.trim())
+                ru.status == .Pending && (lower_tf == "agents.md" || lower_tf.starts_with(".agents/"))
+            }
+            .None => false
+        }
+        let wants_l0 = match ru.target_file {
+            .Some(tf) => {
+                let lower_tf = std.text.ascii_lower_str(tf.trim())
+                lower_tf == "l0-global.md" || lower_tf == "l0_global" || lower_tf == "l0"
+            }
+            .None => false
+        }
+
+        candidates.push(domain.WeaveCandidateInput {
+            rule_id: ru.id.clone(),
+            repo_id: ru.repo_id.clone(),
+            factory_id: ru.factory_id.clone(),
+            source_card_id: ru.source_card_id.clone(),
+            source_card_title: card_title,
+            source_card_merge_sha: card_merge_sha,
+            source_card_reverted: card_reverted,
+            source_card_had_rollback_audit: card_rollback_audit,
+            source_card_reject_count: card_reject_count,
+            source_kind: meta.source_kind,
+            rule_status: ru.status,
+            canonical_en,
+            display_zh,
+            codification_level: meta.codification_level,
+            target_file: ru.target_file.clone(),
+            wants_hardening_card: wants_hardening,
+            wants_repo_export: wants_export,
+            wants_l0_promotion: wants_l0,
+        })
+    }
+
+    // 3. Open isolated memory store, run deterministic 3-bucket planner, save snapshot BEFORE mutating
+    let ms = db.open_memory_store(st.data_dir) catch {
+        e => return json_err(500, "memory_store_error", e.message)
+    }
+    let existing_res = try db.list_all_memory_entries_v4(mut ms)
+    let existing_entries = match existing_res {
+        .Ok(v) => v
+        .Err(e) => {
+            db.close_memory_store(move ms)
+            return json_err(500, "memory_store_error", e.message)
+        }
+    }
+
+    let now = now_ms()
+    let plan = domain.plan_memory_weave(
+        run_id,
+        st.data_dir,
+        candidates.view_of(),
+        existing_entries.view_of(),
+        repo_profiles.view_of(),
+        git_reverts.view_of(),
+        st.redline_config.content_patterns.view_of(),
+        now,
+    )
+
+    let snapshot_path: Option<str> = .None
+    if !plan.auto_mutations.is_empty() {
+        let snap_res = try db.save_weave_snapshot(mut ms, run_id, now)
+        match snap_res {
+            .Ok(sp) => snapshot_path = .Some(sp)
+            .Err(e) => {
+                db.close_memory_store(move ms)
+                return json_err(500, "snapshot_failed", e.message)
+            }
+        }
+        let apply_res = try {
+            for m in plan.auto_mutations {
+                for rid in m.retire_entry_ids {
+                    let _ = db.retire_memory_entry_v4(mut ms, rid, now)?
+                }
+                if m.upsert_entry is .Some(ent) {
+                    db.upsert_memory_entry_v4(mut ms, ent)?
+                }
+            }
+            db.sync_memory_markdown_files(mut ms)?
+        }
+        if apply_res is .Err(e) {
+            let restore_note = if snapshot_path is .Some(sp) {
+                match (try db.restore_weave_snapshot(mut ms, sp)) {
+                    .Ok(()) => ""
+                    .Err(re) => " (snapshot rollback also failed: ${re.message})"
+                }
+            } else {
+                ""
+            }
+            db.close_memory_store(move ms)
+            return json_err(500, "weave_apply_failed", "${e.message}$restore_note")
+        }
+    }
+
+    let l0_after = db.count_active_l0_entries(mut ms) ?? 0
+    db.close_memory_store(move ms)
+
+    let completed_at = now_ms()
+    let report = domain.WeaveRunReport {
+        id: run_id.clone(),
+        trigger,
+        started_at,
+        completed_at,
+        scanned_rules: candidates.len(),
+        scanned_git_repos,
+        filtered_reverted_count: plan.filtered_reverted_count,
+        auto_apply_count: plan.auto_apply_count,
+        require_approval_count: plan.require_approval_count,
+        no_op_count: plan.no_op_count,
+        l0_count_after: l0_after,
+        l0_max_cap: domain.MAX_L0_GLOBAL,
+        snapshot_path,
+        reverted: false,
+        items_json: encode_weave_decision_items(plan.items.view_of()),
+        briefing_line_zh: plan.briefing_line_zh,
+        briefing_line_en: plan.briefing_line_en,
+    }
+    db.upsert_memory_weave_run(mut st.store, report) catch {
+        e => return json_err(500, "db_error", e.message)
+    }
+
+    let encoded = encode_weave_run_report(report)
+    record_audit(
+        mut st,
+        "memory_weave",
+        run_id,
+        "completed",
+        "memory_weaver",
+        "auto=${report.auto_apply_count}, approval=${report.require_approval_count}, noop=${report.no_op_count}, reverted_filtered=${report.filtered_reverted_count}",
+    )
+    emit_ws(mut st, "memory.weave_completed", encoded)
+    json_ok(encoded)
+}
+
+priv fn handle_undo_weave_run(
+    mut st: DaemonState,
+    run_id: str,
+) -> http.Response needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(report) = (db.get_memory_weave_run(mut st.store, run_id) ?? .None) else {
+        return json_err(404, "not_found", "Weave run not found: $run_id")
+    }
+    if report.reverted {
+        return json_err(409, "already_reverted", "Weave run '$run_id' has already been undone")
+    }
+    let .Some(snap_path) = report.snapshot_path else {
+        return json_err(422, "no_snapshot_available", "Weave run '$run_id' has no pre-weave snapshot to restore")
+    }
+
+    let ms = db.open_memory_store(st.data_dir) catch {
+        e => return json_err(500, "memory_store_error", e.message)
+    }
+    let restore_res = try db.restore_weave_snapshot(mut ms, snap_path)
+    if restore_res is .Err(e) {
+        db.close_memory_store(move ms)
+        return json_err(500, "snapshot_restore_failed", e.message)
+    }
+    let l0_after = db.count_active_l0_entries(mut ms) ?? 0
+    db.close_memory_store(move ms)
+
+    let items = decode_weave_decision_items(report.items_json)
+    let updated_items: Vec<domain.WeaveDecisionItem> = []
+    for it in items {
+        let next_it = domain.clone_weave_decision_item(it)
+        if next_it.bucket == .AutoApply {
+            next_it.applied = false
+        }
+        updated_items.push(next_it)
+    }
+
+    let updated = domain.WeaveRunReport {
+        id: report.id.clone(),
+        trigger: report.trigger.clone(),
+        started_at: report.started_at,
+        completed_at: report.completed_at,
+        scanned_rules: report.scanned_rules,
+        scanned_git_repos: report.scanned_git_repos,
+        filtered_reverted_count: report.filtered_reverted_count,
+        auto_apply_count: report.auto_apply_count,
+        require_approval_count: report.require_approval_count,
+        no_op_count: report.no_op_count,
+        l0_count_after: l0_after,
+        l0_max_cap: report.l0_max_cap,
+        snapshot_path: report.snapshot_path.clone(),
+        reverted: true,
+        items_json: encode_weave_decision_items(updated_items.view_of()),
+        briefing_line_zh: "已撤销本次自动记忆编织并完整恢复至编织前快照。",
+        briefing_line_en: "Undid automatic memory weave and restored exact pre-weave snapshot.",
+    }
+    db.upsert_memory_weave_run(mut st.store, updated) catch {
+        e => return json_err(500, "db_error", e.message)
+    }
+
+    let encoded = encode_weave_run_report(updated)
+    record_audit(mut st, "memory_weave", run_id, "undone", "human", "Restored snapshot from $snap_path")
+    emit_ws(mut st, "memory.weave_completed", encoded)
+    json_ok(encoded)
+}
+
+priv fn handle_decide_weave_item(
+    mut st: DaemonState,
+    run_id: str,
+    item_id: str,
+    body: [u8],
+) -> http.Response needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(report) = (db.get_memory_weave_run(mut st.store, run_id) ?? .None) else {
+        return json_err(404, "not_found", "Weave run not found: $run_id")
+    }
+    let .Some(approve) = json_opt_bool(body, "approve") else {
+        return json_err(400, "invalid_request", "boolean field 'approve' is required")
+    }
+    let replace_entry_id: Option<str> = match json_opt_str(body, "replaceEntryId") {
+        .Some(s) => if s.trim().is_empty() { .None } else { .Some(s.trim().clone()) }
+        .None => .None
+    }
+
+    let items = decode_weave_decision_items(report.items_json)
+    let found_idx: Option<u64> = .None
+    for i in 0..items.len() {
+        if items[i].id == item_id {
+            found_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found_idx else {
+        return json_err(404, "not_found", "Weave item '$item_id' not found in run '$run_id'")
+    }
+    let target = domain.clone_weave_decision_item(items[idx])
+    if target.bucket != .RequireApproval {
+        return json_err(422, "item_not_awaiting_approval", "Weave item '$item_id' is not in require_approval bucket")
+    }
+    if target.approved.is_some() {
+        return json_err(409, "item_already_decided", "Weave item '$item_id' has already been decided")
+    }
+
+    let now = now_ms()
+    let l0_after = report.l0_count_after
+    let refreshed_replace_json: Option<str> = .None
+
+    if !approve {
+        target.approved = .Some(false)
+        target.applied = false
+        record_audit(mut st, "memory_weave", run_id, "item_rejected", "human", "Rejected weave item $item_id")
+    } else {
+        // Hard-coded Blood safety floor defense-in-depth before any human-approved mutation
+        if domain.check_rule_safety_floor(target.canonical_en, target.display_zh) is .Some(reason) {
+            return json_err(422, "rule_safety_rejected", reason)
+        }
+
+        let ms = db.open_memory_store(st.data_dir) catch {
+            e => return json_err(500, "memory_store_error", e.message)
+        }
+
+        match target.action_kind {
+            .PromoteL0Global => {
+                if (try domain.validate_l0_eligibility(target.canonical_en, target.display_zh)) is .Err(we) {
+                    db.close_memory_store(move ms)
+                    return json_err(422, we.code, we.message)
+                }
+                let l0_path = db.l0_global_md_path(st.data_dir) catch {
+                    e => {
+                        db.close_memory_store(move ms)
+                        return json_err(422, "isolated_memory_path_violation", e.message)
+                    }
+                }
+                let cnt = db.count_active_l0_entries(mut ms) ?? 0
+                let new_entry = domain.MemoryEntryV4 {
+                    id: next_id(mut st, "mem_l0"),
+                    scope: .L0Global,
+                    stack_tag: .None,
+                    repo_id: .None,
+                    canonical_en: target.canonical_en.clone(),
+                    display_zh: target.display_zh.clone(),
+                    source_rule_ids: target.source_rule_ids.clone(),
+                    verified_repo_ids: target.verified_repo_ids.clone(),
+                    status: "active",
+                    storage_path: l0_path,
+                    created_at: now,
+                    updated_at: now,
+                }
+                if cnt >= domain.MAX_L0_GLOBAL {
+                    let .Some(rep_id) = replace_entry_id else {
+                        db.close_memory_store(move ms)
+                        return json_err(422, "l0_cap_reached", "L0 is at 12/12 capacity; specify replaceEntryId to replace an existing slot")
+                    }
+                    let rep_res = try {
+                        db.replace_l0_entry_atomic(mut ms, rep_id, new_entry, now)?
+                        db.sync_memory_markdown_files(mut ms)?
+                    }
+                    if rep_res is .Err(e) {
+                        db.close_memory_store(move ms)
+                        if e.message.contains("replace_entry_not_found") {
+                            return json_err(404, "replace_entry_not_found", e.message)
+                        }
+                        return json_err(422, "invalid_replace_entry", e.message)
+                    }
+                    target.chosen_replace_id = .Some(rep_id)
+                } else if replace_entry_id is .Some(rep_id) {
+                    let rep_res = try {
+                        db.replace_l0_entry_atomic(mut ms, rep_id, new_entry, now)?
+                        db.sync_memory_markdown_files(mut ms)?
+                    }
+                    if rep_res is .Err(e) {
+                        db.close_memory_store(move ms)
+                        return json_err(422, "invalid_replace_entry", e.message)
+                    }
+                    target.chosen_replace_id = .Some(rep_id)
+                } else {
+                    let ins_res = try {
+                        db.upsert_memory_entry_v4(mut ms, new_entry)?
+                        db.sync_memory_markdown_files(mut ms)?
+                    }
+                    if ins_res is .Err(e) {
+                        db.close_memory_store(move ms)
+                        return json_err(500, "memory_store_error", e.message)
+                    }
+                }
+            }
+            .ResolveConflict => {
+                if target.conflict_with_id is .Some(cid) {
+                    if (try db.retire_memory_entry_v4(mut ms, cid, now)) is .Err(e) {
+                        db.close_memory_store(move ms)
+                        return json_err(500, "memory_store_error", e.message)
+                    }
+                }
+                let sp_res = match target.target_scope {
+                    .L0Global => try db.l0_global_md_path(st.data_dir)
+                    .L1Stack => {
+                        let tag = target.stack_tag ?? "general"
+                        try db.l1_stack_md_path(st.data_dir, tag)
+                    }
+                    .L2Project => {
+                        let rid = target.repo_id ?? "default"
+                        try db.l2_private_rules_path(st.data_dir, rid)
+                    }
+                }
+                let storage_path = match sp_res {
+                    .Ok(p) => p
+                    .Err(e) => {
+                        db.close_memory_store(move ms)
+                        return json_err(422, "isolated_memory_path_violation", e.message)
+                    }
+                }
+                let new_entry = domain.MemoryEntryV4 {
+                    id: next_id(mut st, "mem"),
+                    scope: target.target_scope,
+                    stack_tag: target.stack_tag.clone(),
+                    repo_id: target.repo_id.clone(),
+                    canonical_en: target.canonical_en.clone(),
+                    display_zh: target.display_zh.clone(),
+                    source_rule_ids: target.source_rule_ids.clone(),
+                    verified_repo_ids: target.verified_repo_ids.clone(),
+                    status: "active",
+                    storage_path,
+                    created_at: now,
+                    updated_at: now,
+                }
+                let save_res = try {
+                    db.upsert_memory_entry_v4(mut ms, new_entry)?
+                    db.sync_memory_markdown_files(mut ms)?
+                }
+                if save_res is .Err(e) {
+                    db.close_memory_store(move ms)
+                    if e.message.contains("l0_cap_reached") {
+                        return json_err(422, "l0_cap_reached", e.message)
+                    }
+                    return json_err(500, "memory_store_error", e.message)
+                }
+            }
+            .SpawnHardeningCard => {
+                let .Some(rid) = target.repo_id else {
+                    db.close_memory_store(move ms)
+                    return json_err(422, "missing_repo_id", "SpawnHardeningCard requires a repoId")
+                }
+                let factories = db.list_factories(mut st.store, .Some(rid.clone())) ?? []
+                if factories.is_empty() {
+                    db.close_memory_store(move ms)
+                    return json_err(422, "no_factory_for_repo", "No factory registered for repo '$rid' to host hardening card")
+                }
+                let fac = factories[0]
+                let seq = db.next_card_seq(mut st.store, fac.id) ?? 1
+                let card = domain.Card {
+                    id: next_id(mut st, "card"),
+                    factory_id: fac.id.clone(),
+                    repo_id: fac.repo_id.clone(),
+                    seq_number: seq,
+                    title: "Harden rule: ${target.canonical_en}",
+                    description: "Codify approved memory rule into deterministic check/test/lint: ${target.canonical_en}",
+                    column_state: .Planned,
+                    assigned_role: .Some("Builder"),
+                    worktree_path: .None,
+                    branch_name: .None,
+                    sandbox_mode: .None,
+                    snapshot_path: .None,
+                    external_changes: [],
+                    sub_repo_commits: [],
+                    risk_level: .Low,
+                    risk_reasons: [],
+                    retry_count: 0,
+                    base_sha: .None,
+                    merge_sha: .None,
+                    pr_url: .None,
+                    gatekeeper_status: .None,
+                    gatekeeper_notes: .None,
+                    explicit_human_approved: false,
+                    reverted: false,
+                    created_at: now,
+                    updated_at: now,
+                }
+                let card_save = try {
+                    db.upsert_card(mut st.store, card)?
+                    db.save_card_v2_meta(mut st.store, domain.default_card_v2_meta(card.id))?
+                }
+                if card_save is .Err(e) {
+                    db.close_memory_store(move ms)
+                    return json_err(500, "db_error", e.message)
+                }
+                emit_ws(mut st, "card.created", encode_card_v2(mut st, card))
+            }
+            .ExportPrivateAsset => {
+                let .Some(rid) = target.repo_id else {
+                    db.close_memory_store(move ms)
+                    return json_err(422, "missing_repo_id", "ExportPrivateAsset requires a repoId")
+                }
+                let .Some(repo) = (db.get_repo(mut st.store, rid) ?? .None) else {
+                    db.close_memory_store(move ms)
+                    return json_err(404, "not_found", "Repo not found: $rid")
+                }
+                if (try domain.assert_not_forbidden_agent_path(repo.root_path)) is .Err(we) {
+                    db.close_memory_store(move ms)
+                    return json_err(422, we.code, we.message)
+                }
+                let export_entry_id = next_id(mut st, "mem_l2")
+                if (try runners.apply_canonical_rule_en(repo.root_path, "AGENTS.md", export_entry_id, target.canonical_en)) is .Err(re) {
+                    db.close_memory_store(move ms)
+                    return json_err(422, "export_failed", re.message)
+                }
+                let agents_path = std.path.join(repo.root_path, "AGENTS.md")
+                let new_entry = domain.MemoryEntryV4 {
+                    id: export_entry_id,
+                    scope: .L2Project,
+                    stack_tag: target.stack_tag.clone(),
+                    repo_id: .Some(rid.clone()),
+                    canonical_en: target.canonical_en.clone(),
+                    display_zh: target.display_zh.clone(),
+                    source_rule_ids: target.source_rule_ids.clone(),
+                    verified_repo_ids: [rid.clone()],
+                    status: "active",
+                    storage_path: agents_path,
+                    created_at: now,
+                    updated_at: now,
+                }
+                if (try db.upsert_memory_entry_v4(mut ms, new_entry)) is .Err(e) {
+                    db.close_memory_store(move ms)
+                    return json_err(500, "memory_store_error", e.message)
+                }
+                let cur_meta = (db.load_repo_v4_meta(mut st.store, rid) ?? .None) ?? domain.default_repo_v4_meta(rid)
+                if (try db.save_repo_v4_meta(
+                    mut st.store,
+                    domain.RepoV4Meta {
+                        repo_id: rid.clone(),
+                        stack_fingerprint: cur_meta.stack_fingerprint,
+                        verifier_storage_scope: .RepoInterop,
+                    },
+                )) is .Err(e) {
+                    db.close_memory_store(move ms)
+                    return json_err(500, "db_error", e.message)
+                }
+            }
+            _ => {
+                db.close_memory_store(move ms)
+                return json_err(422, "unsupported_approval_action", "Unsupported actionKind for approval")
+            }
+        }
+
+        l0_after = db.count_active_l0_entries(mut ms) ?? l0_after
+        if l0_after >= domain.MAX_L0_GLOBAL {
+            let active_l0 = db.list_active_l0_entries(mut ms) ?? []
+            refreshed_replace_json = .Some(encode_memory_entries_v4(active_l0.view_of()))
+        } else {
+            refreshed_replace_json = .Some("[]")
+        }
+        db.close_memory_store(move ms)
+
+        target.approved = .Some(true)
+        target.applied = true
+        record_audit(mut st, "memory_weave", run_id, "item_approved", "human", "Approved weave item $item_id")
+    }
+
+    let next_items: Vec<domain.WeaveDecisionItem> = []
+    for i in 0..items.len() {
+        if i == idx {
+            next_items.push(domain.clone_weave_decision_item(target))
+        } else {
+            let other = domain.clone_weave_decision_item(items[i])
+            if other.action_kind == .PromoteL0Global && other.approved.is_none() {
+                if refreshed_replace_json is .Some(rj) {
+                    other.replace_candidates_json = rj.clone()
+                }
+            }
+            next_items.push(other)
+        }
+    }
+
+    let updated = domain.WeaveRunReport {
+        id: report.id.clone(),
+        trigger: report.trigger.clone(),
+        started_at: report.started_at,
+        completed_at: report.completed_at,
+        scanned_rules: report.scanned_rules,
+        scanned_git_repos: report.scanned_git_repos,
+        filtered_reverted_count: report.filtered_reverted_count,
+        auto_apply_count: report.auto_apply_count,
+        require_approval_count: report.require_approval_count,
+        no_op_count: report.no_op_count,
+        l0_count_after: l0_after,
+        l0_max_cap: report.l0_max_cap,
+        snapshot_path: report.snapshot_path.clone(),
+        reverted: report.reverted,
+        items_json: encode_weave_decision_items(next_items.view_of()),
+        briefing_line_zh: report.briefing_line_zh.clone(),
+        briefing_line_en: report.briefing_line_en.clone(),
+    }
+    db.upsert_memory_weave_run(mut st.store, updated) catch {
+        e => return json_err(500, "db_error", e.message)
+    }
+
+    let encoded = encode_weave_run_report(updated)
+    emit_ws(mut st, "memory.weave_completed", encoded)
+    json_ok(encoded)
+}
+
+priv fn handle_get_repo_stack_fingerprint(
+    mut st: DaemonState,
+    repo_id: str,
+) -> http.Response needs { std.sys.Fs } {
+    let .Some(repo) = (db.get_repo(mut st.store, repo_id) ?? .None) else {
+        return json_err(404, "not_found", "Repo not found: $repo_id")
+    }
+    let stack_fp = scan_repo_stack_fingerprint(repo.root_path)
+    let storage_scope = detect_repo_storage_scope(repo.root_path)
+    db.save_repo_v4_meta(
+        mut st.store,
+        domain.RepoV4Meta {
+            repo_id: repo_id.clone(),
+            stack_fingerprint: stack_fp.clone(),
+            verifier_storage_scope: storage_scope,
+        },
+    ) catch { e => return json_err(500, "db_error", e.message) }
+    let out = "{\"repoId\":${j_str(repo_id)},\"stackFingerprint\":${j_str_array(stack_fp.view_of())},\"verifierStorageScope\":${j_str(domain.verifier_storage_scope_to_wire(storage_scope))}}"
+    json_ok(out)
+}
+
+/// Dispatcher for all V4 Pillar B endpoints (contracts/daemon-api.md Section 2.6):
+/// - GET  /v1/memory/entries?scope=&stackTag=&repoId=
+/// - POST /v1/memory/entries
+/// - GET  /v1/memory/weave-runs
+/// - POST /v1/memory/weave
+/// - POST /v1/memory/weave-runs/:runId/undo
+/// - POST /v1/memory/weave-runs/:runId/items/:itemId/decide
+/// - GET  /v1/memory/briefing-summary
+/// - GET  /v1/repos/:id/stack-fingerprint
+pub fn dispatch_v4_pillar_b(
+    mut st: DaemonState,
+    method: str,
+    segs: [str],
+    query: str,
+    body: [u8],
+) -> Option<http.Response> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if segs.len() < 3 {
+        return .None
+    }
+    let s1 = segs[1]
+
+    if s1 == "repos" && segs.len() == 4 && segs[3] == "stack-fingerprint" && method == "GET" {
+        return .Some(handle_get_repo_stack_fingerprint(mut st, segs[2]))
+    }
+
+    if s1 != "memory" {
+        return .None
+    }
+
+    let s2 = segs[2]
+
+    if segs.len() == 3 && s2 == "entries" {
+        if method == "GET" {
+            return .Some(handle_get_memory_entries(mut st, query))
+        }
+        if method == "POST" {
+            return .Some(handle_post_memory_entry(mut st, body))
+        }
+    }
+
+    if segs.len() == 3 && s2 == "weave-runs" && method == "GET" {
+        let runs = db.list_memory_weave_runs(mut st.store) catch {
+            e => return .Some(json_err(500, "db_error", e.message))
+        }
+        let out = "["
+        let first = true
+        for r in runs {
+            if !first { out.push(",") }
+            out.push(encode_weave_run_report(r))
+            first = false
+        }
+        out.push("]")
+        return .Some(json_ok(out))
+    }
+
+    if segs.len() == 3 && s2 == "weave" && method == "POST" {
+        return .Some(handle_post_memory_weave(mut st, body))
+    }
+
+    if segs.len() == 5 && s2 == "weave-runs" && segs[4] == "undo" && method == "POST" {
+        return .Some(handle_undo_weave_run(mut st, segs[3]))
+    }
+
+    if segs.len() == 7 && s2 == "weave-runs" && segs[4] == "items" && segs[6] == "decide" && method == "POST" {
+        return .Some(handle_decide_weave_item(mut st, segs[3], segs[5], body))
+    }
+
+    if segs.len() == 3 && s2 == "briefing-summary" && method == "GET" {
+        match build_briefing_weave_summary(mut st) {
+            .Some(summary_json) => return .Some(json_ok(summary_json))
+            .None => return .Some(json_ok("null"))
+        }
+    }
+
+    .None
+}

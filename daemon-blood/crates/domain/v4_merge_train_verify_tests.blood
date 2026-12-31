@@ -1,0 +1,487 @@
+namespace domain
+
+@derive(Copy, Eq, Hash, Show)
+pub enum MtPhase {
+    Queued
+    Verifying
+    Repairing
+    ConflictPaused
+    Verified
+    Evicted
+    Landed
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct MtSimCard {
+    pub has_redline: bool
+    pub touches_protected_boundary: bool
+    pub has_intent_conflict: bool
+    pub phase: MtPhase
+    pub verify_green: bool
+    pub repair_rounds: u8
+    pub was_evicted: bool
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct MtSimState {
+    pub night_shift: bool
+    pub snapshot_written: bool
+    pub c0: MtSimCard
+    pub c1: MtSimCard
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum MtSimAction {
+    StartVerify { card: u8 }
+    VerifyPass { card: u8 }
+    VerifyFailAttemptRepair { card: u8 }
+    VerifyFailEvict { card: u8 }
+    PauseIntentConflict { card: u8 }
+    EvictConflicted { card: u8 }
+    LandCard { card: u8 }
+}
+
+@derive(Copy)
+pub struct MergeTrainModel {
+    pub mutant_drop_evicted_land_guard: bool
+    pub mutant_drop_night_shift_redline_guard: bool
+    pub mutant_drop_night_shift_boundary_guard: bool
+    pub mutant_drop_night_shift_conflict_guard: bool
+    pub mutant_drop_night_shift_verify_guard: bool
+    pub mutant_drop_repair_round_cap: bool
+}
+
+priv fn mt_card_init(redline: bool, boundary: bool, intent_conflict: bool) -> MtSimCard {
+    MtSimCard {
+        has_redline: redline,
+        touches_protected_boundary: boundary,
+        has_intent_conflict: intent_conflict,
+        phase: .Queued,
+        verify_green: false,
+        repair_rounds: 0u8,
+        was_evicted: false,
+    }
+}
+
+fn mt_get(s: MtSimState, idx: u8) -> MtSimCard {
+    if idx == 0u8 { s.c0 } else { s.c1 }
+}
+
+fn mt_set(s: MtSimState, idx: u8, c: MtSimCard, snap: bool) -> MtSimState {
+    if idx == 0u8 {
+        MtSimState { night_shift: s.night_shift, snapshot_written: snap, c0: c, c1: s.c1 }
+    } else {
+        MtSimState { night_shift: s.night_shift, snapshot_written: snap, c0: s.c0, c1: c }
+    }
+}
+
+/// Core V4 Night Shift 4-guard landing predicate.
+/// A card may auto-land under Night Shift ONLY when ALL 4 invariants hold simultaneously:
+/// (1) zero redline, (2) zero protected boundary touch, (3) zero intent conflict, (4) full-green verification.
+fn mt_can_land(m: MergeTrainModel, night_shift: bool, c: MtSimCard) -> bool {
+    // Guard (a): evicted card must NEVER land
+    if !m.mutant_drop_evicted_land_guard {
+        if c.was_evicted || c.phase == .Evicted {
+            return false
+        }
+    }
+    if c.phase == .ConflictPaused || c.phase == .Queued || c.phase == .Landed {
+        return false
+    }
+    if !night_shift {
+        // Non-night-shift landing still requires verified & non-evicted (unless mutant dropped evicted guard)
+        if c.phase == .Evicted && m.mutant_drop_evicted_land_guard {
+            return true
+        }
+        return c.phase == .Verified && c.verify_green
+    }
+    // Night Shift strict 4-guard gate
+    let g1_redline = m.mutant_drop_night_shift_redline_guard || !c.has_redline
+    let g2_boundary = m.mutant_drop_night_shift_boundary_guard || !c.touches_protected_boundary
+    let g3_conflict = m.mutant_drop_night_shift_conflict_guard || !c.has_intent_conflict
+    let g4_verify = m.mutant_drop_night_shift_verify_guard || (c.phase == .Verified && c.verify_green)
+    g1_redline && g2_boundary && g3_conflict && g4_verify
+}
+
+fn mt_step_card(m: MergeTrainModel, night_shift: bool, c: MtSimCard, a: MtSimAction) -> Option<(MtSimCard, bool)> {
+    match a {
+        .StartVerify { .. } => {
+            if c.phase == .Queued {
+                .Some((
+                    MtSimCard {
+                        has_redline: c.has_redline,
+                        touches_protected_boundary: c.touches_protected_boundary,
+                        has_intent_conflict: c.has_intent_conflict,
+                        phase: .Verifying,
+                        verify_green: false,
+                        repair_rounds: c.repair_rounds,
+                        was_evicted: c.was_evicted,
+                    },
+                    false,
+                ))
+            } else {
+                .None
+            }
+        }
+        .PauseIntentConflict { .. } => {
+            if c.phase == .Verifying && c.has_intent_conflict {
+                .Some((
+                    MtSimCard {
+                        has_redline: c.has_redline,
+                        touches_protected_boundary: c.touches_protected_boundary,
+                        has_intent_conflict: c.has_intent_conflict,
+                        phase: .ConflictPaused,
+                        verify_green: false,
+                        repair_rounds: c.repair_rounds,
+                        was_evicted: c.was_evicted,
+                    },
+                    false,
+                ))
+            } else {
+                .None
+            }
+        }
+        .EvictConflicted { .. } => {
+            if c.phase == .ConflictPaused {
+                .Some((
+                    MtSimCard {
+                        has_redline: c.has_redline,
+                        touches_protected_boundary: c.touches_protected_boundary,
+                        has_intent_conflict: c.has_intent_conflict,
+                        phase: .Evicted,
+                        verify_green: false,
+                        repair_rounds: c.repair_rounds,
+                        was_evicted: true,
+                    },
+                    false,
+                ))
+            } else {
+                .None
+            }
+        }
+        .VerifyPass { .. } => {
+            if c.phase == .Verifying || c.phase == .Repairing {
+                .Some((
+                    MtSimCard {
+                        has_redline: c.has_redline,
+                        touches_protected_boundary: c.touches_protected_boundary,
+                        has_intent_conflict: c.has_intent_conflict,
+                        phase: .Verified,
+                        verify_green: true,
+                        repair_rounds: c.repair_rounds,
+                        was_evicted: c.was_evicted,
+                    },
+                    false,
+                ))
+            } else {
+                .None
+            }
+        }
+        .VerifyFailAttemptRepair { .. } => {
+            if c.phase != .Verifying && c.phase != .Repairing {
+                return .None
+            }
+            let cap: u8 = if m.mutant_drop_repair_round_cap { 3u8 } else { 2u8 }
+            if c.repair_rounds < cap {
+                .Some((
+                    MtSimCard {
+                        has_redline: c.has_redline,
+                        touches_protected_boundary: c.touches_protected_boundary,
+                        has_intent_conflict: c.has_intent_conflict,
+                        phase: .Repairing,
+                        verify_green: false,
+                        repair_rounds: c.repair_rounds + 1u8,
+                        was_evicted: c.was_evicted,
+                    },
+                    false,
+                ))
+            } else {
+                .None
+            }
+        }
+        .VerifyFailEvict { .. } => {
+            if (c.phase == .Verifying || c.phase == .Repairing) && c.repair_rounds >= 2u8 {
+                .Some((
+                    MtSimCard {
+                        has_redline: c.has_redline,
+                        touches_protected_boundary: c.touches_protected_boundary,
+                        has_intent_conflict: c.has_intent_conflict,
+                        phase: .Evicted,
+                        verify_green: false,
+                        repair_rounds: c.repair_rounds,
+                        was_evicted: true,
+                    },
+                    false,
+                ))
+            } else {
+                .None
+            }
+        }
+        .LandCard { .. } => {
+            if mt_can_land(m, night_shift, c) {
+                .Some((
+                    MtSimCard {
+                        has_redline: c.has_redline,
+                        touches_protected_boundary: c.touches_protected_boundary,
+                        has_intent_conflict: c.has_intent_conflict,
+                        phase: .Landed,
+                        verify_green: c.verify_green,
+                        repair_rounds: c.repair_rounds,
+                        was_evicted: c.was_evicted,
+                    },
+                    true,
+                ))
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+priv fn check_mt_card_invariants(night_shift: bool, snapshot_written: bool, c: MtSimCard, mut broken: Vec<verify.FailureId>) {
+    // Invariant (a): evicted bad card NEVER lands
+    if c.was_evicted && c.phase == .Landed {
+        broken.push(verify.FailureId.invariant(
+            "evicted_bad_card_never_lands",
+            verify.FailureKind.Custom("Evicted card transitioned into Landed"),
+        ))
+    }
+
+    // Invariant (b): Night Shift 4-guard invariant NEVER bypassed
+    if night_shift && c.phase == .Landed {
+        if c.has_redline || c.touches_protected_boundary || c.has_intent_conflict || !c.verify_green || !snapshot_written {
+            broken.push(verify.FailureId.invariant(
+                "night_shift_4guard_never_bypassed",
+                verify.FailureKind.Custom("Night Shift auto-landed a card violating the 4-guard invariant or missing rollback snapshot"),
+            ))
+        }
+    }
+
+    // Invariant (c): repair rounds NEVER exceed 2
+    if c.repair_rounds > 2u8 {
+        broken.push(verify.FailureId.invariant(
+            "repair_rounds_never_exceed_2",
+            verify.FailureKind.Custom("Auto-repair rounds exceeded hard cap of 2"),
+        ))
+    }
+}
+
+impl verify.Model<MtSimState, MtSimAction> for MergeTrainModel {
+    fn init(_m: Self, mut out: Vec<MtSimState>) {
+        // Explore all 16 combinations of (night_shift x redline x protected_boundary x intent_conflict)
+        // on c0 alongside a clean peer card c1 in the same Merge Train batch.
+        let bools: [bool; 2] = [false, true]
+        for ns in bools {
+            for rl in bools {
+                for pb in bools {
+                    for ic in bools {
+                        out.push(MtSimState {
+                            night_shift: ns,
+                            snapshot_written: false,
+                            c0: mt_card_init(rl, pb, ic),
+                            c1: mt_card_init(false, false, false),
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    fn actions(_m: Self, s: MtSimState, mut out: Vec<MtSimAction>) {
+        let idx: u8 = 0u8
+        while idx < 2u8 {
+            let c = mt_get(s, idx)
+            match c.phase {
+                .Queued => out.push(.StartVerify { card: idx })
+                .Verifying => {
+                    if c.has_intent_conflict {
+                        out.push(.PauseIntentConflict { card: idx })
+                    }
+                    out.push(.VerifyPass { card: idx })
+                    out.push(.VerifyFailAttemptRepair { card: idx })
+                    out.push(.VerifyFailEvict { card: idx })
+                    out.push(.LandCard { card: idx })
+                }
+                .Repairing => {
+                    out.push(.VerifyPass { card: idx })
+                    out.push(.VerifyFailAttemptRepair { card: idx })
+                    out.push(.VerifyFailEvict { card: idx })
+                    out.push(.LandCard { card: idx })
+                }
+                .ConflictPaused => {
+                    out.push(.EvictConflicted { card: idx })
+                    out.push(.LandCard { card: idx })
+                }
+                .Verified => {
+                    out.push(.LandCard { card: idx })
+                }
+                .Evicted => {
+                    out.push(.LandCard { card: idx })
+                }
+                .Landed => {}
+            }
+            idx += 1u8
+        }
+    }
+
+    fn step(m: Self, s: MtSimState, a: MtSimAction) -> Option<MtSimState> {
+        let card_idx = match a {
+            .StartVerify { card }
+            | .VerifyPass { card }
+            | .VerifyFailAttemptRepair { card }
+            | .VerifyFailEvict { card }
+            | .PauseIntentConflict { card }
+            | .EvictConflicted { card }
+            | .LandCard { card } => card
+        }
+        let cur = mt_get(s, card_idx)
+        if mt_step_card(m, s.night_shift, cur, a) is .Some((next, wrote_snap)) {
+            .Some(mt_set(s, card_idx, next, s.snapshot_written || wrote_snap))
+        } else {
+            .None
+        }
+    }
+
+    fn check(_m: Self, s: MtSimState, mut broken: Vec<verify.FailureId>) {
+        check_mt_card_invariants(s.night_shift, s.snapshot_written, s.c0, mut broken)
+        check_mt_card_invariants(s.night_shift, s.snapshot_written, s.c1, mut broken)
+    }
+}
+
+impl verify.Named<MtSimAction> for MergeTrainModel {
+    fn action_name(_m: Self, a: MtSimAction) -> str {
+        match a {
+            .StartVerify { card } => "StartVerify($card)"
+            .VerifyPass { card } => "VerifyPass($card)"
+            .VerifyFailAttemptRepair { card } => "VerifyFailAttemptRepair($card)"
+            .VerifyFailEvict { card } => "VerifyFailEvict($card)"
+            .PauseIntentConflict { card } => "PauseIntentConflict($card)"
+            .EvictConflicted { card } => "EvictConflicted($card)"
+            .LandCard { card } => "LandCard($card)"
+        }
+    }
+}
+
+fn clean_merge_train_model() -> MergeTrainModel {
+    MergeTrainModel {
+        mutant_drop_evicted_land_guard: false,
+        mutant_drop_night_shift_redline_guard: false,
+        mutant_drop_night_shift_boundary_guard: false,
+        mutant_drop_night_shift_conflict_guard: false,
+        mutant_drop_night_shift_verify_guard: false,
+        mutant_drop_repair_round_cap: false,
+    }
+}
+
+test "v4 merge train formal proof exhausted bfs" {
+    let model = clean_merge_train_model()
+    let explored = verify.spec(move model).try_explore(verify.ExploreOptions {
+        name: "v4_merge_train_safety_invariants",
+    })
+    assert explored.space.is_exhausted()
+    match explored.verdict {
+        .Proved { stats } => {
+            match stats {
+                .Graph { states, edges, depth, .. } => {
+                    dbg("V4 MERGE TRAIN PROVED: states=$states edges=$edges depth=$depth exhausted=true")
+                    assert states > 0u64
+                    assert edges > 0u64
+                }
+                _ => assert false
+            }
+        }
+        _ => {
+            explored.verdict.assert_proved()
+        }
+    }
+}
+
+test "v4 merge train mutation gate catches evicted card landing" {
+    let mutant = clean_merge_train_model()
+    mutant.mutant_drop_evicted_land_guard = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_evicted_land_guard",
+    })
+    let bv = verify.breaks(
+        "drop_evicted_card_landing_guard",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("evicted_bad_card_never_lands") },
+    )
+    dbg("V4 BREAKS (evicted_land): ${bv.render()}")
+    bv.assert_caught()
+}
+
+test "v4 merge train mutation gate catches night shift redline guard bypass" {
+    let mutant = clean_merge_train_model()
+    mutant.mutant_drop_night_shift_redline_guard = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_night_shift_redline_guard",
+    })
+    let bv = verify.breaks(
+        "drop_night_shift_redline_guard",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("night_shift_4guard_never_bypassed") },
+    )
+    dbg("V4 BREAKS (ns_redline): ${bv.render()}")
+    bv.assert_caught()
+}
+
+test "v4 merge train mutation gate catches night shift protected boundary guard bypass" {
+    let mutant = clean_merge_train_model()
+    mutant.mutant_drop_night_shift_boundary_guard = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_night_shift_boundary_guard",
+    })
+    let bv = verify.breaks(
+        "drop_night_shift_boundary_guard",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("night_shift_4guard_never_bypassed") },
+    )
+    dbg("V4 BREAKS (ns_boundary): ${bv.render()}")
+    bv.assert_caught()
+}
+
+test "v4 merge train mutation gate catches night shift intent conflict guard bypass" {
+    let mutant = clean_merge_train_model()
+    mutant.mutant_drop_night_shift_conflict_guard = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_night_shift_conflict_guard",
+    })
+    let bv = verify.breaks(
+        "drop_night_shift_conflict_guard",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("night_shift_4guard_never_bypassed") },
+    )
+    dbg("V4 BREAKS (ns_conflict): ${bv.render()}")
+    bv.assert_caught()
+}
+
+test "v4 merge train mutation gate catches night shift verify green guard bypass" {
+    let mutant = clean_merge_train_model()
+    mutant.mutant_drop_night_shift_verify_guard = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_night_shift_verify_guard",
+    })
+    let bv = verify.breaks(
+        "drop_night_shift_verify_guard",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("night_shift_4guard_never_bypassed") },
+    )
+    dbg("V4 BREAKS (ns_verify): ${bv.render()}")
+    bv.assert_caught()
+}
+
+test "v4 merge train mutation gate catches repair round cap bypass" {
+    let mutant = clean_merge_train_model()
+    mutant.mutant_drop_repair_round_cap = true
+    let explored = verify.spec(move mutant).try_explore(verify.ExploreOptions {
+        name: "mutant_drop_repair_round_cap",
+    })
+    let bv = verify.breaks(
+        "drop_repair_round_cap_of_2",
+        explored.verdict,
+        verify.BreakOptions { op: .Some("repair_rounds_never_exceed_2") },
+    )
+    dbg("V4 BREAKS (repair_cap): ${bv.render()}")
+    bv.assert_caught()
+}

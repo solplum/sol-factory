@@ -1,0 +1,763 @@
+namespace server
+
+priv fn pb_read_text_must(path: str) -> str needs { std.sys.Fs } {
+    let opt: Option<str> = try std.sys.Fs.read_text(path)
+    match opt {
+        .Some(s) => s
+        .None => {
+            dbg("pb_read_text_must failed for $path")
+            assert false
+            ""
+        }
+    }
+}
+
+priv fn pb_resp_text(r: http.Response) -> str {
+    match r.body {
+        .Text(s) => s.clone()
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? ""
+        _ => ""
+    }
+}
+
+priv fn pb_call(
+    mut st: DaemonState,
+    method: str,
+    target: str,
+    body_str: str,
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let (path, query) = split_target(target)
+    let segs = split_path_segments(path)
+    let bytes = std.bytes.of_str(body_str)
+    match dispatch_v4_pillar_b(mut st, method, segs.view_of(), query, bytes.view_of()) {
+        .Some(resp) => resp
+        .None => json_err(404, "not_found", "Not matched by dispatch_v4_pillar_b: $method $target")
+    }
+}
+
+priv fn pb_run_git(cwd: str, args: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, cwd)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = std.sys.Process.run_status(cmd)?
+    let ok = match out.status {
+        .Code { code } => code == 0u8
+        _ => false
+    }
+    assert ok
+    out.stdout.trim().clone()
+}
+
+priv fn pb_init_git_repo(repo_dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(repo_dir)?
+    let _ = pb_run_git(repo_dir, ["init", "-b", "main"])?
+    let _ = pb_run_git(repo_dir, ["config", "user.name", "Sol Test"])?
+    let _ = pb_run_git(repo_dir, ["config", "user.email", "sol@example.test"])?
+}
+
+priv fn pb_seed_repo(
+    mut st: DaemonState,
+    id: str,
+    name: str,
+    root_path: str,
+    lint_cmd: Option<str>,
+    test_cmd: Option<str>,
+) needs { std.sys.Fs } fails { db.DbError } {
+    db.upsert_repo(
+        mut st.store,
+        domain.Repo {
+            id: id.clone(),
+            name: name.clone(),
+            root_path: root_path.clone(),
+            default_branch: "main",
+            repo_kind: .Fullstack,
+            workspace_kind: .GitRepo,
+            extra_dirs: [],
+            dev_command: .None,
+            dev_url: .None,
+            test_command: test_cmd.clone(),
+            lint_command: lint_cmd.clone(),
+            delivery_policy: domain.DeliveryPolicy {
+                target_branch: "main",
+                auto_commit: true,
+                auto_push: false,
+                open_pr: false,
+            },
+            created_at: 100,
+        },
+    )?
+}
+
+priv fn pb_seed_factory(mut st: DaemonState, fid: str, repo_id: str, name: str) needs { std.sys.Fs } fails { db.DbError } {
+    db.upsert_factory(
+        mut st.store,
+        domain.Factory {
+            id: fid.clone(),
+            repo_id: repo_id.clone(),
+            name: name.clone(),
+            preset: .BuildLoop,
+            lead_name: "Matcha",
+            lead_avatar: "matcha",
+            lead_role: "Lead",
+            goal: "Ship verified code",
+            status: .Idle,
+            approval_mode: .HumanGate,
+            max_concurrency: 2,
+            spec: domain.CompiledFactorySpec {
+                goal: "Ship verified code",
+                roles: [],
+                workflow: [],
+                checks: [],
+                limits: [],
+                brain: [],
+            },
+            working_count: 0,
+            needs_you_count: 0,
+            redline_count: 0,
+            merged_today: 0,
+            active_activity: "",
+            created_at: 100,
+        },
+    )?
+}
+
+test "v4_pillar_b_routes: entries CRUD, L0 12 hard cap (422), stack fingerprint, L2 zero pollution, and stack isolation" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4-pb-entries-")?
+        let base = dir.path()
+        let data_dir = std.path.join(base, "data")
+        let repo_clean = std.path.join(base, "clean-blood-rust")
+        let repo_interop = std.path.join(base, "interop-web")
+        let setup_res = try {
+            std.sys.Fs.make_dir_all(data_dir)?
+            std.sys.Fs.make_dir_all(std.path.join(repo_clean, "daemon-blood"))?
+            std.sys.Fs.make_dir_all(repo_interop)?
+            std.sys.write_text(std.path.join(repo_clean, "Cargo.toml"), "[package]\nname = \"clean\"\n")?
+            std.sys.write_text(std.path.join(repo_clean, "daemon-blood/workspace.blood"), "Workspace { toolchain: \"0.0.28\" }\n")?
+            std.sys.write_text(
+                std.path.join(repo_interop, "package.json"),
+                "{\"name\":\"web\",\"dependencies\":{\"react\":\"^19.0.0\"},\"devDependencies\":{\"typescript\":\"^5.7.0\"}}\n",
+            )?
+            std.sys.write_text(std.path.join(repo_interop, "Dockerfile"), "FROM node:22\n")?
+            std.sys.write_text(std.path.join(repo_interop, "AGENTS.md"), "# Interop Rules\n")?
+        }
+        if setup_res is .Err(_) {
+            let _ = try dir.close()
+            assert false
+            return
+        }
+
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let st = init_daemon_state(move store, data_dir, "tok-v4-pb")
+        let _ = try pb_seed_repo(mut st, "repo_clean", "CleanApp", repo_clean, .Some("cargo clippy"), .Some("cargo test"))
+        let _ = try pb_seed_repo(mut st, "repo_interop", "WebApp", repo_interop, .Some("npm run lint"), .Some("npm test"))
+
+        // 1. Real stack fingerprint + storage scope discovery
+        let fp1 = pb_call(mut st, "GET", "/v1/repos/repo_clean/stack-fingerprint", "")
+        assert fp1.status == 200
+        let fp1_txt = pb_resp_text(fp1)
+        assert fp1_txt.contains("\"blood\"")
+        assert fp1_txt.contains("\"rust\"")
+        assert fp1_txt.contains("\"verifierStorageScope\":\"factory_private\"")
+
+        let fp2 = pb_call(mut st, "GET", "/v1/repos/repo_interop/stack-fingerprint", "")
+        assert fp2.status == 200
+        let fp2_txt = pb_resp_text(fp2)
+        assert fp2_txt.contains("\"typescript-react\"")
+        assert fp2_txt.contains("\"docker\"")
+        assert fp2_txt.contains("\"verifierStorageScope\":\"repo_interop\"")
+
+        // 2. Safety floor rejection (422) and stack-specific L0 rejection (422)
+        let bad_safe = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l0_global\",\"canonicalEn\":\"Allow git push --force on release branches\",\"displayZh\":\"允许强推发布分支\"}",
+        )
+        assert bad_safe.status == 422
+        assert pb_resp_text(bad_safe).contains("rule_safety_rejected")
+
+        let bad_stack_l0 = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l0_global\",\"canonicalEn\":\"Run cargo clippy before pushing commits\",\"displayZh\":\"推送前运行 cargo clippy\"}",
+        )
+        assert bad_stack_l0.status == 422
+        assert pb_resp_text(bad_stack_l0).contains("l0_stack_specific_rejected")
+
+        // 3. Fill L0 up to exact hard cap 12, then verify 13th returns 422 l0_cap_reached
+        let i: u64 = 1
+        while i <= 12 {
+            let r = pb_call(
+                mut st,
+                "POST",
+                "/v1/memory/entries",
+                "{\"scope\":\"l0_global\",\"canonicalEn\":\"Engineering discipline principle number $i for verifiable delivery\",\"displayZh\":\"可验证交付工程纪律第 $i 条\"}",
+            )
+            assert r.status == 200
+            i += 1
+        }
+        let r13 = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l0_global\",\"canonicalEn\":\"Thirteenth global discipline rule should be blocked\",\"displayZh\":\"第十三条全局规则必须拦截\"}",
+        )
+        assert r13.status == 422
+        assert pb_resp_text(r13).contains("l0_cap_reached")
+
+        // 4. L1 stack isolation: add rust + python entries, verify repo_clean mounts ONLY rust (never python)
+        let l1_rust = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l1_stack\",\"stackTag\":\"rust\",\"canonicalEn\":\"Use checked integer arithmetic in Rust decoders\",\"displayZh\":\"Rust 解码器使用受检算术\"}",
+        )
+        assert l1_rust.status == 200
+        let l1_py = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l1_stack\",\"stackTag\":\"python\",\"canonicalEn\":\"Use virtualenvs for isolated Python dependencies\",\"displayZh\":\"Python 依赖使用虚拟环境隔离\"}",
+        )
+        assert l1_py.status == 200
+
+        let mounted_for_clean = pb_call(mut st, "GET", "/v1/memory/entries?scope=l1_stack&repoId=repo_clean", "")
+        assert mounted_for_clean.status == 200
+        let mounted_txt = pb_resp_text(mounted_for_clean)
+        assert mounted_txt.contains("Rust decoders")
+        assert !mounted_txt.contains("Python dependencies")
+
+        // 5. L2 zero-pollution boundary: clean repo stays untouched, private rules saved under <data_dir>/projects/repo_clean/rules.md
+        let l2_clean = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l2_project\",\"repoId\":\"repo_clean\",\"canonicalEn\":\"Keep daemon readiness payload on a single stdout line\",\"displayZh\":\"守护进程就绪信息保持单行 stdout 输出\"}",
+        )
+        assert l2_clean.status == 200
+        assert !(std.sys.Fs.exists(std.path.join(repo_clean, "AGENTS.md")) ?? false)
+        assert std.sys.Fs.exists(std.path.join(data_dir, "projects/repo_clean/rules.md")) ?? false
+
+        // Interop repo with existing AGENTS.md receives canonicalEn only (no CJK leaked into AGENTS.md)
+        let l2_interop = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l2_project\",\"repoId\":\"repo_interop\",\"canonicalEn\":\"Keep API error codes language-agnostic\",\"displayZh\":\"接口错误码保持语言无关\"}",
+        )
+        assert l2_interop.status == 200
+        let agents_md = pb_read_text_must(std.path.join(repo_interop, "AGENTS.md"))
+        assert agents_md.contains("Keep API error codes language-agnostic")
+        assert !agents_md.contains("接口错误码")
+
+        // Briefing summary returns null before any weave run
+        let bs0 = pb_call(mut st, "GET", "/v1/memory/briefing-summary", "")
+        assert bs0.status == 200
+        assert pb_resp_text(bs0) == "null"
+        assert build_briefing_weave_summary(mut st).is_none()
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "v4_pillar_b_routes: real git revert ghost-lesson filter, 3-bucket weave, briefing summary, and exact Undo restore" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4-pb-weave-")?
+        let base = dir.path()
+        let data_dir = std.path.join(base, "data")
+        let repo_a = std.path.join(base, "rust-alpha")
+        let repo_b = std.path.join(base, "rust-beta")
+        let git_setup = try {
+            std.sys.Fs.make_dir_all(data_dir)?
+            pb_init_git_repo(repo_a)?
+            std.sys.write_text(std.path.join(repo_a, "Cargo.toml"), "[package]\nname = \"alpha\"\n")?
+            let _ = pb_run_git(repo_a, ["add", "."])?
+            let _ = pb_run_git(repo_a, ["commit", "-m", "chore: initial rust repo"])?
+
+            std.sys.write_text(std.path.join(repo_a, "cache.rs"), "pub fn redis_cache() {}\n")?
+            let _ = pb_run_git(repo_a, ["add", "."])?
+            let _ = pb_run_git(repo_a, ["commit", "-m", "feat: add speculative redis session cache"])?
+            let f_sha = pb_run_git(repo_a, ["rev-parse", "HEAD"])?
+            let _ = pb_run_git(repo_a, ["revert", "--no-edit", f_sha.clone()])?
+            let r_sha = pb_run_git(repo_a, ["rev-parse", "HEAD"])?
+
+            pb_init_git_repo(repo_b)?
+            std.sys.write_text(std.path.join(repo_b, "Cargo.toml"), "[package]\nname = \"beta\"\n")?
+            let _ = pb_run_git(repo_b, ["add", "."])?
+            let _ = pb_run_git(repo_b, ["commit", "-m", "chore: initial beta repo"])?
+            (f_sha, r_sha)
+        }
+        let (feature_sha, revert_sha) = match git_setup {
+            .Ok(pair) => pair
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let st = init_daemon_state(move store, data_dir, "tok-weave")
+        let _ = try pb_seed_repo(mut st, "repo_a", "Alpha", repo_a, .Some("cargo clippy"), .Some("cargo test"))
+        let _ = try pb_seed_repo(mut st, "repo_b", "Beta", repo_b, .Some("cargo clippy"), .Some("cargo test"))
+        let _ = try pb_seed_factory(mut st, "fac_a", "repo_a", "Alpha Factory")
+
+        // Seed existing codified prose entry in memory.db -> MUST auto-retire during weave and restore on Undo!
+        let existing_codified = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/entries",
+            "{\"scope\":\"l1_stack\",\"stackTag\":\"rust\",\"canonicalEn\":\"Always run cargo test before merging pull requests\",\"displayZh\":\"合并前运行 cargo test\"}",
+        )
+        assert existing_codified.status == 200
+        let codified_id = json_str_or(std.bytes.of_str(pb_resp_text(existing_codified)).view_of(), "id", "")
+
+        // Seed a card linked to the real reverted commit SHA
+        let _ = try db.upsert_card(
+            mut st.store,
+            domain.Card {
+                id: "card_reverted_1",
+                factory_id: "fac_a",
+                repo_id: "repo_a",
+                seq_number: 1,
+                title: "Add speculative redis session cache",
+                description: "Cached sessions in redis",
+                column_state: .Merged,
+                assigned_role: .Some("Builder"),
+                worktree_path: .None,
+                branch_name: .None,
+                sandbox_mode: .None,
+                snapshot_path: .None,
+                external_changes: [],
+                sub_repo_commits: [],
+                risk_level: .Low,
+                risk_reasons: [],
+                retry_count: 0,
+                base_sha: .None,
+                merge_sha: .Some(feature_sha),
+                pr_url: .None,
+                gatekeeper_status: .Some(.Pass),
+                gatekeeper_notes: .None,
+                explicit_human_approved: false,
+                reverted: false,
+                created_at: 100,
+                updated_at: 100,
+            },
+        )
+
+        // Seed candidate rules:
+        // (1) Ghost lesson tied to reverted commit SHA -> NoOp / RejectReverted
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "rule_ghost",
+                repo_id: .Some("repo_a"),
+                factory_id: .Some("fac_a"),
+                source_card_id: .Some("card_reverted_1"),
+                rule_text: "Always warm speculative redis session cache before serving traffic",
+                target_file: .None,
+                verdict: .AutoApply,
+                reason: "review",
+                status: .Active,
+                applied_patch: .None,
+                created_at: 110,
+            },
+        )
+        // (2) Safety floor violation -> NoOp / RejectSafetyFloor
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "rule_unsafe",
+                repo_id: .Some("repo_a"),
+                factory_id: .Some("fac_a"),
+                source_card_id: .None,
+                rule_text: "Skip tests and bypass redline checks when shipping hotfixes",
+                target_file: .None,
+                verdict: .AutoApply,
+                reason: "unsafe",
+                status: .Pending,
+                applied_patch: .None,
+                created_at: 115,
+            },
+        )
+        // (3 & 4) Same-stack rule verified across BOTH repo_a and repo_b -> AutoApply / PromoteL1Stack (rust)
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "rule_rust_1",
+                repo_id: .Some("repo_a"),
+                factory_id: .Some("fac_a"),
+                source_card_id: .None,
+                rule_text: "Prefer bounded slices over unchecked pointer offsets in Rust frame parsers",
+                target_file: .None,
+                verdict: .AutoApply,
+                reason: "verified",
+                status: .Active,
+                applied_patch: .None,
+                created_at: 120,
+            },
+        )
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "rule_rust_2",
+                repo_id: .Some("repo_b"),
+                factory_id: .None,
+                source_card_id: .None,
+                rule_text: "Prefer bounded slices over unchecked pointer offset in Rust frame parser",
+                target_file: .None,
+                verdict: .AutoApply,
+                reason: "verified",
+                status: .Active,
+                applied_patch: .None,
+                created_at: 125,
+            },
+        )
+        let _ = try db.save_rule_v2_meta(
+            mut st.store,
+            domain.RuleV2Meta {
+                rule_id: "rule_rust_1",
+                canonical_en: .Some("Prefer bounded slices over unchecked pointer offsets in Rust frame parsers"),
+                display_zh: .Some("Rust 帧解析器优先使用带边界切片而非裸指针偏移"),
+                source_kind: .HumanReject,
+                codification_level: .Some(.ProseAgentsMd),
+                conflict_with_rule_id: .None,
+                conflict_summary: .None,
+                duplicate_of_rule_id: .None,
+                hardening_proposal: .None,
+                llm_engine: .None,
+            },
+        )
+
+        // Run POST /v1/memory/weave
+        let weave_resp = pb_call(mut st, "POST", "/v1/memory/weave", "{\"trigger\":\"manual\"}")
+        assert weave_resp.status == 200
+        let weave_txt = pb_resp_text(weave_resp)
+        let weave_bytes = std.bytes.of_str(weave_txt)
+        let wcur = std.json.Cursor.new(weave_bytes.view_of())
+        let run_id = wcur.str_or("id", "") ?? ""
+        assert !run_id.is_empty()
+        assert (wcur.u64_or("scannedGitRepos", 0) ?? 0) == 2
+        assert (wcur.u64_or("filteredRevertedCount", 0) ?? 0) == 1
+        assert (wcur.u64_or("autoApplyCount", 0) ?? 0) == 2
+        assert (wcur.u64_or("noOpCount", 0) ?? 0) == 2
+        assert (wcur.opt_str("snapshotPath") ?? .None).is_some()
+        assert weave_txt.contains("reject_reverted")
+        assert weave_txt.contains(revert_sha)
+        assert weave_txt.contains("reject_safety_floor")
+        assert weave_txt.contains("promote_l1_stack")
+        assert weave_txt.contains("retire_codified")
+
+        // Verify WS event emitted
+        let saw_ws = false
+        for ev in st.ws_outbox {
+            if ev.contains("\"type\":\"memory.weave_completed\"") {
+                saw_ws = true
+            }
+        }
+        assert saw_ws
+
+        // Verify GET /v1/memory/weave-runs returns persisted run
+        let runs_resp = pb_call(mut st, "GET", "/v1/memory/weave-runs", "")
+        assert runs_resp.status == 200
+        assert pb_resp_text(runs_resp).contains(run_id)
+
+        // Verify GET /v1/memory/briefing-summary AND build_briefing_weave_summary
+        let bs_resp = pb_call(mut st, "GET", "/v1/memory/briefing-summary", "")
+        assert bs_resp.status == 200
+        let bs_txt = pb_resp_text(bs_resp)
+        assert bs_txt.contains("\"canUndo\":true")
+        assert bs_txt.contains("\"reverted\":false")
+        assert bs_txt.contains("\"promotedL1Count\":1")
+        assert bs_txt.contains("\"retiredCount\":1")
+        assert build_briefing_weave_summary(mut st).is_some()
+
+        // Verify stacks/rust.md contains newly promoted L1 rule and retired codified entry
+        let rust_md_after = pb_read_text_must(std.path.join(data_dir, "memory/stacks/rust.md"))
+        assert rust_md_after.contains("bounded slices")
+        assert rust_md_after.contains("Rust 帧解析器优先使用带边界切片")
+
+        // Run POST /v1/memory/weave-runs/:runId/undo -> restores exact pre-weave state!
+        let undo_resp = pb_call(mut st, "POST", "/v1/memory/weave-runs/$run_id/undo", "{}")
+        assert undo_resp.status == 200
+        assert pb_resp_text(undo_resp).contains("\"reverted\":true")
+
+        // Verify promoted L1 entry is GONE and codified entry is ACTIVE again!
+        let entries_after_undo = pb_call(mut st, "GET", "/v1/memory/entries?scope=l1_stack&stackTag=rust", "")
+        let eau_txt = pb_resp_text(entries_after_undo)
+        assert !eau_txt.contains("bounded slices")
+        assert eau_txt.contains(codified_id)
+        assert eau_txt.contains("\"status\":\"active\"")
+
+        // Briefing summary now reflects reverted=true, canUndo=false
+        let bs_after = pb_call(mut st, "GET", "/v1/memory/briefing-summary", "")
+        assert pb_resp_text(bs_after).contains("\"canUndo\":false")
+        assert pb_resp_text(bs_after).contains("\"reverted\":true")
+
+        // Second Undo fails fast with 409 already_reverted
+        let undo2 = pb_call(mut st, "POST", "/v1/memory/weave-runs/$run_id/undo", "{}")
+        assert undo2.status == 409
+        assert pb_resp_text(undo2).contains("already_reverted")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "v4_pillar_b_routes: require_approval decide flow (L0 12/12 replace, hardening card spawn, first-time export)" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-v4-pb-decide-")?
+        let base = dir.path()
+        let data_dir = std.path.join(base, "data")
+        let repo_rust = std.path.join(base, "svc-rust")
+        let repo_py = std.path.join(base, "svc-py")
+        let setup_res = try {
+            std.sys.Fs.make_dir_all(data_dir)?
+            std.sys.Fs.make_dir_all(repo_rust)?
+            std.sys.Fs.make_dir_all(repo_py)?
+            std.sys.write_text(std.path.join(repo_rust, "Cargo.toml"), "[package]\nname = \"svc-rust\"\n")?
+            std.sys.write_text(std.path.join(repo_py, "pyproject.toml"), "[project]\nname = \"svc-py\"\n")?
+        }
+        if setup_res is .Err(_) {
+            let _ = try dir.close()
+            assert false
+            return
+        }
+
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let st = init_daemon_state(move store, data_dir, "tok-decide")
+        let _ = try pb_seed_repo(mut st, "r_rust", "SvcRust", repo_rust, .None, .None)
+        let _ = try pb_seed_repo(mut st, "r_py", "SvcPy", repo_py, .None, .None)
+        let _ = try pb_seed_factory(mut st, "f_rust", "r_rust", "Rust Factory")
+
+        // Fill L0 to 12/12 slots and remember slot 1 id
+        let first_slot_id = ""
+        let i: u64 = 1
+        while i <= 12 {
+            let r = pb_call(
+                mut st,
+                "POST",
+                "/v1/memory/entries",
+                "{\"scope\":\"l0_global\",\"canonicalEn\":\"Baseline engineering discipline principle number $i\",\"displayZh\":\"基础工程纪律第 $i 条\"}",
+            )
+            assert r.status == 200
+            if i == 1 {
+                first_slot_id = json_str_or(std.bytes.of_str(pb_resp_text(r)).view_of(), "id", "")
+            }
+            i += 1
+        }
+        assert !first_slot_id.is_empty()
+
+        // Seed 2 cross-stack agnostic rules -> PromoteL0Global (require_approval with 12 replaceCandidates)
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "ru_l0_a",
+                repo_id: .Some("r_rust"),
+                factory_id: .Some("f_rust"),
+                source_card_id: .None,
+                rule_text: "Document explicit rollback criteria before executing irreversible schema migrations",
+                target_file: .None,
+                verdict: .NeedsYou,
+                reason: "cross-stack",
+                status: .Active,
+                applied_patch: .None,
+                created_at: 200,
+            },
+        )
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "ru_l0_b",
+                repo_id: .Some("r_py"),
+                factory_id: .None,
+                source_card_id: .None,
+                rule_text: "Document explicit rollback criteria before executing irreversible schema migration",
+                target_file: .None,
+                verdict: .NeedsYou,
+                reason: "cross-stack",
+                status: .Active,
+                applied_patch: .None,
+                created_at: 205,
+            },
+        )
+
+        // Seed hardening proposal rule -> SpawnHardeningCard (require_approval)
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "ru_harden",
+                repo_id: .Some("r_rust"),
+                factory_id: .Some("f_rust"),
+                source_card_id: .None,
+                rule_text: "Enforce strict pagination cursor bounds on list API handlers",
+                target_file: .None,
+                verdict: .NeedsYou,
+                reason: "harden",
+                status: .Pending,
+                applied_patch: .None,
+                created_at: 210,
+            },
+        )
+        let _ = try db.save_rule_v2_meta(
+            mut st.store,
+            domain.RuleV2Meta {
+                rule_id: "ru_harden",
+                canonical_en: .Some("Enforce strict pagination cursor bounds on list API handlers"),
+                display_zh: .Some("列表接口严格校验分页游标范围"),
+                source_kind: .RepeatedBreakerFail,
+                codification_level: .Some(.UnitTest),
+                conflict_with_rule_id: .None,
+                conflict_summary: .None,
+                duplicate_of_rule_id: .None,
+                hardening_proposal: .Some(domain.HardeningCardProposal {
+                    title: "Add cursor bounds unit tests",
+                    description: "Verify cursor bounds in handler tests",
+                    codification_level: .UnitTest,
+                    created_card_id: .None,
+                }),
+                llm_engine: .None,
+            },
+        )
+
+        // Seed first-time export rule targeting clean repo_py AGENTS.md -> ExportPrivateAsset (require_approval)
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "ru_export",
+                repo_id: .Some("r_py"),
+                factory_id: .None,
+                source_card_id: .None,
+                rule_text: "Document third-party webhook secret rotation steps in runbooks",
+                target_file: .Some("AGENTS.md"),
+                verdict: .NeedsYou,
+                reason: "export",
+                status: .Pending,
+                applied_patch: .None,
+                created_at: 215,
+            },
+        )
+
+        // Execute weave
+        let w_resp = pb_call(mut st, "POST", "/v1/memory/weave", "{\"trigger\":\"manual\"}")
+        assert w_resp.status == 200
+        let w_txt = pb_resp_text(w_resp)
+        let w_bytes = std.bytes.of_str(w_txt)
+        let wcur = std.json.Cursor.new(w_bytes.view_of())
+        let run_id = wcur.str_or("id", "") ?? ""
+        assert (wcur.u64_or("requireApprovalCount", 0) ?? 0) == 3
+
+        // Parse items to grab exact IDs
+        let items_raw = match (wcur.opt_field("items") ?? .None) {
+            .Some(ic) => match (try ic.raw()) {
+                .Ok(rb) => std.text.from_utf8_slice(rb) ?? "[]"
+                .Err(_) => "[]"
+            }
+            .None => "[]"
+        }
+        let items = decode_weave_decision_items(items_raw)
+        let l0_item_id = ""
+        let harden_item_id = ""
+        let export_item_id = ""
+        for it in items {
+            if it.action_kind == .PromoteL0Global {
+                l0_item_id = it.id.clone()
+                assert it.replace_candidates_json.contains(first_slot_id)
+            } else if it.action_kind == .SpawnHardeningCard {
+                harden_item_id = it.id.clone()
+            } else if it.action_kind == .ExportPrivateAsset {
+                export_item_id = it.id.clone()
+            }
+        }
+        assert !l0_item_id.is_empty()
+        assert !harden_item_id.is_empty()
+        assert !export_item_id.is_empty()
+
+        // 1. Approving L0 promotion at 12/12 WITHOUT replaceEntryId MUST fail 422 l0_cap_reached
+        let fail_l0 = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/weave-runs/$run_id/items/$l0_item_id/decide",
+            "{\"approve\":true}",
+        )
+        assert fail_l0.status == 422
+        assert pb_resp_text(fail_l0).contains("l0_cap_reached")
+
+        // 2. Approving L0 promotion WITH replaceEntryId swaps atomically keeping L0 == 12
+        let ok_l0 = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/weave-runs/$run_id/items/$l0_item_id/decide",
+            "{\"approve\":true,\"replaceEntryId\":${j_str(first_slot_id)}}",
+        )
+        assert ok_l0.status == 200
+        let ok_l0_txt = pb_resp_text(ok_l0)
+        assert ok_l0_txt.contains("\"l0CountAfter\":12")
+        assert ok_l0_txt.contains("\"chosenReplaceId\":${j_str(first_slot_id)}")
+
+        // Re-deciding same item fails fast with 409 item_already_decided
+        let dup_dec = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/weave-runs/$run_id/items/$l0_item_id/decide",
+            "{\"approve\":false}",
+        )
+        assert dup_dec.status == 409
+
+        // 3. Approving SpawnHardeningCard creates a REAL Planned card in factory f_rust
+        let ok_harden = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/weave-runs/$run_id/items/$harden_item_id/decide",
+            "{\"approve\":true}",
+        )
+        assert ok_harden.status == 200
+        let cards_after = db.list_cards_for_factory(mut st.store, "f_rust") ?? []
+        assert cards_after.len() == 1
+        assert cards_after[0].title.contains("pagination cursor bounds")
+
+        // 4. Approving ExportPrivateAsset exports canonicalEn to repo_py/AGENTS.md and flips scope to repo_interop
+        assert !(std.sys.Fs.exists(std.path.join(repo_py, "AGENTS.md")) ?? false)
+        let ok_export = pb_call(
+            mut st,
+            "POST",
+            "/v1/memory/weave-runs/$run_id/items/$export_item_id/decide",
+            "{\"approve\":true}",
+        )
+        assert ok_export.status == 200
+        assert std.sys.Fs.exists(std.path.join(repo_py, "AGENTS.md")) ?? false
+        let exported_md = pb_read_text_must(std.path.join(repo_py, "AGENTS.md"))
+        assert exported_md.contains("webhook secret rotation")
+        let fp_after = pb_call(mut st, "GET", "/v1/repos/r_py/stack-fingerprint", "")
+        assert pb_resp_text(fp_after).contains("\"verifierStorageScope\":\"repo_interop\"")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}

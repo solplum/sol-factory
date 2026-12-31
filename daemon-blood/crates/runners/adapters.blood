@@ -10,9 +10,97 @@ pub struct AdapterSpec {
     pub transport: str
 }
 
+priv fn is_valid_cli_effort(effort: str) -> bool {
+    match std.text.ascii_lower_str(effort.trim()) {
+        "low" | "medium" | "high" | "xhigh" => true
+        _ => false
+    }
+}
+
+/// Maps 3-tier rigor to CLI reasoning effort:
+/// - fast -> low / medium (Codex uses medium for Astra Medium; Antigravity/Claude use low or medium)
+/// - standard -> high
+/// - rigorous -> xhigh / high (Carbon caps at high; Codex/Neon/Helium/Claude support xhigh)
+pub fn effort_for_rigor(rigor: domain.RigorTier, engine: str, model: str) -> str {
+    let eng_l = std.text.ascii_lower_str(engine.trim())
+    let mod_l = std.text.ascii_lower_str(model.trim())
+    match rigor {
+        .Fast => {
+            if eng_l == "codex" {
+                "medium"
+            } else if mod_l.contains("-medium") {
+                "medium"
+            } else {
+                "low"
+            }
+        }
+        .Standard => "high"
+        .Rigorous => {
+            if (eng_l == "agy_headless" || eng_l == "agy_acp") && mod_l.contains("carbon") {
+                "high"
+            } else {
+                "xhigh"
+            }
+        }
+    }
+}
+
+priv fn upsert_env_pair(mut pairs: Vec<(str, str)>, key: str, val: str) {
+    for i in 0..pairs.len() {
+        if pairs[i].0 == key {
+            pairs[i] = (key.clone(), val.clone())
+            return
+        }
+    }
+    pairs.push((key.clone(), val.clone()))
+}
+
+priv fn push_unique_str(mut xs: Vec<str>, val: str) {
+    for i in 0..xs.len() {
+        if xs[i] == val {
+            return
+        }
+    }
+    xs.push(val.clone())
+}
+
+/// Injects HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY into an AdapterSpec
+/// without touching any ANTHROPIC_* variables (preserving cc-switch passthrough).
+pub fn apply_proxy_env_to_spec(mut spec: AdapterSpec, proxy: domain.ProxyConfig) {
+    let (set_vars, unset_vars) = proxy_env_overlay(proxy)
+    for pair in set_vars {
+        upsert_env_pair(mut spec.env_set, pair.0, pair.1)
+    }
+    for key in unset_vars {
+        push_unique_str(mut spec.env_unset, key)
+    }
+}
+
 // 1a. Antigravity CLI — ACP stdio JSON-RPC server (unmodified official binary)
-pub fn build_agy_acp_spec(binary: str, cwd: str, add_dirs: Vec<str>) -> AdapterSpec {
+// Verified empirically: global `--model` and `--effort` flags precede the `acp` subcommand.
+pub fn build_agy_acp_spec_v4(
+    binary: str,
+    cwd: str,
+    add_dirs: Vec<str>,
+    model: Option<str>,
+    effort: Option<str>,
+    proxy: Option<domain.ProxyConfig>,
+) -> AdapterSpec {
     let args: Vec<str> = []
+    if model is .Some(m) {
+        let tm = m.trim()
+        if !tm.is_empty() && tm != "default" {
+            args.push("--model")
+            args.push(tm.clone())
+        }
+    }
+    if effort is .Some(e) {
+        let te = std.text.ascii_lower_str(e.trim())
+        if is_valid_cli_effort(te) {
+            args.push("--effort")
+            args.push(te)
+        }
+    }
     args.push("acp")
     args.push("--stdio")
     args.push("--process-per-session")
@@ -20,7 +108,7 @@ pub fn build_agy_acp_spec(binary: str, cwd: str, add_dirs: Vec<str>) -> AdapterS
         args.push("--add-dir")
         args.push(add_dirs[i].clone())
     }
-    AdapterSpec {
+    let spec = AdapterSpec {
         engine: .AgyAcp
         program: binary.clone()
         args
@@ -29,16 +117,45 @@ pub fn build_agy_acp_spec(binary: str, cwd: str, add_dirs: Vec<str>) -> AdapterS
         env_unset: []
         transport: "jsonrpc_stdio"
     }
+    if proxy is .Some(p) {
+        apply_proxy_env_to_spec(mut spec, p)
+    }
+    spec
 }
 
-// 1b. Antigravity CLI — headless stream-json mode (unmodified official binary)
-pub fn build_agy_headless_spec(binary: str, cwd: str, prompt: str) -> AdapterSpec {
+pub fn build_agy_acp_spec(binary: str, cwd: str, add_dirs: Vec<str>) -> AdapterSpec {
+    build_agy_acp_spec_v4(binary, cwd, add_dirs, .None, .None, .None)
+}
+
+// 1b. Antigravity CLI — headless stream-json mode with full --model & --effort passthrough
+pub fn build_agy_headless_spec_v4(
+    binary: str,
+    cwd: str,
+    prompt: str,
+    model: Option<str>,
+    effort: Option<str>,
+    proxy: Option<domain.ProxyConfig>,
+) -> AdapterSpec {
     let args: Vec<str> = []
     args.push("-p")
     args.push(prompt.clone())
     args.push("--output-format")
     args.push("stream-json")
-    AdapterSpec {
+    if model is .Some(m) {
+        let tm = m.trim()
+        if !tm.is_empty() && tm != "default" {
+            args.push("--model")
+            args.push(tm.clone())
+        }
+    }
+    if effort is .Some(e) {
+        let te = std.text.ascii_lower_str(e.trim())
+        if is_valid_cli_effort(te) {
+            args.push("--effort")
+            args.push(te)
+        }
+    }
+    let spec = AdapterSpec {
         engine: .AgyHeadless
         program: binary.clone()
         args
@@ -47,19 +164,53 @@ pub fn build_agy_headless_spec(binary: str, cwd: str, prompt: str) -> AdapterSpe
         env_unset: []
         transport: "stream_json"
     }
+    if proxy is .Some(p) {
+        apply_proxy_env_to_spec(mut spec, p)
+    }
+    spec
 }
 
-// 2a. OpenAI Codex CLI — exec JSON stream mode
-pub fn build_codex_exec_spec(binary: str, cwd: str, prompt: str, model: Option<str>, openai_api_key: Option<str>) -> AdapterSpec {
+pub fn build_agy_headless_spec(binary: str, cwd: str, prompt: str) -> AdapterSpec {
+    build_agy_headless_spec_v4(binary, cwd, prompt, .None, .None, .None)
+}
+
+// 2a. OpenAI Codex CLI — exec JSON stream mode with --model, --effort, optional --service-tier fast
+pub fn build_codex_exec_spec_v4(
+    binary: str,
+    cwd: str,
+    prompt: str,
+    model: Option<str>,
+    effort: Option<str>,
+    service_tier: Option<str>,
+    fast_tier_authorized: bool,
+    openai_api_key: Option<str>,
+    proxy: Option<domain.ProxyConfig>,
+) -> AdapterSpec {
     let args: Vec<str> = []
     args.push("exec")
     args.push("--json")
     args.push("--cd")
     args.push(cwd.clone())
     if model is .Some(m) {
-        if !m.trim().is_empty() && m != "default" {
+        let tm = m.trim()
+        if !tm.is_empty() && tm != "default" && tm != "codex-default" {
             args.push("--model")
-            args.push(m.clone())
+            args.push(tm.clone())
+        }
+    }
+    if effort is .Some(e) {
+        let te = std.text.ascii_lower_str(e.trim())
+        if is_valid_cli_effort(te) {
+            args.push("--effort")
+            args.push(te)
+        }
+    }
+    if fast_tier_authorized {
+        if service_tier is .Some(st) {
+            if std.text.ascii_lower_str(st.trim()) == "fast" {
+                args.push("--service-tier")
+                args.push("fast")
+            }
         }
     }
     args.push(prompt.clone())
@@ -69,7 +220,7 @@ pub fn build_codex_exec_spec(binary: str, cwd: str, prompt: str, model: Option<s
             env_set.push(("OPENAI_API_KEY", k.clone()))
         }
     }
-    AdapterSpec {
+    let spec = AdapterSpec {
         engine: .Codex
         program: binary.clone()
         args
@@ -78,10 +229,28 @@ pub fn build_codex_exec_spec(binary: str, cwd: str, prompt: str, model: Option<s
         env_unset: []
         transport: "jsonl"
     }
+    if proxy is .Some(p) {
+        apply_proxy_env_to_spec(mut spec, p)
+    }
+    spec
 }
 
-// 2b. OpenAI Codex CLI — review mode
-pub fn build_codex_review_spec(binary: str, cwd: str, base_branch: Option<str>, openai_api_key: Option<str>) -> AdapterSpec {
+pub fn build_codex_exec_spec(binary: str, cwd: str, prompt: str, model: Option<str>, openai_api_key: Option<str>) -> AdapterSpec {
+    build_codex_exec_spec_v4(binary, cwd, prompt, model, .None, .None, false, openai_api_key, .None)
+}
+
+// 2b. OpenAI Codex CLI — review mode with optional --model, --effort, --service-tier fast
+pub fn build_codex_review_spec_v4(
+    binary: str,
+    cwd: str,
+    base_branch: Option<str>,
+    model: Option<str>,
+    effort: Option<str>,
+    service_tier: Option<str>,
+    fast_tier_authorized: bool,
+    openai_api_key: Option<str>,
+    proxy: Option<domain.ProxyConfig>,
+) -> AdapterSpec {
     let args: Vec<str> = []
     args.push("exec")
     args.push("review")
@@ -92,13 +261,35 @@ pub fn build_codex_review_spec(binary: str, cwd: str, base_branch: Option<str>, 
             args.push(b.clone())
         }
     }
+    if model is .Some(m) {
+        let tm = m.trim()
+        if !tm.is_empty() && tm != "default" && tm != "codex-default" {
+            args.push("--model")
+            args.push(tm.clone())
+        }
+    }
+    if effort is .Some(e) {
+        let te = std.text.ascii_lower_str(e.trim())
+        if is_valid_cli_effort(te) {
+            args.push("--effort")
+            args.push(te)
+        }
+    }
+    if fast_tier_authorized {
+        if service_tier is .Some(st) {
+            if std.text.ascii_lower_str(st.trim()) == "fast" {
+                args.push("--service-tier")
+                args.push("fast")
+            }
+        }
+    }
     let env_set: Vec<(str, str)> = []
     if openai_api_key is .Some(k) {
         if !k.trim().is_empty() {
             env_set.push(("OPENAI_API_KEY", k.clone()))
         }
     }
-    AdapterSpec {
+    let spec = AdapterSpec {
         engine: .Codex
         program: binary.clone()
         args
@@ -107,24 +298,45 @@ pub fn build_codex_review_spec(binary: str, cwd: str, base_branch: Option<str>, 
         env_unset: []
         transport: "jsonl"
     }
+    if proxy is .Some(p) {
+        apply_proxy_env_to_spec(mut spec, p)
+    }
+    spec
 }
 
-// 3. Claude Code CLI — headless stream-json with strict budget cap and in-memory API key overlay.
-// Compliance guardrail: blocks unattended night shift when running on consumer login without ANTHROPIC_API_KEY.
-pub fn build_claude_spec(
+pub fn build_codex_review_spec(binary: str, cwd: str, base_branch: Option<str>, openai_api_key: Option<str>) -> AdapterSpec {
+    build_codex_review_spec_v4(binary, cwd, base_branch, .None, .None, .None, false, openai_api_key, .None)
+}
+
+// 3. Claude Code CLI — headless stream-json with --model, --effort, --max-budget-usd.
+// Compliance guardrail (V4):
+// - ONLY block Night Shift when endpoint is official Anthropic default (api.anthropic.com or unset)
+//   AND no API key is configured (true consumer OAuth).
+// - When cc-switch points to a third-party API endpoint, Night Shift IS allowed!
+// - When factory keychain ANTHROPIC_API_KEY is unset, NEVER set or unset any ANTHROPIC_* env vars
+//   so external env and ~/.claude/settings.json (cc-switch) pass through intact.
+pub fn build_claude_spec_v4(
     binary: str,
     cwd: str,
     prompt: str,
+    model: Option<str>,
+    effort: Option<str>,
     max_budget_usd: str,
     anthropic_api_key: Option<str>,
-    night_shift: bool
+    channel_info: Option<domain.ClaudeChannelInfo>,
+    night_shift: bool,
+    proxy: Option<domain.ProxyConfig>,
 ) -> AdapterSpec fails { RunnerError } {
     let key_present = match anthropic_api_key {
         .Some(k) => !k.trim().is_empty()
         .None => false
     }
-    if night_shift && !key_present {
-        fail make_error("Claude unattended Night Shift blocked: consumer CLI login without in-memory ANTHROPIC_API_KEY is not allowed. Configure an API key in Runtime Secrets.")
+    let channel_allows_night_shift = match channel_info {
+        .Some(ci) => ci.night_shift_allowed
+        .None => key_present
+    }
+    if night_shift && !key_present && !channel_allows_night_shift {
+        fail make_error("Claude unattended Night Shift blocked: official Anthropic consumer OAuth session without ANTHROPIC_API_KEY is not allowed. Configure an API key in Runtime Secrets or use a third-party API endpoint via cc-switch.")
     }
     let budget = if max_budget_usd.trim().is_empty() { "2.00" } else { max_budget_usd.trim() }
     let args: Vec<str> = []
@@ -132,17 +344,32 @@ pub fn build_claude_spec(
     args.push("--output-format")
     args.push("stream-json")
     args.push("--verbose")
+    if model is .Some(m) {
+        let tm = m.trim()
+        if !tm.is_empty() && tm != "default" {
+            args.push("--model")
+            args.push(tm.clone())
+        }
+    }
+    if effort is .Some(e) {
+        let te = std.text.ascii_lower_str(e.trim())
+        if is_valid_cli_effort(te) {
+            args.push("--effort")
+            args.push(te)
+        }
+    }
     args.push("--max-budget-usd")
     args.push(budget)
     args.push(prompt.clone())
 
+    // Strictly leave ANTHROPIC_* untouched when factory keychain key is unset!
     let env_set: Vec<(str, str)> = []
     if anthropic_api_key is .Some(k) {
         if !k.trim().is_empty() {
             env_set.push(("ANTHROPIC_API_KEY", k.clone()))
         }
     }
-    AdapterSpec {
+    let spec = AdapterSpec {
         engine: .Claude
         program: binary.clone()
         args
@@ -151,6 +378,21 @@ pub fn build_claude_spec(
         env_unset: []
         transport: "stream_json"
     }
+    if proxy is .Some(p) {
+        apply_proxy_env_to_spec(mut spec, p)
+    }
+    spec
+}
+
+pub fn build_claude_spec(
+    binary: str,
+    cwd: str,
+    prompt: str,
+    max_budget_usd: str,
+    anthropic_api_key: Option<str>,
+    night_shift: bool
+) -> AdapterSpec fails { RunnerError } {
+    build_claude_spec_v4(binary, cwd, prompt, .None, .None, max_budget_usd, anthropic_api_key, .None, night_shift, .None)?
 }
 
 // 4a. ZCode CLI — stdio app-server protocol
@@ -188,6 +430,113 @@ pub fn build_zcode_prompt_spec(binary: str, cwd: str, prompt: str) -> AdapterSpe
     }
 }
 
+/// V4 Fail-Fast adapter builder from a resolved route:
+/// - Validates binary presence, auth probe status, and model availability (never silently downgrades!).
+/// - Passes full --model, --effort, --service-tier fast, --max-budget-usd flags.
+/// - Injects macOS proxy env (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY) into every spawned child.
+pub fn build_adapter_for_route_v4(
+    route: domain.ResolveRouteResult,
+    cwd: str,
+    prompt: str,
+    max_budget_usd: str,
+    anthropic_api_key: Option<str>,
+    openai_api_key: Option<str>,
+    channel_info: Option<domain.ClaudeChannelInfo>,
+    discovered_agy_models: [domain.DiscoveredModelEntry],
+    fast_tier_authorized: bool,
+    night_shift: bool,
+    proxy: Option<domain.ProxyConfig>,
+    auth_probe: Option<AuthProbeResult>,
+) -> AdapterSpec needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { RunnerError } {
+    if auth_probe is .Some(ap) {
+        if ap.status == .Unauthenticated || ap.status == .Error {
+            let detail = ap.detail ?? "Engine authentication failed"
+            let login_hint = match ap.login_command {
+                .Some(cmd) => " Run `$cmd` to authenticate."
+                .None => ""
+            }
+            fail make_error("Engine `${route.engine}` is unavailable/unauthenticated: $detail.$login_hint")
+        }
+    }
+
+    let engine_id = domain.engine_id_from_wire(route.engine)
+    let bin_name = match engine_id {
+        .AgyAcp | .AgyHeadless => "agy"
+        .Codex => "codex"
+        .Claude => "claude"
+        .Zcode => "zcode"
+    }
+    let .Some(bin_path) = find_binary(bin_name) else {
+        fail make_error("Required official CLI binary not found on PATH: $bin_name")
+    }
+
+    // Fail-Fast model existence check on Antigravity when real model list is available (NEVER silently downgrade!).
+    if (engine_id == .AgyAcp || engine_id == .AgyHeadless) && !discovered_agy_models.is_empty() {
+        let req_model = route.model.trim()
+        if !req_model.is_empty() && req_model != "default" {
+            let found = false
+            for m in discovered_agy_models {
+                if m.id == req_model {
+                    found = true
+                }
+            }
+            if !found {
+                fail make_error("Requested model `$req_model` is not available in real `agy models` discovery for `${route.engine}` (Fail-Fast: silent model downgrade is forbidden).")
+            }
+        }
+    }
+
+    let eff_proxy = match proxy {
+        .Some(p) => p.clone()
+        .None => detect_macos_system_proxy()
+    }
+    let model_opt: Option<str> = if route.model.trim().is_empty() { .None } else { .Some(route.model.clone()) }
+    let effort_opt: Option<str> = if route.effort.trim().is_empty() { .None } else { .Some(route.effort.clone()) }
+
+    match engine_id {
+        .AgyAcp => {
+            let dirs: Vec<str> = []
+            dirs.push(cwd.clone())
+            build_agy_acp_spec_v4(bin_path, cwd, dirs, model_opt, effort_opt, .Some(eff_proxy))
+        }
+        .AgyHeadless => build_agy_headless_spec_v4(bin_path, cwd, prompt, model_opt, effort_opt, .Some(eff_proxy))
+        .Codex => build_codex_exec_spec_v4(
+            bin_path,
+            cwd,
+            prompt,
+            model_opt,
+            effort_opt,
+            route.service_tier.clone(),
+            fast_tier_authorized,
+            openai_api_key,
+            .Some(eff_proxy),
+        )
+        .Claude => {
+            let resolved_channel = match channel_info {
+                .Some(ci) => ci.clone()
+                .None => inspect_claude_channel(anthropic_api_key.clone(), .None)
+            }
+            build_claude_spec_v4(
+                bin_path,
+                cwd,
+                prompt,
+                model_opt,
+                effort_opt,
+                max_budget_usd,
+                anthropic_api_key,
+                .Some(resolved_channel),
+                night_shift,
+                .Some(eff_proxy),
+            )?
+        }
+        .Zcode => {
+            let spec = build_zcode_prompt_spec(bin_path, cwd, prompt)
+            apply_proxy_env_to_spec(mut spec, eff_proxy)
+            spec
+        }
+    }
+}
+
 pub fn build_adapter_for_engine(
     engine: domain.EngineId,
     cwd: str,
@@ -207,22 +556,36 @@ pub fn build_adapter_for_engine(
     let .Some(bin_path) = find_binary(bin_name) else {
         fail make_error("Required official CLI binary not found on PATH: $bin_name")
     }
+    let eff_proxy = detect_macos_system_proxy()
     match engine {
         .AgyAcp => {
             let dirs: Vec<str> = []
             dirs.push(cwd.clone())
-            build_agy_acp_spec(bin_path, cwd, dirs)
+            build_agy_acp_spec_v4(bin_path, cwd, dirs, model, .None, .Some(eff_proxy))
         }
-        .AgyHeadless => build_agy_headless_spec(bin_path, cwd, prompt)
-        .Codex => build_codex_exec_spec(bin_path, cwd, prompt, model, openai_api_key)
+        .AgyHeadless => build_agy_headless_spec_v4(bin_path, cwd, prompt, model, .None, .Some(eff_proxy))
+        .Codex => build_codex_exec_spec_v4(bin_path, cwd, prompt, model, .None, .None, false, openai_api_key, .Some(eff_proxy))
         .Claude => {
-            let effective_key: Option<str> = match anthropic_api_key {
-                .Some(k) => Option.Some(k.clone())
-                .None => std.sys.Env.var_non_empty("ANTHROPIC_API_KEY")
-            }
-            build_claude_spec(bin_path, cwd, prompt, max_budget_usd, effective_key, night_shift)?
+            let channel = inspect_claude_channel(anthropic_api_key.clone(), .None)
+            // Keep factory keychain key distinct from external env so ANTHROPIC_* passes through untouched when keychain key is unset.
+            build_claude_spec_v4(
+                bin_path,
+                cwd,
+                prompt,
+                model,
+                .None,
+                max_budget_usd,
+                anthropic_api_key,
+                .Some(channel),
+                night_shift,
+                .Some(eff_proxy),
+            )?
         }
-        .Zcode => build_zcode_prompt_spec(bin_path, cwd, prompt)
+        .Zcode => {
+            let spec = build_zcode_prompt_spec(bin_path, cwd, prompt)
+            apply_proxy_env_to_spec(mut spec, eff_proxy)
+            spec
+        }
     }
 }
 
@@ -268,27 +631,36 @@ pub fn run_headless(spec: AdapterSpec, timeout_ms: u64) -> std.sys.Output needs 
     cmd.cwd = spec.cwd.clone()
     cmd.timeout_ns = timeout_ms * 1_000_000u64
 
-    if !spec.env_set.is_empty() {
-        let env_list: Vec<str> = []
-        let base_vars = std.sys.Env.vars()
-        for i in 0..base_vars.len() {
-            let k = base_vars[i].0
-            let v = base_vars[i].1
-            let overridden = false
-            for j in 0..spec.env_set.len() {
-                if spec.env_set[j].0 == k {
-                    overridden = true
-                }
-            }
-            if !overridden {
-                env_list.push("$k=$v")
-            }
+    let set_vars: Vec<(str, str)> = []
+    let unset_vars: Vec<str> = []
+    let has_proxy_spec = false
+    for pair in spec.env_set {
+        if pair.0 == "NO_PROXY" || pair.0 == "HTTP_PROXY" || pair.0 == "HTTPS_PROXY" || pair.0 == "ALL_PROXY" {
+            has_proxy_spec = true
         }
-        for j in 0..spec.env_set.len() {
-            let pair = spec.env_set[j]
-            env_list.push("${pair.0}=${pair.1}")
+        set_vars.push((pair.0.clone(), pair.1.clone()))
+    }
+    for u in spec.env_unset {
+        if u == "HTTP_PROXY" || u == "HTTPS_PROXY" || u == "ALL_PROXY" {
+            has_proxy_spec = true
         }
-        cmd.env = .Some(env_list)
+        unset_vars.push(u.clone())
+    }
+    // Always ensure macOS system proxy inheritance (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY)
+    // is injected into EVERY spawned CLI child process.
+    if !has_proxy_spec {
+        let sys_proxy = detect_macos_system_proxy()
+        let (p_set, p_unset) = proxy_env_overlay(sys_proxy)
+        for pair in p_set {
+            upsert_env_pair(mut set_vars, pair.0, pair.1)
+        }
+        for u in p_unset {
+            push_unique_str(mut unset_vars, u)
+        }
+    }
+
+    if !set_vars.is_empty() || !unset_vars.is_empty() {
+        cmd.env = .Some(build_command_env_with_overlay(set_vars.view_of(), unset_vars.view_of()))
     }
 
     std.sys.Process.run_status(cmd)?

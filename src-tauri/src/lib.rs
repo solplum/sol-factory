@@ -1,3 +1,4 @@
+pub mod cli_login;
 pub mod i18n;
 pub mod keychain;
 pub mod notifications;
@@ -47,6 +48,7 @@ pub fn run() {
             notifications::send_native_notification,
             power::set_night_shift_power_guard,
             picker::pick_directory,
+            cli_login::launch_cli_login,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
