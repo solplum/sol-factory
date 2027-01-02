@@ -12,7 +12,8 @@ pub struct DaemonState {
     pub openai_api_key: Option<str>
     pub ws_seq: u64
     pub ws_outbox: Vec<str>
-    pub run_logs: std.Map<str, Vec<str>>
+    pub run_log_slots: std.Map<str, u64>
+    pub run_log_streams: Vec<Vec<str>>
     pub cached_engines: Vec<domain.EngineStatus>
     pub cached_system_proxy: domain.ProxyConfig
     pub cached_codex_model: Option<str>
@@ -39,15 +40,15 @@ pub fn emit_ws(mut st: DaemonState, event_type: str, payload_json: str) needs { 
 }
 
 pub fn append_run_log(mut st: DaemonState, run_id: str, chunk: str) needs { std.sys.Clock } {
-    let existing: Vec<str> = if st.run_logs.get_view(run_id) is .Some(v) {
-        let copy: Vec<str> = []
-        for s in v { copy.push(s.clone()) }
-        copy
+    if st.run_log_slots.lookup(run_id) is .Some(slot) {
+        st.run_log_streams[slot].push(chunk.clone())
     } else {
-        []
+        let slot = st.run_log_streams.len()
+        let stream: Vec<str> = []
+        stream.push(chunk.clone())
+        st.run_log_streams.push(stream)
+        st.run_log_slots.insert(run_id.clone(), slot)
     }
-    existing.push(chunk.clone())
-    st.run_logs.insert(run_id.clone(), existing)
     let b64 = std.enc.base64_str(std.bytes.of_str(chunk).view_of(), std.enc.Base64.Standard)
     emit_ws(mut st, "computer.terminal_chunk", "{\"runId\":${j_str(run_id)},\"dataBase64\":${j_str(b64)}}")
 }
@@ -128,7 +129,8 @@ pub fn init_daemon_state(
         openai_api_key: .None,
         ws_seq: 0,
         ws_outbox: [],
-        run_logs: std.Map.new(),
+        run_log_slots: std.Map.new(),
+        run_log_streams: [],
         cached_engines,
         cached_system_proxy,
         cached_codex_model,
@@ -1697,7 +1699,8 @@ pub fn dispatch_http(
                 let limit = std.num.parse_u64(parse_query_param(query, "limit") ?? "100") ?? 100
                 let chunks_json = "["
                 let next_offset = offset
-                if st.run_logs.get_view(rid) is .Some(lines) {
+                if st.run_log_slots.lookup(rid) is .Some(slot) {
+                    let lines = st.run_log_streams[slot]
                     let end = offset + limit
                     if end > lines.len() { end = lines.len() }
                     let i = offset

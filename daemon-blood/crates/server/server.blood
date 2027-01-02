@@ -94,12 +94,7 @@ pub fn poll_ws_client(mut c: WsClient, mut st: DaemonState) needs { std.sys.Cloc
         }
     }
     if offset > 0 {
-        let keep = std.bytes.Bytes.new()
-        let full = c.rx.view_of()
-        if offset < full.len() {
-            keep.push_bytes(full[offset..full.len()])
-        }
-        c.rx = keep
+        c.rx.consume(offset)
     }
 }
 
@@ -271,12 +266,7 @@ fn process_ws_conn_rx(mut c: Conn, mut st: DaemonState) needs { std.sys.Clock } 
         }
     }
     if offset > 0 {
-        let keep = std.bytes.Bytes.new()
-        let full = c.rx.view_of()
-        if offset < full.len() {
-            keep.push_bytes(full[offset..full.len()])
-        }
-        c.rx = keep
+        c.rx.consume(offset)
     }
 }
 
@@ -523,12 +513,16 @@ pub fn run_daemon_server(
 
         // Flush any outbox events generated during THIS turn immediately (zero extra tick delay!).
         let outbox = std.mem.take(mut st.ws_outbox)
+        let ws_batch = std.bytes.Bytes.new()
+        if !outbox.is_empty() {
+            for env in outbox {
+                http.ws_encode_frame_into(mut ws_batch, true, http.WS_OPCODE_TEXT, std.bytes.of_str(env).view_of(), .None)
+            }
+        }
         while kept.len() > 0 {
             if (try kept.pop_linear()) is .Ok(c) {
-                if !outbox.is_empty() && c.is_ws && c.alive {
-                    for env in outbox {
-                        enqueue_ws_frame(mut c, http.WS_OPCODE_TEXT, std.bytes.of_str(env).view_of())
-                    }
+                if !ws_batch.is_empty() && c.is_ws && c.alive {
+                    c.tx.push_bytes(ws_batch.view_of())
                     flush_conn_tx(mut c)
                 }
                 if c.alive {
