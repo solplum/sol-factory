@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   Globe,
   KanbanSquare,
@@ -7,10 +6,12 @@ import {
   MessageSquare,
   Moon,
   Palette,
+  RefreshCw,
   ScrollText,
   Search,
   Settings,
   Sparkles,
+  Sun,
   Sunrise,
 } from 'lucide-react';
 import { localizeColumn } from '@/i18n';
@@ -34,15 +35,35 @@ export function CommandPalette() {
   const setThemeStudioOpen = useFactoryStore((s) => s.setThemeStudioOpen);
   const setNewFactoryOpen = useFactoryStore((s) => s.setNewFactoryOpen);
   const toggleNightShift = useFactoryStore((s) => s.toggleNightShift);
+  const toggleThemeMode = useFactoryStore((s) => s.toggleThemeMode);
+  const themeMode = useFactoryStore((s) => s.activeTheme.mode);
+  const syncGithub = useFactoryStore((s) => s.syncGithub);
   const openFactory = useFactoryStore((s) => s.openFactory);
   const openChatForFactory = useFactoryStore((s) => s.openChatForFactory);
   const openCard = useFactoryStore((s) => s.openCard);
   const quickDrop = useFactoryStore((s) => s.quickDrop);
+  const selectedFactoryId = useFactoryStore((s) => s.selectedFactoryId);
   const dashboard = useFactoryStore((s) => s.dashboard);
   const factoryDetail = useFactoryStore((s) => s.factoryDetail);
 
   const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const composingRef = useRef(false);
+
+  const activeFactory =
+    dashboard?.factories.find((f) => f.id === selectedFactoryId) ??
+    factoryDetail?.factory ??
+    dashboard?.factories[0] ??
+    null;
+
+  const activeRepo =
+    (activeFactory
+      ? dashboard?.repos.find((r) => r.id === activeFactory.repoId)
+      : undefined) ??
+    factoryDetail?.repo ??
+    dashboard?.repos[0] ??
+    null;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -61,7 +82,8 @@ export function CommandPalette() {
   useEffect(() => {
     if (open) {
       setQuery('');
-      window.setTimeout(() => inputRef.current?.focus(), 20);
+      setActiveIdx(0);
+      window.setTimeout(() => inputRef.current?.focus(), 15);
     }
   }, [open]);
 
@@ -69,7 +91,55 @@ export function CommandPalette() {
     const nextLocale = locale === 'zh-CN' ? 'en-US' : 'zh-CN';
     const nextLabel = nextLocale === 'zh-CN' ? t('common.languageZh') : t('common.languageEn');
 
-    const list: PaletteAction[] = [
+    const list: PaletteAction[] = [];
+
+    if (activeRepo) {
+      list.push({
+        id: 'act-sync-github',
+        group: t('palette.group.actions'),
+        label: t('cmd.syncGithub'),
+        subtitle: activeRepo.name,
+        icon: RefreshCw,
+        run: () => void syncGithub(activeRepo.id, activeFactory?.id),
+      });
+    }
+
+    list.push(
+      {
+        id: 'act-new-factory',
+        group: t('palette.group.actions'),
+        label: t('palette.newFactory'),
+        icon: Sparkles,
+        run: () => setNewFactoryOpen(true),
+      },
+      {
+        id: 'act-night-shift',
+        group: t('palette.group.actions'),
+        label: t('palette.toggleSleepGuard'),
+        icon: Moon,
+        run: () => void toggleNightShift(),
+      },
+      {
+        id: 'act-open-themes',
+        group: t('palette.group.actions'),
+        label: t('nav.themes'),
+        icon: Palette,
+        run: () => setThemeStudioOpen(true),
+      },
+      {
+        id: 'act-toggle-theme',
+        group: t('palette.group.actions'),
+        label: themeMode === 'dark' ? t('cmd.toggleThemeLight') : t('cmd.toggleThemeDark'),
+        icon: themeMode === 'dark' ? Sun : Moon,
+        run: () => void toggleThemeMode(),
+      },
+      {
+        id: 'act-switch-locale',
+        group: t('palette.group.actions'),
+        label: t('palette.switchLanguage', { next: nextLabel }),
+        icon: Globe,
+        run: () => void setLocale(nextLocale),
+      },
       {
         id: 'nav-map',
         group: t('palette.group.navigate'),
@@ -99,41 +169,13 @@ export function CommandPalette() {
         run: () => setActiveView('rules'),
       },
       {
-        id: 'nav-themes',
-        group: t('palette.group.navigate'),
-        label: t('nav.themes'),
-        icon: Palette,
-        run: () => setThemeStudioOpen(true),
-      },
-      {
         id: 'nav-settings',
         group: t('palette.group.navigate'),
         label: t('nav.settings'),
         icon: Settings,
         run: () => setActiveView('settings'),
       },
-      {
-        id: 'act-new-factory',
-        group: t('palette.group.actions'),
-        label: t('palette.newFactory'),
-        icon: Sparkles,
-        run: () => setNewFactoryOpen(true),
-      },
-      {
-        id: 'act-night-shift',
-        group: t('palette.group.actions'),
-        label: t('palette.toggleSleepGuard'),
-        icon: Moon,
-        run: () => void toggleNightShift(),
-      },
-      {
-        id: 'act-switch-locale',
-        group: t('palette.group.actions'),
-        label: t('palette.switchLanguage', { next: nextLabel }),
-        icon: Globe,
-        run: () => void setLocale(nextLocale),
-      },
-    ];
+    );
 
     for (const f of dashboard?.factories ?? []) {
       list.push({
@@ -165,6 +207,8 @@ export function CommandPalette() {
 
     return list;
   }, [
+    activeFactory?.id,
+    activeRepo,
     dashboard?.factories,
     factoryDetail?.cards,
     locale,
@@ -175,8 +219,11 @@ export function CommandPalette() {
     setLocale,
     setNewFactoryOpen,
     setThemeStudioOpen,
+    syncGithub,
     t,
+    themeMode,
     toggleNightShift,
+    toggleThemeMode,
   ]);
 
   const filtered = useMemo(() => {
@@ -190,97 +237,140 @@ export function CommandPalette() {
     );
   }, [actions, query]);
 
-  const defaultRepoId = factoryDetail?.repo.id ?? dashboard?.repos[0]?.id;
+  const defaultRepoId = activeRepo?.id;
+  const hasQuickDrop = Boolean(query.trim() && defaultRepoId);
+  const totalSelectable = (hasQuickDrop ? 1 : 0) + filtered.length;
+  const safeActiveIdx = totalSelectable > 0 ? activeIdx % totalSelectable : 0;
+
+  const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (totalSelectable > 0) setActiveIdx((prev) => (prev + 1) % totalSelectable);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (totalSelectable > 0) setActiveIdx((prev) => (prev - 1 + totalSelectable) % totalSelectable);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (totalSelectable === 0) return;
+      if (hasQuickDrop && safeActiveIdx === 0 && defaultRepoId) {
+        void quickDrop(defaultRepoId, query.trim(), activeFactory?.id);
+        setOpen(false);
+        return;
+      }
+      const actionIdx = hasQuickDrop ? safeActiveIdx - 1 : safeActiveIdx;
+      const chosen = filtered[actionIdx];
+      if (chosen) {
+        chosen.run();
+        setOpen(false);
+      }
+    }
+  };
+
+  if (!open) return null;
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={() => setOpen(false)}
-          className="fixed inset-0 z-[70] flex items-start justify-center bg-black/65 px-4 pt-[14vh] backdrop-blur-sm"
-        >
-          <motion.div
-            initial={{ scale: 0.96, y: -8 }}
-            animate={{ scale: 1, y: 0 }}
-            exit={{ scale: 0.96, y: -8 }}
-            onClick={(e) => e.stopPropagation()}
-            className="forge-surface w-full max-w-xl overflow-hidden rounded-2xl"
-          >
-            <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-3">
-              <Search className="h-4 w-4 text-[var(--text-muted)]" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t('palette.placeholder')}
-                className="flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
-              />
-              <kbd className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                {t('common.escKey')}
-              </kbd>
-            </div>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('topbar.commandPaletteTitle')}
+      onClick={() => setOpen(false)}
+      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/65 px-4 pt-[12vh] backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="forge-surface w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-card)]"
+      >
+        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-3">
+          <Search className="h-4 w-4 text-[var(--text-muted)]" />
+          <input
+            ref={inputRef}
+            data-testid="command-palette-input"
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIdx(0);
+            }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onKeyDown={handleInputKeyDown}
+            placeholder={t('palette.placeholder')}
+            className="flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus-visible:outline-none"
+          />
+          <kbd className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+            {t('common.escKey')}
+          </kbd>
+        </div>
 
-            <div className="max-h-[380px] overflow-y-auto p-2">
-              {query.trim() && defaultRepoId && (
+        <div className="max-h-[360px] overflow-y-auto p-2">
+          {hasQuickDrop && defaultRepoId && (
+            <button
+              type="button"
+              data-testid="command-palette-quick-drop"
+              onClick={() => {
+                void quickDrop(defaultRepoId, query.trim(), activeFactory?.id);
+                setOpen(false);
+              }}
+              className={`mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                safeActiveIdx === 0
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
+              }`}
+            >
+              <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-[var(--text-primary)]">
+                  {t('palette.quickDropTitle')}
+                </div>
+                <div className="truncate text-[11px] text-[var(--text-muted)]">“{query.trim()}”</div>
+              </div>
+            </button>
+          )}
+
+          {filtered.length === 0 && !hasQuickDrop ? (
+            <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+              {t('palette.noMatches')}
+            </div>
+          ) : (
+            filtered.map((action, idx) => {
+              const Icon = action.icon;
+              const selectableIdx = hasQuickDrop ? idx + 1 : idx;
+              const selected = selectableIdx === safeActiveIdx;
+              return (
                 <button
+                  key={action.id}
                   type="button"
+                  data-testid={`command-item-${action.id}`}
                   onClick={() => {
-                    void quickDrop(defaultRepoId, query.trim(), factoryDetail?.factory.id);
+                    action.run();
                     setOpen(false);
                   }}
-                  className="mb-1 flex w-full items-center gap-3 rounded-xl bg-[var(--accent-primary)]/12 px-3 py-2.5 text-left text-xs text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/20"
+                  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
+                    selected
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                      : 'hover:bg-[var(--bg-elevated)]'
+                  }`}
                 >
-                  <Sparkles className="h-4 w-4 shrink-0" />
+                  <Icon className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold">{t('palette.quickDropTitle')}</div>
-                    <div className="truncate text-[11px] opacity-80">“{query.trim()}”</div>
+                    <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                      {action.label}
+                    </div>
                   </div>
+                  <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                    {action.subtitle ?? action.group}
+                  </span>
                 </button>
-              )}
-
-              {filtered.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-                  {t('palette.noMatches')}
-                </div>
-              ) : (
-                filtered.map((action) => {
-                  const Icon = action.icon;
-                  return (
-                    <button
-                      key={action.id}
-                      type="button"
-                      onClick={() => {
-                        action.run();
-                        setOpen(false);
-                      }}
-                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-[var(--bg-pill-hover)]"
-                    >
-                      <Icon className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-[var(--text-primary)]">
-                          {action.label}
-                        </div>
-                        {action.subtitle && (
-                          <div className="truncate text-[10px] text-[var(--text-muted)]">
-                            {action.subtitle}
-                          </div>
-                        )}
-                      </div>
-                      <span className="shrink-0 font-mono text-[9px] uppercase text-[var(--text-muted)]">
-                        {action.group}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

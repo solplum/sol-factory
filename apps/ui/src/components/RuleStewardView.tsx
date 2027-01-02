@@ -5,16 +5,14 @@ import {
   ChevronDown,
   ChevronRight,
   Layers,
-  Loader2,
   Plus,
-  ScrollText,
   Sparkles,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { BilingualTextBlock, needsZhTranslation } from '@/components/v2/BilingualTextBlock';
-import { ProseFatAuditBar, RuleStewardV2Panel } from '@/components/v2/RuleStewardV2Panel';
+import { RuleStewardV2Panel } from '@/components/v2/RuleStewardV2Panel';
 import {
   localizeRuleReason,
   localizeRuleStatus,
@@ -32,14 +30,14 @@ const SCOPE_TABS: MemoryScope[] = ['l2_project', 'l1_stack', 'l0_global'];
 export function RuleStewardView() {
   const { locale, t } = useI18n();
   const rules = useFactoryStore((s) => s.rules);
+  const lastIgnoredRuleId = useFactoryStore((s) => s.lastIgnoredRuleId);
   const memoryEntries = useFactoryStore((s) => s.memoryEntries);
   const weaveRuns = useFactoryStore((s) => s.weaveRuns);
-  const weavingMemory = useFactoryStore((s) => s.weavingMemory);
   const dashboard = useFactoryStore((s) => s.dashboard);
-  const proseFatAudit = useFactoryStore((s) => s.proseFatAudit);
   const evaluateRule = useFactoryStore((s) => s.evaluateRule);
   const approveRule = useFactoryStore((s) => s.approveRule);
   const ignoreRule = useFactoryStore((s) => s.ignoreRule);
+  const restoreRule = useFactoryStore((s) => s.restoreRule);
   const undoRule = useFactoryStore((s) => s.undoRule);
   const deleteRule = useFactoryStore((s) => s.deleteRule);
   const purgeArchivedRules = useFactoryStore((s) => s.purgeArchivedRules);
@@ -48,9 +46,6 @@ export function RuleStewardView() {
   const translateMemoryEntry = useFactoryStore((s) => s.translateMemoryEntry);
   const createHardeningCard = useFactoryStore((s) => s.createHardeningCard);
   const resolveRuleConflict = useFactoryStore((s) => s.resolveRuleConflict);
-  const auditProseFat = useFactoryStore((s) => s.auditProseFat);
-  const trimProseFat = useFactoryStore((s) => s.trimProseFat);
-  const runMemoryWeave = useFactoryStore((s) => s.runMemoryWeave);
   const undoWeaveRun = useFactoryStore((s) => s.undoWeaveRun);
   const decideWeaveItem = useFactoryStore((s) => s.decideWeaveItem);
 
@@ -134,61 +129,34 @@ export function RuleStewardView() {
   };
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-6">
-      <div className="mx-auto max-w-[1160px] space-y-6">
+    <div className="h-full overflow-y-auto px-6 py-7 lg:px-9">
+      <div className="mx-auto max-w-[1060px] space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]">
-              <ScrollText className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
-                {t('rules.title')}
-              </h1>
-              <p className="text-xs text-[var(--text-secondary)]">
-                {t('rules.subtitle')}
-              </p>
-            </div>
-          </div>
+          <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
+            {t('rules.title')}
+          </h1>
 
           <div className="flex flex-wrap items-center gap-2">
             <span
               data-testid="l0-quota-indicator"
               title={t('rules.l0QuotaTooltip')}
-              className={`tabular-nums inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+              className={`tabular-nums inline-flex items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
                 l0Count >= l0MaxCap
-                  ? 'border-[var(--color-warning)]/50 bg-[var(--color-warning)]/14 text-[var(--color-warning)]'
-                  : 'border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
+                  ? 'border-[var(--color-warning)]/50 bg-[var(--warning-soft)] text-[var(--color-warning)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
               }`}
             >
-              <Layers className="h-3 w-3 text-[var(--accent-primary)]" />
+              <Layers className="h-3 w-3 text-[var(--text-muted)]" />
               {t('v4.rules.l0Quota', { count: l0Count, max: l0MaxCap })}
             </span>
 
             <button
               type="button"
-              data-testid="weave-memory-btn"
-              title={t('rules.weaveTooltip')}
-              disabled={weavingMemory}
-              onClick={() => void runMemoryWeave({ trigger: 'manual' })}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
-              style={{ backgroundColor: 'var(--accent-primary)' }}
-            >
-              {weavingMemory ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5" />
-              )}
-              <span>{weavingMemory ? t('v4.rules.weavingBtn') : t('v4.rules.weaveBtn')}</span>
-            </button>
-
-            <button
-              type="button"
               data-testid="rules-evaluate-toggle"
               onClick={() => setEvalOpen((v) => !v)}
-              className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
             >
-              <Plus className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+              <Plus className="h-3.5 w-3.5" />
               {t('rules.evaluateToggle')}
               {evalOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             </button>
@@ -207,10 +175,10 @@ export function RuleStewardView() {
                 data-testid={`memory-scope-pill-${scope}`}
                 title={t(`rules.scopeTooltip.${scope}` as const)}
                 onClick={() => setScopeFilter(scope)}
-                className={`whitespace-nowrap rounded-full px-3 py-1 font-medium transition-colors ${
+                className={`whitespace-nowrap rounded-md border px-3 py-1 font-medium transition-colors ${
                   scopeFilter === scope
-                    ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 {localizeMemoryScope(locale, scope)}
@@ -219,16 +187,16 @@ export function RuleStewardView() {
           </div>
 
           {scopeFilter === 'l2_project' && (
-            <div className="flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1 text-xs">
+            <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1 text-xs">
               {(['ALL', 'AUTO_APPLY', 'NEEDS_YOU'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setFilter(tab)}
-                  className={`tabular-nums whitespace-nowrap rounded-full px-3 py-1 font-medium transition-colors ${
+                  className={`tabular-nums whitespace-nowrap rounded-md border px-3 py-1 font-medium transition-colors ${
                     filter === tab
-                      ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      ? 'border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
+                      : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {tab === 'ALL' ? t('common.all') : localizeVerdict(locale, tab)} ({counts[tab]})
@@ -352,7 +320,7 @@ export function RuleStewardView() {
                                 setWeaveActionBusyId(null);
                               }
                             }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-primary-fg)] disabled:opacity-45"
+                            className="btn-mono-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold disabled:opacity-45"
                           >
                             <Check className="h-3 w-3" />
                             <span>{t('common.approve')}</span>
@@ -461,8 +429,7 @@ export function RuleStewardView() {
               <button
                 type="submit"
                 disabled={!ruleText.trim() || submitting}
-                className="whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
-                style={{ backgroundColor: 'var(--accent-primary)' }}
+                className="btn-mono-primary whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-40"
               >
                 {t('rules.evaluateBtn')}
               </button>
@@ -540,17 +507,22 @@ export function RuleStewardView() {
           </div>
         ) : (
           <>
-            {dashboard?.repos && dashboard.repos.length > 0 && (
-              <ProseFatAuditBar
-                repos={dashboard.repos}
-                auditResult={proseFatAudit}
-                onAudit={async (targetRepoId) => {
-                  await auditProseFat(targetRepoId);
-                }}
-                onTrim={async (targetRepoId, linesToRemove, targetFilePath) => {
-                  await trimProseFat(targetRepoId, linesToRemove, targetFilePath);
-                }}
-              />
+            {lastIgnoredRuleId && (
+              <div
+                data-testid="rule-ignore-undo-strip"
+                className="forge-surface flex items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-xs text-[var(--text-secondary)]"
+              >
+                <span>{t('rules.ignoredUndoBanner')}</span>
+                <button
+                  type="button"
+                  data-testid="rule-ignore-undo-btn"
+                  onClick={() => void restoreRule(lastIgnoredRuleId)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  <span>{t('rules.restoreBtn')}</span>
+                </button>
+              </div>
             )}
 
             <div className="space-y-3">
@@ -618,16 +590,13 @@ export function RuleStewardView() {
                         <span
                           className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
                             rule.verdict === 'AUTO_APPLY'
-                              ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
+                              ? 'bg-[var(--success-soft)] text-[var(--color-success)]'
                               : rule.verdict === 'NEEDS_YOU'
-                                ? 'bg-[var(--accent-primary)]/18 text-[var(--accent-primary)]'
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                                 : 'bg-[var(--bg-pill)] text-[var(--text-muted)]'
                           }`}
                         >
                           {localizeVerdict(locale, rule.verdict)}
-                        </span>
-                        <span className="rounded bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                          {localizeRuleStatus(locale, rule.status)}
                         </span>
                         {rule.targetFile && (
                           <span className="font-mono text-[10px] text-[var(--text-muted)]">
@@ -659,9 +628,11 @@ export function RuleStewardView() {
                           }
                         }}
                       />
-                      <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
-                        {localizeRuleReason(locale, rule.reason)}
-                      </p>
+                      {(rule.conflictWithRuleId || rule.conflictSummary || rule.verdict === 'REJECT') && (
+                        <p className="mt-1.5 text-xs text-[var(--color-warning)]">
+                          {localizeRuleReason(locale, rule.reason)}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
@@ -678,7 +649,7 @@ export function RuleStewardView() {
                               disabled={awaitingZh}
                               title={awaitingZh ? t('rules.approveWaitingZhTooltip') : undefined}
                               onClick={() => void approveRule(rule.id)}
-                              className="flex items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                              className="btn-mono-primary flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45"
                             >
                               <Check className="h-3.5 w-3.5" />
                               {t('common.approve')}

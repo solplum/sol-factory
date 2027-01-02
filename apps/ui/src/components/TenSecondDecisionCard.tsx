@@ -322,11 +322,17 @@ export function TenSecondDecisionCard({
               data-testid="approve-card-btn"
               disabled={!canApprove}
               onClick={onApprove}
-              className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2.5 text-xs font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-              style={{
-                backgroundColor: isRedline ? 'var(--color-redline)' : 'var(--accent-primary)',
-                color: isRedline ? '#ffffff' : 'var(--accent-primary-fg)',
-              }}
+              className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                isRedline ? '' : 'btn-mono-primary'
+              }`}
+              style={
+                isRedline
+                  ? {
+                      backgroundColor: 'var(--color-redline)',
+                      color: 'var(--btn-danger-fg)',
+                    }
+                  : undefined
+              }
             >
               <Check className="h-4 w-4" />
               {isRedline ? t('approval.confirmMergeRedline') : t('approval.approveAndMerge')}

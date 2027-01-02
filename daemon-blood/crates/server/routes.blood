@@ -17,6 +17,7 @@ pub struct DaemonState {
     pub cached_system_proxy: domain.ProxyConfig
     pub cached_codex_model: Option<str>
     pub has_active_models_refresh: bool
+    pub last_auto_weave_check_ms: i64
     pub id_counter: u64
 }
 
@@ -132,6 +133,7 @@ pub fn init_daemon_state(
         cached_system_proxy,
         cached_codex_model,
         has_active_models_refresh: false,
+        last_auto_weave_check_ms: started_at_ms - 45_000,
         id_counter: 0,
     }
 }
@@ -1887,6 +1889,15 @@ pub fn dispatch_http(
                     ru.status = .Reverted
                     let _ = try db.upsert_rule(mut st.store, ru)
                     record_audit(mut st, "rule", rule_id, "undo", "human", "Rule reverted from target file")
+                    return json_ok(encode_rule_v2(mut st, ru))
+                }
+                if action == "restore" {
+                    if ru.status != .Rejected {
+                        return json_err(409, "invalid_state", "Only ignored rules can be restored to pending")
+                    }
+                    ru.status = .Pending
+                    let _ = try db.upsert_rule(mut st.store, ru)
+                    record_audit(mut st, "rule", rule_id, "restored", "human", "Ignored rule restored to pending")
                     return json_ok(encode_rule_v2(mut st, ru))
                 }
             }

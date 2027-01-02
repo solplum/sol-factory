@@ -320,6 +320,7 @@ pub fn run_daemon_server(
     }
 
     let last_models_poll_ms: i64 = now_ms()
+    let last_weave_poll_ms: i64 = last_models_poll_ms
     while true {
         let now = date_cache.now()
         let accepted_any = false
@@ -340,6 +341,10 @@ pub fn run_daemon_server(
         if tick_ms - last_models_poll_ms >= 500 {
             last_models_poll_ms = tick_ms
             tick_poll_agy_models_refresh(mut st)
+        }
+        if tick_ms - last_weave_poll_ms >= 15_000 {
+            last_weave_poll_ms = tick_ms
+            let _ = tick_auto_memory_weave(mut st, tick_ms)
         }
 
         // Poll connected WebSocket clients & flush any queued broadcast envelopes.

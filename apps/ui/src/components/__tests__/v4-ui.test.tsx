@@ -614,18 +614,28 @@ describe('Sol Software Factory V4 Three-Pillar UI', () => {
       decideWeaveItem: decideSpy,
     });
 
-    const { getByTestId } = render(<RuleStewardView />);
+    const restoreSpy = vi.fn().mockResolvedValue(undefined);
+    useFactoryStore.setState({
+      lastIgnoredRuleId: 'rule-ign-1',
+      restoreRule: restoreSpy,
+    });
+    const { getByTestId, queryByTestId } = render(<RuleStewardView />);
 
     expect(getByTestId('l0-quota-indicator')).toHaveTextContent('12 / 12');
     expect(getByTestId('weave-bucket-auto')).toHaveTextContent('3');
     expect(getByTestId('weave-bucket-approval')).toHaveTextContent('1');
     expect(getByTestId('weave-bucket-noop')).toHaveTextContent('5');
 
-    // Trigger manual Weave Memory
+    // Manual rule-cleanup buttons are removed (background daemon handles auto-weaving)
+    expect(queryByTestId('weave-memory-btn')).toBeNull();
+    expect(queryByTestId('prose-fat-audit-bar')).toBeNull();
+    expect(weaveSpy).not.toHaveBeenCalled();
+
+    // Ignore undo strip restores the last ignored rule back to pending
     await act(async () => {
-      fireEvent.click(getByTestId('weave-memory-btn'));
+      fireEvent.click(getByTestId('rule-ignore-undo-btn'));
     });
-    expect(weaveSpy).toHaveBeenCalledWith({ trigger: 'manual' });
+    expect(restoreSpy).toHaveBeenCalledWith('rule-ign-1');
 
     // Trigger 1-click Undo
     await act(async () => {

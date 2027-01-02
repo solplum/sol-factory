@@ -712,14 +712,23 @@ priv fn handle_post_memory_weave(
     mut st: DaemonState,
     body: [u8],
 ) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if verify_not_home_agent_dir(st.data_dir) is .Err(we) {
-        return json_err(422, we.code, we.message)
-    }
     let trigger = json_str_or(body, "trigger", "manual").trim().clone()
     if trigger != "manual" && trigger != "weekly_auto" {
         return json_err(400, "invalid_trigger", "trigger must be 'manual' or 'weekly_auto'")
     }
     let filter_repo_ids = json_str_vec(body, "repoIds") ?? []
+    run_memory_weave_internal(mut st, trigger, filter_repo_ids, true)
+}
+
+pub fn run_memory_weave_internal(
+    mut st: DaemonState,
+    trigger: str,
+    filter_repo_ids: Vec<str>,
+    allow_llm_translate: bool,
+) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if verify_not_home_agent_dir(st.data_dir) is .Err(we) {
+        return json_err(422, we.code, we.message)
+    }
     let has_repo_filter = !filter_repo_ids.is_empty()
 
     let started_at = now_ms()
@@ -898,7 +907,7 @@ priv fn handle_post_memory_weave(
             break
         }
     }
-    if needs_bi_fill {
+    if allow_llm_translate && needs_bi_fill {
         let bi_engines = runners.discover_engines_with_keys(st.anthropic_api_key, st.openai_api_key)
         for i in 0..plan.items.len() {
             if plan.items[i].bucket != .NoOp && !domain.contains_cjk(plan.items[i].display_zh) && !plan.items[i].canonical_en.trim().is_empty() {
@@ -978,7 +987,7 @@ priv fn handle_post_memory_weave(
     let completed_at = now_ms()
     let report = domain.WeaveRunReport {
         id: run_id.clone(),
-        trigger,
+        trigger: trigger.clone(),
         started_at,
         completed_at,
         scanned_rules: candidates.len(),
@@ -1010,6 +1019,40 @@ priv fn handle_post_memory_weave(
     )
     emit_ws(mut st, "memory.weave_completed", encoded)
     json_ok(encoded)
+}
+
+pub fn tick_auto_memory_weave(
+    mut st: DaemonState,
+    current_ms: i64,
+) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if current_ms - st.last_auto_weave_check_ms < 60_000 {
+        return false
+    }
+    st.last_auto_weave_check_ms = current_ms
+    if verify_not_home_agent_dir(st.data_dir) is .Err(_) {
+        return false
+    }
+    let runs = db.list_memory_weave_runs(mut st.store) ?? []
+    let last_completed: Option<i64> = if runs.is_empty() {
+        .None
+    } else {
+        .Some(runs[0].completed_at)
+    }
+    if !domain.should_run_weekly_weave(last_completed, current_ms) {
+        return false
+    }
+    let repos = db.list_repos(mut st.store) ?? []
+    let rules = db.list_rules(mut st.store, .None, .None) ?? []
+    if repos.is_empty() && rules.is_empty() {
+        return false
+    }
+    let empty_filter: Vec<str> = []
+    let resp = run_memory_weave_internal(mut st, "weekly_auto", empty_filter, false)
+    if resp.status != 200 {
+        st.last_auto_weave_check_ms = current_ms + 540_000
+        return false
+    }
+    true
 }
 
 priv fn handle_undo_weave_run(

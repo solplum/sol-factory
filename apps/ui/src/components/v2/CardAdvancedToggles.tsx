@@ -60,7 +60,7 @@ export function VerifierSkillBar({
             data-testid="verifier-bootstrap-btn"
             disabled={busy}
             onClick={() => void onBootstrap()}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/20 disabled:opacity-45"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-45"
           >
             {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
             <span>{t('v2.advanced.bootstrapBtn')}</span>

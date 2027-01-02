@@ -2,17 +2,14 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ArrowUpRight,
   CheckCircle2,
-  KanbanSquare,
-  RefreshCw,
   Send,
   ShieldAlert,
-  SlidersHorizontal,
   Sparkles,
   Wand2,
   X,
 } from 'lucide-react';
 import { BotAvatar } from '@/components/BotAvatar';
-import { localizeRigorTier, localizeRole } from '@/i18n';
+import { localizeRole } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { formatRelativeTime } from '@/lib/format';
 import { useFactoryStore } from '@/store/factoryStore';
@@ -24,13 +21,6 @@ import type {
   SharpenResult,
   SuggestedCardDraft,
 } from '@/types';
-
-const RIGOR_CYCLE: ChatRigorTier[] = ['auto', 'light', 'standard', 'strict'];
-
-function nextRigorTier(current: ChatRigorTier): ChatRigorTier {
-  const idx = RIGOR_CYCLE.indexOf(current);
-  return RIGOR_CYCLE[(idx + 1) % RIGOR_CYCLE.length];
-}
 
 function SharpenResultCard({
   result,
@@ -149,8 +139,7 @@ function SharpenResultCard({
           data-testid="sharpen-queue-btn"
           disabled={busy}
           onClick={handleQueue}
-          className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-45"
-          style={{ backgroundColor: 'var(--accent-primary)' }}
+          className="btn-mono-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-45"
         >
           <Sparkles className="h-3.5 w-3.5" />
           {t('chat.useThisAndStart')}
@@ -221,8 +210,7 @@ function SuggestedDraftsBlock({
           data-testid="queue-selected-drafts-btn"
           disabled={busy || chosenDrafts.length === 0}
           onClick={() => onQueueSelected(chosenDrafts)}
-          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
-          style={{ backgroundColor: 'var(--accent-primary)' }}
+          className="btn-mono-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-40"
         >
           <Sparkles className="h-3.5 w-3.5" />
           {t('chat.queueSelectedDrafts', { count: chosenDrafts.length })}
@@ -241,21 +229,20 @@ export function LeadChatView() {
   const sharpenResultByFactory = useFactoryStore((s) => s.sharpenResultByFactory);
   const sharpening = useFactoryStore((s) => s.sharpening);
   const openChatForFactory = useFactoryStore((s) => s.openChatForFactory);
-  const openFactory = useFactoryStore((s) => s.openFactory);
   const openCard = useFactoryStore((s) => s.openCard);
   const setActiveView = useFactoryStore((s) => s.setActiveView);
-  const syncGithub = useFactoryStore((s) => s.syncGithub);
   const sendLeadChat = useFactoryStore((s) => s.sendLeadChat);
   const sharpenPrompt = useFactoryStore((s) => s.sharpenPrompt);
   const clearSharpenResult = useFactoryStore((s) => s.clearSharpenResult);
   const queueLeadChat = useFactoryStore((s) => s.queueLeadChat);
 
   const [inputText, setInputText] = useState('');
-  const [rigorTier, setRigorTier] = useState<ChatRigorTier>('auto');
   const [sending, setSending] = useState(false);
   const [queuing, setQueuing] = useState(false);
+  const composingRef = useRef(false);
   const streamRef = useRef<HTMLDivElement | null>(null);
   const sharpenRef = useRef<HTMLDivElement | null>(null);
+  const rigorTier: ChatRigorTier = 'auto';
 
   const factories = dashboard?.factories ?? [];
   const activeFactory = useMemo(() => {
@@ -267,11 +254,13 @@ export function LeadChatView() {
     return factories[0] ?? null;
   }, [factories, factoryDetail?.factory, selectedFactoryId]);
 
-  const activeRepo = useMemo(() => {
-    if (!activeFactory) return null;
-    if (factoryDetail?.repo.id === activeFactory.repoId) return factoryDetail.repo;
-    return dashboard?.repos.find((r) => r.id === activeFactory.repoId) ?? null;
-  }, [activeFactory, dashboard?.repos, factoryDetail?.repo]);
+  const reposById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of dashboard?.repos ?? []) {
+      map.set(r.id, r.name);
+    }
+    return map;
+  }, [dashboard?.repos]);
 
   const turns = activeFactory ? leadChatTurnsByFactory[activeFactory.id] ?? [] : [];
   const activeSharpen = activeFactory ? sharpenResultByFactory[activeFactory.id] ?? null : null;
@@ -420,7 +409,7 @@ export function LeadChatView() {
   };
 
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       void handleSend('direct_queue');
@@ -439,64 +428,30 @@ export function LeadChatView() {
       data-testid="lead-chat-view"
       className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-canvas)]"
     >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/85 px-5 py-2.5 backdrop-blur-md">
+      <div className="mx-auto flex w-full max-w-[1060px] shrink-0 items-center justify-between gap-4 px-6 pt-7 pb-3 lg:px-9">
         <div className="flex min-w-0 items-center gap-3">
-          <BotAvatar
-            name={activeFactory.leadName}
-            avatar={activeFactory.leadAvatar}
-            size={30}
-            active={activeFactory.workingCount > 0}
-            needsYou={activeFactory.needsYouCount > 0}
-          />
-          <div className="flex min-w-0 items-center gap-2">
-            {factories.length > 1 ? (
-              <select
-                data-testid="chat-factory-switcher"
-                aria-label={t('chat.factorySwitchAria')}
-                value={activeFactory.id}
-                onChange={(e) => void openChatForFactory(e.target.value)}
-                className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-semibold text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-              >
-                {factories.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                {activeFactory.name}
-              </span>
-            )}
-            <span className="truncate rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-              {activeFactory.leadName}
-              {activeRepo ? ` · ${activeRepo.name}` : ''}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {activeRepo && (
-            <button
-              type="button"
-              data-testid="chat-sync-github-btn"
-              onClick={() => void syncGithub(activeRepo.id, activeFactory.id)}
-              className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
-              title={t('board.syncGhTitle')}
+          {factories.length > 1 ? (
+            <select
+              data-testid="chat-factory-switcher"
+              aria-label={t('chat.factorySwitchAria')}
+              value={activeFactory.id}
+              onChange={(e) => void openChatForFactory(e.target.value)}
+              className="h-9 max-w-[440px] rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 text-[15px] font-semibold text-[var(--text-primary)] outline-none hover:border-[var(--text-muted)]"
             >
-              <RefreshCw className="h-3 w-3" />
-              {t('chat.syncGithub')}
-            </button>
+              {factories.map((f) => {
+                const rName = reposById.get(f.repoId);
+                return (
+                  <option key={f.id} value={f.id}>
+                    {rName ? `${f.name} · ${rName}` : f.name}
+                  </option>
+                );
+              })}
+            </select>
+          ) : (
+            <h1 className="truncate text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
+              {activeFactory.name}
+            </h1>
           )}
-          <button
-            type="button"
-            data-testid="chat-view-board-btn"
-            onClick={() => void openFactory(activeFactory.id)}
-            className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-card)] hover:text-[var(--text-primary)]"
-          >
-            <KanbanSquare className="h-3.5 w-3.5" />
-            {t('chat.viewBoard')}
-          </button>
         </div>
       </div>
 
@@ -715,55 +670,47 @@ export function LeadChatView() {
         </div>
       </div>
 
-      <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/90 px-5 py-3.5 backdrop-blur-md">
-        <div className="mx-auto max-w-3xl rounded-2xl border border-[var(--border-card)] bg-[var(--bg-card)] p-2.5 shadow-sm focus-within:border-[var(--accent-primary)]/60">
+      <div className="shrink-0 px-6 pt-2 pb-6 lg:px-9">
+        <div className="forge-surface mx-auto max-w-3xl rounded-xl p-2.5 transition-colors focus-within:border-[var(--border-card)]">
           <textarea
             rows={3}
             data-testid="lead-chat-input"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
             onKeyDown={handleTextareaKeyDown}
             placeholder={t('chat.inputPlaceholder')}
-            className="w-full resize-none bg-transparent px-1.5 py-1 text-xs leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+            className="w-full resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus-visible:outline-none"
           />
 
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 data-testid="sharpen-btn"
-                title={t('chat.polishTooltip')}
+                title={t('chat.polishPrompt')}
+                aria-label={t('chat.polishPrompt')}
                 disabled={!inputText.trim() || sharpening}
                 onClick={() => void handleSharpen()}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-primary)]/20 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <Wand2 className="h-3.5 w-3.5" />
-                {sharpening ? t('chat.polishing') : t('chat.polishPrompt')}
-              </button>
-
-              <button
-                type="button"
-                data-testid="rigor-tier-pill"
-                onClick={() => setRigorTier((prev) => nextRigorTier(prev))}
-                title={t('chat.rigorTooltip')}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-card)] hover:text-[var(--text-primary)]"
-              >
-                <SlidersHorizontal className="h-3 w-3" />
-                <span>{t('chat.rigorLabel', { tier: localizeRigorTier(locale, rigorTier) })}</span>
+                <Wand2 className={`h-4 w-4 ${sharpening ? 'animate-pulse' : ''}`} />
               </button>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="hidden font-mono text-[10px] text-[var(--text-muted)] sm:inline">
-                {t('chat.directQueueHint')}
-              </span>
               <button
                 type="button"
                 data-testid="lead-chat-send-btn"
+                title={t('chat.sendTooltip')}
                 disabled={!inputText.trim() || sending}
                 onClick={() => void handleSend('chat')}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-40"
-                style={{ backgroundColor: 'var(--accent-primary)' }}
+                className="btn-mono-primary inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-colors disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" />
                 {t('chat.sendBtn')}

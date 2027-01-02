@@ -11,6 +11,7 @@ import {
   KeyRound,
   Loader2,
   Network,
+  Palette,
   Pencil,
   Plus,
   RefreshCw,
@@ -98,6 +99,11 @@ export function ComplianceSettings() {
   const saveRedlines = useFactoryStore((s) => s.saveRedlines);
   const saveRouting = useFactoryStore((s) => s.saveRouting);
   const setAddRepoOpen = useFactoryStore((s) => s.setAddRepoOpen);
+  const setThemeStudioOpen = useFactoryStore((s) => s.setThemeStudioOpen);
+  const toggleThemeMode = useFactoryStore((s) => s.toggleThemeMode);
+  const themeMode = useFactoryStore((s) => s.activeTheme.mode);
+  const nightShiftActive = useFactoryStore((s) => s.nightShiftActive);
+  const toggleNightShift = useFactoryStore((s) => s.toggleNightShift);
   const updateRepo = useFactoryStore((s) => s.updateRepo);
   const deleteRepo = useFactoryStore((s) => s.deleteRepo);
   const verifierSkillByRepo = useFactoryStore((s) => s.verifierSkillByRepo);
@@ -447,21 +453,16 @@ export function ComplianceSettings() {
   ];
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-6">
-      <div className="mx-auto max-w-[1160px] space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
-              {t('settings.title')}
-            </h1>
-            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              {t('settings.subtitle')}
-            </p>
-          </div>
+    <div className="h-full overflow-y-auto px-6 py-7 lg:px-9">
+      <div className="mx-auto max-w-[1060px] space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
+            {t('settings.title')}
+          </h1>
 
           <div
             role="tablist"
-            className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1"
+            className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1"
           >
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -473,10 +474,10 @@ export function ComplianceSettings() {
                   aria-selected={active}
                   data-testid={`settings-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                     active
-                      ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
+                      : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {tab.label}
@@ -487,59 +488,141 @@ export function ComplianceSettings() {
         </div>
 
         {activeTab === 'general' && (
-          <div className="space-y-6">
-            <section className="forge-surface flex flex-col gap-3 rounded-2xl p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                  <Globe className="h-4 w-4 text-[var(--accent-primary)]" />
+          <div className="flex flex-col">
+            <section className="grid grid-cols-1 items-start gap-4 pb-6 md:grid-cols-[minmax(200px,3fr)_minmax(0,7fr)] md:gap-7">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 text-[var(--text-muted)]" />
+                <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
                   {t('settings.languageHeading')}
-                  <span className="rounded-full bg-[var(--color-success)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--color-success)]">
-                    {t('settings.languageSyncedTray')}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                  {t('settings.languageDesc')}
-                </p>
+                </h2>
               </div>
-              <div className="flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface-subtle)] p-1">
-                {SUPPORTED_LOCALES.map((loc) => {
-                  const active = locale === loc;
-                  return (
-                    <button
-                      key={loc}
-                      type="button"
-                      data-testid={`settings-locale-${loc}`}
-                      onClick={() => void setLocale(loc)}
-                      className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                        active
-                          ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {loc === 'zh-CN' ? t('common.languageZh') : t('common.languageEn')}
-                    </button>
-                  );
-                })}
+              <div className="forge-surface flex flex-wrap items-center justify-start gap-3 rounded-xl px-4 py-3.5">
+                <div className="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
+                  {SUPPORTED_LOCALES.map((loc) => {
+                    const active = locale === loc;
+                    return (
+                      <button
+                        key={loc}
+                        type="button"
+                        data-testid={`settings-locale-${loc}`}
+                        onClick={() => void setLocale(loc)}
+                        className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
+                            : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {loc === 'zh-CN' ? t('common.languageZh') : t('common.languageEn')}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </section>
 
-            <section className="forge-surface rounded-2xl p-5">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                  <FolderGit2 className="h-4 w-4 text-[var(--accent-primary)]" />
-                  {t('settings.reposHeading', { count: dashboard?.repos.length ?? 0 })}
+            <section className="grid grid-cols-1 items-start gap-4 border-t border-[var(--border-subtle)] py-6 md:grid-cols-[minmax(200px,3fr)_minmax(0,7fr)] md:gap-7">
+              <div className="flex items-center gap-2">
+                <Palette className="h-4 w-4 text-[var(--text-muted)]" />
+                <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                  {t('settings.appearanceHeading')}
+                </h2>
+              </div>
+              <div className="forge-surface flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3.5">
+                <div className="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
+                  <button
+                    type="button"
+                    data-testid="settings-theme-dark"
+                    onClick={() => void toggleThemeMode('dark')}
+                    className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      themeMode === 'dark'
+                        ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
+                        : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {t('settings.themeDark')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-theme-light"
+                    onClick={() => void toggleThemeMode('light')}
+                    className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      themeMode === 'light'
+                        ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
+                        : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {t('settings.themeLight')}
+                  </button>
                 </div>
                 <button
                   type="button"
+                  data-testid="settings-open-theme-studio-btn"
+                  onClick={() => setThemeStudioOpen(true)}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+                >
+                  <Palette className="h-3.5 w-3.5" />
+                  <span>{t('settings.openThemeStudio')}</span>
+                </button>
+              </div>
+            </section>
+
+            <section className="grid grid-cols-1 items-start gap-4 border-t border-[var(--border-subtle)] py-6 md:grid-cols-[minmax(200px,3fr)_minmax(0,7fr)] md:gap-7">
+              <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                {t('settings.sleepGuardHeading')}
+              </h2>
+              <div className="forge-surface flex flex-wrap items-center justify-start gap-3 rounded-xl px-4 py-3.5">
+                <div className="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
+                  <button
+                    type="button"
+                    data-testid="settings-sleep-off"
+                    onClick={() => {
+                      if (nightShiftActive) void toggleNightShift();
+                    }}
+                    className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      !nightShiftActive
+                        ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
+                        : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {t('settings.sleepOff')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-sleep-on"
+                    onClick={() => {
+                      if (!nightShiftActive) void toggleNightShift();
+                    }}
+                    className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      nightShiftActive
+                        ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
+                        : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {t('settings.sleepOn')}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section className="grid grid-cols-1 items-start gap-4 border-t border-[var(--border-subtle)] py-6 md:grid-cols-[minmax(200px,3fr)_minmax(0,7fr)] md:gap-7">
+              <div className="flex flex-col items-start gap-3">
+                <div className="flex items-center gap-2">
+                  <FolderGit2 className="h-4 w-4 text-[var(--text-muted)]" />
+                  <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                    {t('settings.reposHeading', { count: dashboard?.repos.length ?? 0 })}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-add-repo-btn"
                   onClick={() => setAddRepoOpen(true)}
-                  className="flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)]"
-                  style={{ backgroundColor: 'var(--accent-primary)' }}
+                  className="btn-mono-primary flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   {t('map.addProject')}
                 </button>
               </div>
-              <div className="space-y-2">
+              <div className="space-y-3">
                 {dashboard?.repos.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-xs text-[var(--text-muted)]">
                     {t('settings.reposEmpty')}
@@ -750,7 +833,7 @@ export function ComplianceSettings() {
                             <button
                               type="button"
                               onClick={() => void handleSaveRepoEdit()}
-                              className="rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)]"
+                              className="btn-mono-primary rounded-lg px-3 py-1.5 text-xs font-semibold"
                             >
                               {t('common.saveChanges')}
                             </button>
@@ -903,7 +986,7 @@ export function ComplianceSettings() {
                                     setExportBusyByRepo((prev) => ({ ...prev, [repo.id]: false }));
                                   }
                                 }}
-                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 px-2.5 py-1 text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/20 disabled:opacity-45"
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-45"
                               >
                                 {exportBusyByRepo[repo.id] ? (
                                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -1172,7 +1255,7 @@ export function ComplianceSettings() {
                               type="button"
                               data-testid={`engine-login-btn-${cliKey}`}
                               onClick={() => void launchEngineCliLogin(cliKey)}
-                              className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-primary-fg)] hover:opacity-90"
+                              className="btn-mono-primary inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] font-semibold"
                             >
                               <Terminal className="h-3.5 w-3.5" />
                               <span>{t('v4.settings.loginTerminalBtn')}</span>
@@ -1200,7 +1283,7 @@ export function ComplianceSettings() {
                   data-testid="proxy-save-btn"
                   disabled={savingProxy}
                   onClick={() => void handleSaveProxy()}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-45"
+                  className="btn-mono-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-45"
                 >
                   <Save className="h-3.5 w-3.5" />
                   <span>{t('v4.settings.proxySaveBtn')}</span>
@@ -1422,7 +1505,7 @@ export function ComplianceSettings() {
                       data-testid="specialty-save-btn"
                       disabled={savingSpecialty}
                       onClick={() => void handleSaveSpecialty()}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-45"
+                      className="btn-mono-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-45"
                     >
                       <Save className="h-3.5 w-3.5" />
                       <span>{t('v4.settings.specialtySaveBtn')}</span>
@@ -1494,7 +1577,7 @@ export function ComplianceSettings() {
                               type="button"
                               disabled={!(keyDrafts[key] ?? '').trim()}
                               onClick={() => void handleSaveSecret(key)}
-                              className="whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
+                              className="btn-mono-primary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
                             >
                               {t('common.save')}
                             </button>
@@ -1597,7 +1680,7 @@ export function ComplianceSettings() {
                   <button
                     type="button"
                     onClick={() => void handleSaveRouting()}
-                    className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)]"
+                    className="btn-mono-primary flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold"
                   >
                     <Save className="h-3.5 w-3.5" />
                     {t('settings.saveRouting')}

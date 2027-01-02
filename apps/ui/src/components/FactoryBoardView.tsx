@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
-  ArrowLeft,
   CheckCheck,
   GitBranch,
   GitMerge,
@@ -20,7 +19,6 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { BotAvatar } from '@/components/BotAvatar';
 import { BilingualTextBlock, needsZhTranslation } from '@/components/v2/BilingualTextBlock';
 import { DecisionForkCard } from '@/components/v2/DecisionForkCard';
 import { DependencyGateBadge } from '@/components/v2/DependencyGateBadge';
@@ -373,7 +371,9 @@ function KanbanColumn({
 
 export function FactoryBoardView() {
   const { locale, t } = useI18n();
+  const dashboard = useFactoryStore((s) => s.dashboard);
   const factoryDetail = useFactoryStore((s) => s.factoryDetail);
+  const openFactory = useFactoryStore((s) => s.openFactory);
   const setActiveView = useFactoryStore((s) => s.setActiveView);
   const openChatForFactory = useFactoryStore((s) => s.openChatForFactory);
   const openCard = useFactoryStore((s) => s.openCard);
@@ -432,6 +432,8 @@ export function FactoryBoardView() {
   }
 
   const { factory, repo, memoryRules } = factoryDetail;
+  const allFactories = dashboard?.factories ?? [];
+  const reposById = new Map((dashboard?.repos ?? []).map((r) => [r.id, r.name]));
   const recentAutoRules = memoryRules.filter((r) => r.verdict === 'AUTO_APPLY' && r.status === 'active');
   const pendingRules = memoryRules.filter((r) => r.status === 'pending');
   const pendingDecisions = (factoryDetail.decisionCards ?? []).filter((d) => d.status === 'pending');
@@ -490,56 +492,30 @@ export function FactoryBoardView() {
         }}
       />
 
-      <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/80 px-4 py-2.5 backdrop-blur-md">
+      <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-3">
         <div className="flex min-w-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setActiveView('map')}
-            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            {t('board.factoryMapBtn')}
-          </button>
-
-          <BotAvatar
-            name={factory.leadName}
-            avatar={factory.leadAvatar}
-            size={32}
-            active={factory.workingCount > 0}
-            needsYou={factory.needsYouCount > 0}
-          />
-
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                {factory.name}
-              </h1>
-              <span className="truncate rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                {factory.leadName} · {repo.name}
-              </span>
-            </div>
-            <div className="tabular-nums flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-              <span className="whitespace-nowrap text-[var(--color-success)]">
-                {t('board.workingCount', { count: factory.workingCount })}
-              </span>
-              <span>·</span>
-              <span
-                className={`whitespace-nowrap ${
-                  factory.needsYouCount > 0 ? 'font-medium text-[var(--accent-primary)]' : ''
-                }`}
-              >
-                {t('board.needYouCount', { count: factory.needsYouCount })}
-              </span>
-              {approvePlan.skippedRedlineCount > 0 && (
-                <>
-                  <span>·</span>
-                  <span className="whitespace-nowrap font-medium text-[var(--color-redline)]">
-                    {t('board.redlineLocked', { count: approvePlan.skippedRedlineCount })}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
+          {allFactories.length > 1 ? (
+            <select
+              data-testid="board-factory-switcher"
+              aria-label={t('board.factorySwitchAria')}
+              value={factory.id}
+              onChange={(e) => void openFactory(e.target.value)}
+              className="h-9 max-w-[440px] rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 text-[15px] font-semibold text-[var(--text-primary)] outline-none hover:border-[var(--text-muted)]"
+            >
+              {allFactories.map((f) => {
+                const rName = reposById.get(f.repoId);
+                return (
+                  <option key={f.id} value={f.id}>
+                    {rName ? `${f.name} · ${rName}` : f.name}
+                  </option>
+                );
+              })}
+            </select>
+          ) : (
+            <h1 className="truncate text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
+              {factory.name}
+            </h1>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -547,7 +523,7 @@ export function FactoryBoardView() {
             type="button"
             data-testid="board-new-task-btn"
             onClick={() => void openChatForFactory(factory.id)}
-            className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--accent-primary)]/45 bg-[var(--accent-primary)]/12 px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-primary)]/20"
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]"
           >
             <MessageSquarePlus className="h-3.5 w-3.5" />
             {t('board.newTaskBtn')}
@@ -557,19 +533,16 @@ export function FactoryBoardView() {
             type="button"
             data-testid="factory-info-toggle"
             onClick={() => setInfoOpen((v) => !v)}
-            className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+            className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-[11.5px] font-medium transition-colors ${
               infoOpen
-                ? 'border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/12 text-[var(--accent-primary)]'
-                : 'border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Info className="h-3.5 w-3.5" />
             {t('board.factoryInfo')}
             {pendingRules.length > 0 && (
-              <span
-                className="tabular-nums rounded-full px-1.5 py-0.5 text-[9px] font-semibold text-[var(--accent-primary-fg)]"
-                style={{ backgroundColor: 'var(--accent-primary)' }}
-              >
+              <span className="tabular-nums rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-primary)]">
                 {pendingRules.length}
               </span>
             )}
@@ -578,9 +551,9 @@ export function FactoryBoardView() {
           <button
             type="button"
             onClick={() => void toggleFactoryApprovalMode(factory)}
-            className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+            className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-[11.5px] font-medium transition-colors ${
               factory.approvalMode === 'ai_gatekeeper_low_risk'
-                ? 'border-[var(--color-success)]/45 bg-[var(--color-success)]/12 text-[var(--color-success)]'
+                ? 'border-[var(--color-success)]/45 bg-[var(--success-soft)] text-[var(--color-success)]'
                 : 'border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
             }`}
             title={t('board.approvalModeTitle')}
@@ -596,7 +569,7 @@ export function FactoryBoardView() {
           <button
             type="button"
             onClick={() => void toggleFactoryStatus(factory)}
-            className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]/60"
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
           >
             {factory.status === 'running' ? (
               <>
@@ -615,8 +588,7 @@ export function FactoryBoardView() {
             type="button"
             disabled={approvePlan.eligibleCount === 0}
             onClick={() => void approveAllFactory(factory.id)}
-            className="flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-            style={{ backgroundColor: 'var(--accent-primary)' }}
+            className="btn-mono-primary flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[11.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40"
             title={
               approvePlan.skippedRedlineCount > 0
                 ? t('board.approveAllTitleWithSkip', {

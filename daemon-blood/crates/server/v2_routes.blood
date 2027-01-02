@@ -334,6 +334,16 @@ pub fn update_card_v2_from_body(mut st: DaemonState, card: domain.Card, body: [u
         meta.repro_status = .PendingBefore
     }
     let _ = try db.save_card_v2_meta(mut st.store, meta)
+    if has_rigor {
+        if (db.get_card_human_meta(mut st.store, card.id) ?? .None) is .Some(hm) {
+            hm.rigor_tier = match next_rigor {
+                .Fast => .Light
+                .Standard => .Standard
+                .Rigorous => .Strict
+            }
+            let _ = try db.upsert_card_human_meta(mut st.store, hm)
+        }
+    }
     .None
 }
 

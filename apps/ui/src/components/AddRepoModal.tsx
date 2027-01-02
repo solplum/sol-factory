@@ -597,8 +597,7 @@ export function AddRepoModal() {
                   !rootPath.trim() ||
                   (isMixedWithSubs && mixedMode === 'sub_repos' && selectedSubRepoPaths.length === 0)
                 }
-                className="rounded-lg px-4 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
-                style={{ backgroundColor: 'var(--accent-primary)' }}
+                className="btn-mono-primary rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-40"
               >
                 {isMixedWithSubs && mixedMode === 'sub_repos'
                   ? t('addRepo.submitSubRepos', { count: selectedSubRepoPaths.length })

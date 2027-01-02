@@ -27,6 +27,7 @@ import { BilingualTextBlock } from '@/components/v2/BilingualTextBlock';
 import { CardAdvancedToggles } from '@/components/v2/CardAdvancedToggles';
 import { DependencyGateBadge } from '@/components/v2/DependencyGateBadge';
 import { EvidenceLadderPanel } from '@/components/v2/EvidenceLadderPanel';
+import { RigorTierSelector } from '@/components/v2/RigorTierSelector';
 import {
   localizeArtifactKind,
   localizeAuditAction,
@@ -181,6 +182,7 @@ export function CardDetailView() {
   const explainCard = useFactoryStore((s) => s.explainCard);
   const toggleFactoryStatus = useFactoryStore((s) => s.toggleFactoryStatus);
   const lockUpstreamCard = useFactoryStore((s) => s.lockUpstreamCard);
+  const updateCardRigor = useFactoryStore((s) => s.updateCardRigor);
   const lockCardDirection = useFactoryStore((s) => s.lockCardDirection);
   const runCardJudgeSelfCheck = useFactoryStore((s) => s.runCardJudgeSelfCheck);
   const translateCard = useFactoryStore((s) => s.translateCard);
@@ -950,6 +952,24 @@ export function CardDetailView() {
                 </li>
               ))}
             </ul>
+          </div>
+        )}
+        {card && card.columnState !== 'merged' && card.columnState !== 'cancelled' && (
+          <div
+            data-testid="card-rigor-override"
+            className="border-t border-[var(--border-subtle)] pt-3"
+          >
+            <div className="mb-2 text-[11px] font-medium text-[var(--text-muted)]">
+              {t('card.rigorOverrideLabel')}
+            </div>
+            <RigorTierSelector
+              value={card.rigorTier ?? 'standard'}
+              effectiveTier={card.effectiveRigorTier}
+              rigorAutoEscalated={card.rigorAutoEscalated}
+              rigorEscalationReason={card.rigorEscalationReason}
+              compact
+              onChange={(tier) => void updateCardRigor(card.id, tier)}
+            />
           </div>
         )}
       </section>

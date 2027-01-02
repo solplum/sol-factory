@@ -224,7 +224,14 @@ pub fn is_valid_theme_id(id: &str) -> bool {
 pub fn seed_builtin_themes(themes_dir: &Path) -> Result<(), String> {
     let obsidian_dir = themes_dir.join("obsidian-forge-dark");
     let obsidian_path = obsidian_dir.join("theme.json");
-    if !obsidian_path.exists() {
+    let should_write_obsidian = if !obsidian_path.exists() {
+        true
+    } else {
+        fs::read_to_string(&obsidian_path)
+            .map(|raw| raw.contains("\"#0B0C0F\"") && raw.contains("\"#F97316\""))
+            .unwrap_or(false)
+    };
+    if should_write_obsidian {
         fs::create_dir_all(&obsidian_dir)
             .map_err(|e| format!("Failed to create {}: {}", obsidian_dir.display(), e))?;
         fs::write(&obsidian_path, BUILTIN_OBSIDIAN_FORGE_DARK)
@@ -233,7 +240,14 @@ pub fn seed_builtin_themes(themes_dir: &Path) -> Result<(), String> {
 
     let daylight_dir = themes_dir.join("daylight-studio-light");
     let daylight_path = daylight_dir.join("theme.json");
-    if !daylight_path.exists() {
+    let should_write_daylight = if !daylight_path.exists() {
+        true
+    } else {
+        fs::read_to_string(&daylight_path)
+            .map(|raw| raw.contains("\"#F6F7F9\"") && raw.contains("\"#C2410C\""))
+            .unwrap_or(false)
+    };
+    if should_write_daylight {
         fs::create_dir_all(&daylight_dir)
             .map_err(|e| format!("Failed to create {}: {}", daylight_dir.display(), e))?;
         fs::write(&daylight_path, BUILTIN_DAYLIGHT_STUDIO_LIGHT)
@@ -685,30 +699,30 @@ pub fn open_themes_dir(state: State<'_, ThemeState>) -> Result<(), String> {
 }
 
 const BUILTIN_OBSIDIAN_FORGE_DARK: &str = r##"{
-  // Sol Software Factory default dark theme — obsidian canvas & warm forge orange
+  // Sol Software Factory default dark theme — monochrome graphite with signal-only orange
   "id": "obsidian-forge-dark",
   "label": "Obsidian Forge",
   "mode": "dark",
   "seeds": {
-    "background": "#0B0C0F",
-    "foreground": "#F2F3F5",
-    "primary": "#F97316",
-    "primaryForeground": "#0B0C0F",
-    "sidebar": "#0E1015",
-    "card": "#13161C",
-    "border": "#222630",
-    "cardBorder": "#2A2F3A",
+    "background": "#0A0A0C",
+    "foreground": "#F4F4F6",
+    "primary": "#F07A1F",
+    "primaryForeground": "#0B0B0E",
+    "sidebar": "#0E0E11",
+    "card": "#141418",
+    "border": "#22222A",
+    "cardBorder": "#2D2D37",
     "needsYouBg": "#1F140B",
-    "needsYouBorder": "#F97316",
-    "redline": "#EF4444",
-    "success": "#22C55E",
+    "needsYouBorder": "#F07A1F",
+    "redline": "#F87171",
+    "success": "#34D399",
     "warning": "#F59E0B",
     "link": "#60A5FA",
-    "terminalBg": "#090B0E",
-    "glow": "rgba(249, 115, 22, 0.22)"
+    "terminalBg": "#090A0D",
+    "glow": "rgba(240, 122, 31, 0.20)"
   },
   "syntax": {
-    "comment": "#6B7280",
+    "comment": "#8A8A98",
     "keyword": "#FB923C",
     "string": "#4ADE80",
     "function": "#60A5FA",
@@ -720,36 +734,36 @@ const BUILTIN_OBSIDIAN_FORGE_DARK: &str = r##"{
 "##;
 
 const BUILTIN_DAYLIGHT_STUDIO_LIGHT: &str = r##"{
-  // Crisp daylight studio theme for bright workspaces
+  // Crisp monochrome porcelain light theme with accessible signal orange
   "id": "daylight-studio-light",
   "label": "Daylight Studio",
   "mode": "light",
   "seeds": {
-    "background": "#F6F7F9",
-    "foreground": "#111318",
-    "primary": "#C2410C",
+    "background": "#F4F4F7",
+    "foreground": "#121216",
+    "primary": "#A13808",
     "primaryForeground": "#FFFFFF",
-    "sidebar": "#ECEEF2",
+    "sidebar": "#ECECF0",
     "card": "#FFFFFF",
-    "border": "#D8DCE4",
-    "cardBorder": "#CBD1DC",
-    "needsYouBg": "#FFF7ED",
-    "needsYouBorder": "#EA580C",
-    "redline": "#DC2626",
-    "success": "#16A34A",
-    "warning": "#D97706",
-    "link": "#2563EB",
-    "terminalBg": "#111318",
-    "glow": "rgba(234, 88, 12, 0.16)"
+    "border": "#DCDCE3",
+    "cardBorder": "#CFCFD8",
+    "needsYouBg": "#FDF2EC",
+    "needsYouBorder": "#A13808",
+    "redline": "#B91C1C",
+    "success": "#046C4E",
+    "warning": "#92400E",
+    "link": "#1D4ED8",
+    "terminalBg": "#121216",
+    "glow": "rgba(161, 56, 8, 0.14)"
   },
   "syntax": {
-    "comment": "#6B7280",
-    "keyword": "#C2410C",
-    "string": "#15803D",
+    "comment": "#5E5E6E",
+    "keyword": "#A13808",
+    "string": "#046C4E",
     "function": "#1D4ED8",
-    "number": "#B45309",
+    "number": "#92400E",
     "deleted": "#B91C1C",
-    "inserted": "#15803D"
+    "inserted": "#046C4E"
   }
 }
 "##;

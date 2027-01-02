@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_DAYLIGHT_THEME,
   DEFAULT_OBSIDIAN_THEME,
   applyThemeToDocument,
   themeToCssVariables,
@@ -7,18 +8,22 @@ import {
 import type { LoadedTheme } from '@/types';
 
 describe('theme CSS variable injection', () => {
-  it('maps obsidian-forge-dark seeds and syntax tokens to exact CSS vars', () => {
+  it('maps C-palette obsidian-forge-dark seeds and syntax tokens to exact CSS vars', () => {
     const vars = themeToCssVariables(DEFAULT_OBSIDIAN_THEME);
-    expect(vars['--bg-canvas']).toBe('#0B0C0F');
-    expect(vars['--text-primary']).toBe('#F2F3F5');
-    expect(vars['--accent-primary']).toBe('#F97316');
-    expect(vars['--color-success']).toBe('#22C55E');
-    expect(vars['--color-redline']).toBe('#EF4444');
-    expect(vars['--bg-terminal']).toBe('#090B0E');
-    expect(vars['--bg-surface-subtle']).toBe('#181C24');
-    expect(vars['--bg-pill']).toBe('rgba(255,255,255,0.08)');
-    expect(vars['--bg-pill-hover']).toBe('rgba(255,255,255,0.14)');
-    expect(vars['--accent-primary-fg']).toBe('#0B0C0F');
+    expect(vars['--bg-canvas']).toBe('#0A0A0C');
+    expect(vars['--text-primary']).toBe('#F4F4F6');
+    expect(vars['--text-secondary']).toBe('#A8A8B3');
+    expect(vars['--text-muted']).toBe('#9696A5');
+    expect(vars['--accent-primary']).toBe('#F07A1F');
+    expect(vars['--btn-primary-bg']).toBe('#F2F2F5');
+    expect(vars['--btn-primary-fg']).toBe('#0B0B0E');
+    expect(vars['--color-success']).toBe('#34D399');
+    expect(vars['--color-redline']).toBe('#F87171');
+    expect(vars['--bg-terminal']).toBe('#090A0D');
+    expect(vars['--bg-surface-subtle']).toBe('#18181E');
+    expect(vars['--bg-pill']).toBe('rgba(244,244,246,0.08)');
+    expect(vars['--bg-pill-hover']).toBe('rgba(244,244,246,0.13)');
+    expect(vars['--accent-primary-fg']).toBe('#0B0B0E');
     expect(vars['--text-terminal']).toBe('#F2F3F5');
     expect(vars['--text-terminal-muted']).toBe('#9CA3AF');
     expect(vars['--syntax-keyword']).toBe('#FB923C');
@@ -26,16 +31,9 @@ describe('theme CSS variable injection', () => {
     expect(vars['--wallpaper-factory-map']).toBe('none');
   });
 
-  it('sanitizes wallpaper URLs, clamps opacity, and emits light-mode semantic surface tokens', () => {
+  it('sanitizes wallpaper URLs, clamps opacity, and emits light-mode C-palette tokens', () => {
     const custom: LoadedTheme = {
-      ...DEFAULT_OBSIDIAN_THEME,
-      id: 'daylight-studio-light',
-      label: 'Daylight Studio',
-      mode: 'light',
-      seeds: {
-        ...DEFAULT_OBSIDIAN_THEME.seeds,
-        primaryForeground: '#FFFFFF',
-      },
+      ...DEFAULT_DAYLIGHT_THEME,
       wallpapers: {
         factoryMap: { src: 'javascript:alert(1)', opacity: 2.5 },
         board: { src: 'bg.png', dataUrl: 'data:image/png;base64,iVBORw==', opacity: -0.2 },
@@ -43,9 +41,13 @@ describe('theme CSS variable injection', () => {
     };
 
     const vars = themeToCssVariables(custom);
-    expect(vars['--bg-surface-subtle']).toBe('#EEF1F6');
-    expect(vars['--bg-pill']).toBe('rgba(15,23,42,0.07)');
-    expect(vars['--bg-pill-hover']).toBe('rgba(15,23,42,0.12)');
+    expect(vars['--bg-canvas']).toBe('#F4F4F7');
+    expect(vars['--accent-primary']).toBe('#A13808');
+    expect(vars['--btn-primary-bg']).toBe('#18181D');
+    expect(vars['--btn-primary-fg']).toBe('#FFFFFF');
+    expect(vars['--bg-surface-subtle']).toBe('#ECECF0');
+    expect(vars['--bg-pill']).toBe('rgba(18,18,22,0.06)');
+    expect(vars['--bg-pill-hover']).toBe('rgba(18,18,22,0.11)');
     expect(vars['--accent-primary-fg']).toBe('#FFFFFF');
     expect(vars['--text-terminal']).toBe('#F2F3F5');
     expect(vars['--text-terminal-muted']).toBe('#9CA3AF');
@@ -58,7 +60,7 @@ describe('theme CSS variable injection', () => {
     applyThemeToDocument(custom, el);
     expect(el.getAttribute('data-theme-mode')).toBe('light');
     expect(el.getAttribute('data-theme-id')).toBe('daylight-studio-light');
-    expect(el.style.getPropertyValue('--accent-primary')).toBe('#F97316');
-    expect(el.style.getPropertyValue('--bg-surface-subtle')).toBe('#EEF1F6');
+    expect(el.style.getPropertyValue('--accent-primary')).toBe('#A13808');
+    expect(el.style.getPropertyValue('--bg-surface-subtle')).toBe('#ECECF0');
   });
 });

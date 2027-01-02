@@ -83,8 +83,8 @@ export function RigorTierSelector({
                 compact ? 'py-1.5' : 'py-2'
               } ${
                 active
-                  ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]'
+                  ? 'border border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs'
+                  : 'border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]'
               }`}
             >
               <span className="flex items-center gap-1 text-xs font-semibold">

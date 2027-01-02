@@ -880,3 +880,184 @@ test "v4_pillar_b_routes: require_approval decide flow (L0 12/12 replace, harden
         let _ = try dir.close()
     }
 }
+
+test "phase2: tick_auto_memory_weave skips empty DB, runs weekly_auto when due, and respects interval" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-p2-autoweave-")?
+        let base = dir.path()
+        let data_dir = std.path.join(base, "data")
+        let repo_dir = std.path.join(base, "repo")
+        let _ = try std.sys.Fs.make_dir_all(data_dir)
+        let _ = try std.sys.Fs.make_dir_all(repo_dir)
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let st = init_daemon_state(move store, data_dir, "tok-p2-auto")
+        let t0 = st.started_at_ms
+        // Empty DB: skips auto weave even when check window elapsed
+        st.last_auto_weave_check_ms = t0 - 120_000
+        assert !tick_auto_memory_weave(mut st, t0)
+        assert (db.list_memory_weave_runs(mut st.store) ?? []).is_empty()
+
+        // Seed repo + rule so weekly_auto runs
+        let _ = try pb_seed_repo(mut st, "r_aw", "AutoRepo", repo_dir, .None, .None)
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "ru_aw_1",
+                repo_id: .Some("r_aw"),
+                factory_id: .None,
+                source_card_id: .None,
+                rule_text: "Always verify state transitions before returning success.",
+                target_file: .Some("rules.md"),
+                verdict: .NeedsYou,
+                reason: "needs review",
+                status: .Pending,
+                applied_patch: .None,
+                created_at: t0,
+            },
+        )
+        st.last_auto_weave_check_ms = t0 - 120_000
+        assert tick_auto_memory_weave(mut st, t0)
+        let runs1 = db.list_memory_weave_runs(mut st.store) ?? []
+        assert runs1.len() == 1
+        assert runs1[0].trigger == "weekly_auto"
+
+        // Immediate retry before WEEKLY_WEAVE_INTERVAL_MS is skipped
+        st.last_auto_weave_check_ms = t0 - 120_000
+        assert !tick_auto_memory_weave(mut st, t0 + 1_000)
+
+        // Morning briefing summary reflects latest auto weave run
+        let summary_opt = build_briefing_weave_summary(mut st)
+        assert summary_opt.is_some()
+
+        // After WEEKLY_WEAVE_INTERVAL_MS elapses, runs again
+        let t_next = runs1[0].completed_at + domain.WEEKLY_WEAVE_INTERVAL_MS + 1_000
+        st.last_auto_weave_check_ms = t_next - 120_000
+        assert tick_auto_memory_weave(mut st, t_next)
+        let runs2 = db.list_memory_weave_runs(mut st.store) ?? []
+        assert runs2.len() == 2
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "phase2: chat auto rigor inherits factory default and PATCH cards syncs chatRigorTier" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-p2-rigor-")?
+        let base = dir.path()
+        let data_dir = std.path.join(base, "data")
+        let repo_dir = std.path.join(base, "repo")
+        let _ = try std.sys.Fs.make_dir_all(data_dir)
+        let _ = try std.sys.Fs.make_dir_all(repo_dir)
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let st = init_daemon_state(move store, data_dir, "tok-p2-rigor")
+        let _ = try pb_seed_repo(mut st, "r_rg", "RigorRepo", repo_dir, .None, .None)
+        let _ = try pb_seed_factory(mut st, "f_rg", "r_rg", "RigorLab")
+        let f_meta = domain.default_factory_v2_meta("f_rg")
+        f_meta.default_rigor_tier = .Rigorous
+        let _ = try db.save_factory_v2_meta(mut st.store, f_meta)
+
+        let .Some(fac) = (db.get_factory(mut st.store, "f_rg") ?? .None) else {
+            close_daemon_state(move st)
+            let _ = try dir.close()
+            assert false
+            return
+        }
+        let created_res = try create_v3_card_with_contract(
+            mut st,
+            fac,
+            "Verify rigor inheritance",
+            "Check auto inherits rigorous",
+            "Restate",
+            ["Passes check"],
+            .Auto,
+            "en-US",
+        )
+        let created = match created_res {
+            .Ok(c) => c
+            .Err(_) => {
+                close_daemon_state(move st)
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let v2_created = db.load_card_v2_meta(mut st.store, created.id) ?? domain.default_card_v2_meta(created.id)
+        assert v2_created.rigor_tier == .Rigorous
+        assert v2_created.effective_rigor_tier == .Rigorous
+
+        // PATCH /v1/cards/:id updates both rigorTier and chatRigorTier
+        let _ = update_card_v2_from_body(mut st, created, std.bytes.of_str("{\"rigorTier\":\"fast\"}").view_of())
+        let v2_after = db.load_card_v2_meta(mut st.store, created.id) ?? domain.default_card_v2_meta(created.id)
+        assert v2_after.rigor_tier == .Fast
+        let hm_after = db.get_card_human_meta(mut st.store, created.id) ?? .None
+        match hm_after {
+            .Some(hm) => assert hm.rigor_tier == .Light
+            .None => assert false
+        }
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}
+
+test "phase2: POST /v1/rules/:id/restore restores ignored rule to pending and rejects active rule" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sol-p2-restore-")?
+        let data_dir = std.path.join(dir.path(), "data")
+        let _ = try std.sys.Fs.make_dir_all(data_dir)
+        let store = match (try db.open_memory()) {
+            .Ok(s) => s
+            .Err(_) => {
+                let _ = try dir.close()
+                assert false
+                return
+            }
+        }
+        let st = init_daemon_state(move store, data_dir, "tok-p2-restore")
+        let _ = try db.upsert_rule(
+            mut st.store,
+            domain.MemoryRule {
+                id: "ru_res_1",
+                repo_id: .None,
+                factory_id: .None,
+                source_card_id: .None,
+                rule_text: "Keep validation strict at boundaries.",
+                target_file: .None,
+                verdict: .NeedsYou,
+                reason: "review",
+                status: .Pending,
+                applied_patch: .None,
+                created_at: 100,
+            },
+        )
+        let auth: Option<str> = .Some("Bearer tok-p2-restore")
+        let r_bad = dispatch_http(mut st, "POST", "/v1/rules/ru_res_1/restore", std.bytes.of_str("").view_of(), auth, .None)
+        assert r_bad.status == 409
+
+        let r_ign = dispatch_http(mut st, "POST", "/v1/rules/ru_res_1/ignore", std.bytes.of_str("").view_of(), auth, .None)
+        assert r_ign.status == 200
+        assert pb_resp_text(r_ign).contains("\"status\":\"rejected\"")
+
+        let r_ok = dispatch_http(mut st, "POST", "/v1/rules/ru_res_1/restore", std.bytes.of_str("").view_of(), auth, .None)
+        assert r_ok.status == 200
+        assert pb_resp_text(r_ok).contains("\"status\":\"pending\"")
+
+        close_daemon_state(move st)
+        let _ = try dir.close()
+    }
+}

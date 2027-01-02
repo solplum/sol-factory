@@ -304,6 +304,23 @@ export class SolFactoryApi {
     });
   }
 
+  updateCard(
+    cardId: string,
+    body: {
+      rigorTier?: RigorTier;
+      isBugFix?: boolean;
+      arenaEnabled?: boolean;
+      formalVerifyEnabled?: boolean;
+      requiresUserLock?: boolean;
+      dependsOnCardIds?: string[];
+    },
+  ): Promise<Card> {
+    return this.request<Card>(`/v1/cards/${encodeURIComponent(cardId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
   getCard(cardId: string, locale?: SupportedLocale): Promise<CardDetailResponse> {
     const loc = locale ?? getActiveLocale();
     return this.request<CardDetailResponse>(
@@ -580,6 +597,12 @@ export class SolFactoryApi {
     return this.request<RedlineConfig>('/v1/settings/redlines', {
       method: 'PUT',
       body: JSON.stringify(body),
+    });
+  }
+
+  restoreRule(id: string): Promise<MemoryRule> {
+    return this.request<MemoryRule>(`/v1/rules/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
     });
   }
 

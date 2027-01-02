@@ -339,8 +339,7 @@ export function NewFactoryModal() {
                   <button
                     type="submit"
                     disabled={!prompt.trim() || !effectiveRepoId || compiling}
-                    className="flex items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:opacity-40"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
+                    className="btn-mono-primary flex items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-40"
                   >
                     {compiling ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />

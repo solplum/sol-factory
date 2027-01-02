@@ -7,7 +7,6 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
-  Sunrise,
   TrainFront,
   Undo2,
 } from 'lucide-react';
@@ -89,30 +88,11 @@ export function MorningBriefing() {
 
   return (
     <div className="h-full overflow-y-auto px-6 py-6">
-      <div className="mx-auto max-w-[1160px] space-y-6">
-        <div className="flex items-center gap-3">
-          <div
-            className="flex h-11 w-11 items-center justify-center rounded-2xl"
-            style={{
-              background:
-                'linear-gradient(135deg, rgba(249,115,22,0.28) 0%, rgba(245,158,11,0.12) 100%)',
-              color: 'var(--accent-primary)',
-            }}
-          >
-            <Sunrise className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
-              {t('briefing.title')}
-            </h1>
-            <p className="text-xs text-[var(--text-secondary)]">
-              {t('briefing.subtitle', {
-                autoMerged: briefing.autoMerged.length,
-                redlines: briefing.pendingRedlines.length,
-                rules: briefing.pendingRules.length,
-              })}
-            </p>
-          </div>
+      <div className="mx-auto max-w-[1060px] space-y-6">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
+            {t('briefing.title')}
+          </h1>
         </div>
 
         {weaveSummary && (
@@ -366,9 +346,11 @@ export function MorningBriefing() {
                         textClassName="text-xs leading-relaxed text-[var(--text-primary)]"
                       />
                     </div>
-                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                      {localizeRuleReason(locale, rule.reason)}
-                    </p>
+                    {(rule.conflictWithRuleId || rule.conflictSummary || rule.verdict === 'REJECT') && (
+                      <p className="mt-1 text-[11px] text-[var(--color-warning)]">
+                        {localizeRuleReason(locale, rule.reason)}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     {(() => {
@@ -383,7 +365,7 @@ export function MorningBriefing() {
                           disabled={awaitingZh}
                           title={awaitingZh ? t('rules.approveWaitingZhTooltip') : undefined}
                           onClick={() => void approveRule(rule.id)}
-                          className="flex-1 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                          className="btn-mono-primary flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           {t('briefing.approveRule')}
                         </button>

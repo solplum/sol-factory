@@ -206,8 +206,7 @@ export function CardThreadPanel({
           disabled={!draft.trim() || sending}
           onClick={() => void submit()}
           aria-label={t('card.thread.sendAria')}
-          className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-35"
-          style={{ backgroundColor: 'var(--accent-primary)' }}
+          className="btn-mono-primary flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-35"
         >
           {draft.trim() ? <Send className="h-3.5 w-3.5" /> : <CornerDownLeft className="h-3.5 w-3.5" />}
         </button>

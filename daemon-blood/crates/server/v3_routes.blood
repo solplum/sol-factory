@@ -438,9 +438,27 @@ priv fn create_v3_card_with_contract(
         blocked_by_card_ids: [],
     }
     db.upsert_card_human_meta(mut st.store, meta)?
+    let f_meta = db.load_factory_v2_meta(mut st.store, factory.id) ?? domain.default_factory_v2_meta(factory.id)
+    let card_override: Option<domain.RigorTier> = if rigor_tier == .Auto {
+        .None
+    } else {
+        .Some(domain.chat_rigor_to_v2_rigor(rigor_tier))
+    }
+    let (eff_tier, escalated, esc_reason) = domain.resolve_effective_rigor(
+        f_meta.default_rigor_tier,
+        card_override,
+        card.risk_level,
+        0u64,
+        false,
+    )
     let v2_meta = domain.default_card_v2_meta(card_id.clone())
-    v2_meta.rigor_tier = domain.chat_rigor_to_v2_rigor(rigor_tier)
-    v2_meta.effective_rigor_tier = domain.chat_rigor_to_v2_rigor(rigor_tier)
+    v2_meta.rigor_tier = match card_override {
+        .Some(r) => r
+        .None => f_meta.default_rigor_tier
+    }
+    v2_meta.effective_rigor_tier = eff_tier
+    v2_meta.rigor_auto_escalated = escalated
+    v2_meta.rigor_escalation_reason = esc_reason
     let _ = try db.save_card_v2_meta(mut st.store, v2_meta)
 
     if !clean_restate.is_empty() {

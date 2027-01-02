@@ -266,13 +266,13 @@ describe('v3 Human Clarity & Card Workspace UI', () => {
     const { getAllByTestId, getByTestId, queryByTestId } = render(<LeadChatView />);
 
     expect(getAllByTestId('sharpen-btn')).toHaveLength(1);
+    expect(getByTestId('sharpen-btn').textContent?.trim()).toBe('');
+    expect(getByTestId('sharpen-btn')).toHaveAttribute('aria-label', 'Polish prompt');
     expect(queryByTestId('include-jargon-toggle')).toBeNull();
     expect(queryByTestId('reframe-terms-section')).toBeNull();
-    const rigorPill = getByTestId('rigor-tier-pill');
-    expect(rigorPill.textContent).toContain('Auto');
-
-    fireEvent.click(rigorPill);
-    expect(rigorPill.textContent).toContain('Fast');
+    expect(queryByTestId('rigor-tier-pill')).toBeNull();
+    expect(queryByTestId('chat-sync-github-btn')).toBeNull();
+    expect(queryByTestId('chat-view-board-btn')).toBeNull();
 
     expect(getByTestId('lead-restatement')).toBeInTheDocument();
     expect(queryByTestId('boundary-warning')).toBeNull();
@@ -300,7 +300,7 @@ describe('v3 Human Clarity & Card Workspace UI', () => {
     });
     expect(sharpenSpy).toHaveBeenCalledWith('fac-1', {
       text: 'Fix footer alignment',
-      rigorTier: 'light',
+      rigorTier: 'auto',
     });
 
     await act(async () => {
@@ -308,7 +308,7 @@ describe('v3 Human Clarity & Card Workspace UI', () => {
     });
     expect(sendChatSpy).toHaveBeenCalledWith('fac-1', {
       text: 'Fix footer alignment',
-      rigorTier: 'light',
+      rigorTier: 'auto',
       mode: 'direct_queue',
     });
   });

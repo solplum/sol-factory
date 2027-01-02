@@ -30,7 +30,7 @@ import {
   setTrayBadge,
 } from '@/lib/tauri';
 import { localizeVerifierDriftKind } from '@/i18n/semantic';
-import { DEFAULT_OBSIDIAN_THEME, applyThemeToDocument } from '@/lib/theme';
+import { DEFAULT_DAYLIGHT_THEME, DEFAULT_OBSIDIAN_THEME, applyThemeToDocument } from '@/lib/theme';
 import type {
   ActiveView,
   ApprovalRequestedPayload,
@@ -464,6 +464,7 @@ interface FactoryStoreState {
   cardLoading: boolean;
   briefing: MorningBriefingResponse | null;
   rules: MemoryRule[];
+  lastIgnoredRuleId: string | null;
   redlines: RedlineConfig | null;
   routing: RoleRoutingConfig | null;
   verifierSkillByRepo: Record<string, VerifierSkillStatus>;
@@ -524,6 +525,7 @@ interface FactoryStoreState {
   refreshSettings: () => Promise<void>;
   refreshThemes: () => Promise<void>;
   applyThemeById: (id: string) => Promise<void>;
+  toggleThemeMode: (targetMode?: 'dark' | 'light') => Promise<void>;
 
   sendLeadChat: (factoryId: string, body: LeadChatSendRequest) => Promise<LeadChatSendResponse | null>;
   sharpenPrompt: (factoryId: string, body: Omit<SharpenRequest, 'factoryId'>) => Promise<SharpenResult | null>;
@@ -552,7 +554,9 @@ interface FactoryStoreState {
   evaluateRule: (body: EvaluateRuleRequest) => Promise<MemoryRule>;
   approveRule: (id: string) => Promise<void>;
   ignoreRule: (id: string) => Promise<void>;
+  restoreRule: (id: string) => Promise<void>;
   undoRule: (id: string) => Promise<void>;
+  updateCardRigor: (cardId: string, rigorTier: RigorTier) => Promise<void>;
   deleteRule: (id: string) => Promise<void>;
   purgeArchivedRules: () => Promise<number>;
   translateRule: (id: string) => Promise<MemoryRule | null>;
@@ -748,6 +752,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
   cardLoading: false,
   briefing: null,
   rules: [],
+  lastIgnoredRuleId: null,
   redlines: null,
   routing: null,
   verifierSkillByRepo: {},
@@ -1499,6 +1504,22 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     }
   },
 
+  toggleThemeMode: async (targetMode) => {
+    const current = get().activeTheme.mode;
+    const nextMode: 'dark' | 'light' = targetMode ?? (current === 'dark' ? 'light' : 'dark');
+    const preferredId = nextMode === 'dark' ? 'obsidian-forge-dark' : 'daylight-studio-light';
+    const match =
+      get().themes.find((th) => th.id === preferredId) ??
+      get().themes.find((th) => th.mode === nextMode);
+    if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__ && match) {
+      await get().applyThemeById(match.id);
+      return;
+    }
+    const fallbackTheme = nextMode === 'dark' ? DEFAULT_OBSIDIAN_THEME : DEFAULT_DAYLIGHT_THEME;
+    applyThemeToDocument(fallbackTheme);
+    set({ activeTheme: fallbackTheme, themeError: null });
+  },
+
   createRepo: async (body, opts) => {
     const api = get().api;
     if (!api) return;
@@ -1807,11 +1828,14 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     await api.approveRule(id);
+    if (get().lastIgnoredRuleId === id) {
+      set({ lastIgnoredRuleId: null });
+    }
     get().pushToast({ tone: 'success', title: tCurrent('toast.ruleApproved') });
     await Promise.all([
       get().refreshRules(),
       get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
-      get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+      get().briefing !== null || get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
     ]);
   },
 
@@ -1819,11 +1843,27 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     const api = get().api;
     if (!api) return;
     await api.ignoreRule(id);
+    set({ lastIgnoredRuleId: id });
     get().pushToast({ tone: 'info', title: tCurrent('toast.ruleIgnored') });
     await Promise.all([
       get().refreshRules(),
       get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
-      get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+      get().briefing !== null || get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+    ]);
+  },
+
+  restoreRule: async (id) => {
+    const api = get().api;
+    if (!api) return;
+    await api.restoreRule(id);
+    if (get().lastIgnoredRuleId === id) {
+      set({ lastIgnoredRuleId: null });
+    }
+    get().pushToast({ tone: 'success', title: tCurrent('toast.ruleRestored') });
+    await Promise.all([
+      get().refreshRules(),
+      get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+      get().briefing !== null || get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
     ]);
   },
 
@@ -1835,7 +1875,27 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
     await Promise.all([
       get().refreshRules(),
       get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+      get().briefing !== null || get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
     ]);
+  },
+
+  updateCardRigor: async (cardId, rigorTier) => {
+    const api = get().api;
+    if (!api) return;
+    try {
+      await api.updateCard(cardId, { rigorTier });
+      get().pushToast({ tone: 'success', title: tCurrent('toast.cardRigorUpdated') });
+      await Promise.all([
+        get().selectedCardId === cardId ? get().openCard(cardId) : Promise.resolve(),
+        get().selectedFactoryId ? get().refreshFactory(get().selectedFactoryId!) : Promise.resolve(),
+      ]);
+    } catch (err) {
+      get().pushToast({
+        tone: 'error',
+        title: tCurrent('toast.cardRigorFailed'),
+        detail: localizeError(get().locale, err),
+      });
+    }
   },
 
   deleteRule: async (id) => {
@@ -2239,6 +2299,7 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
             : s.factoryDetail,
       }));
       get().pushToast({ tone: 'success', title: tCurrent('toast.verifierBootstrapped') });
+      await get().refreshDashboard();
       return status;
     } catch (err) {
       get().pushToast({
@@ -2408,7 +2469,10 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
         ...merged,
       });
       get().pushToast({ tone: 'success', title: tCurrent('toast.ruleConflictResolved') });
-      await get().refreshRules();
+      await Promise.all([
+        get().refreshRules(),
+        get().briefing !== null || get().activeView === 'briefing' ? get().refreshBriefing() : Promise.resolve(),
+      ]);
       return updated;
     } catch (err) {
       get().pushToast({
