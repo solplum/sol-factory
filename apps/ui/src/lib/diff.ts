@@ -116,3 +116,41 @@ export function diffStats(lines: DiffLine[]): { added: number; deleted: number; 
   }
   return { added, deleted, files };
 }
+
+export function quickDiffStats(patch: string): {
+  hasDiff: boolean;
+  added: number;
+  deleted: number;
+  files: number;
+} {
+  if (!patch.trim()) {
+    return { hasDiff: false, added: 0, deleted: 0, files: 0 };
+  }
+  let added = 0;
+  let deleted = 0;
+  let files = 0;
+  let start = 0;
+  const len = patch.length;
+  while (start <= len) {
+    const nl = patch.indexOf('\n', start);
+    const rawEnd = nl === -1 ? len : nl;
+    const end = rawEnd > start && patch.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+    if (end > start) {
+      const ch = patch.charCodeAt(start);
+      if (ch === 43) {
+        if (!patch.startsWith('+++ ', start)) {
+          added += 1;
+        }
+      } else if (ch === 45) {
+        if (!patch.startsWith('--- ', start)) {
+          deleted += 1;
+        }
+      } else if (ch === 100 && patch.startsWith('diff --git ', start)) {
+        files += 1;
+      }
+    }
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  return { hasDiff: true, added, deleted, files };
+}

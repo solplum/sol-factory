@@ -220,17 +220,54 @@ export function LiveTerminalPane({ run }: { run: AgentRun }) {
         .catch(() => undefined);
     }
 
+    let pendingChunks: Uint8Array[] = [];
+    let pendingBytes = 0;
+    let flushScheduled = false;
+
+    const flushTerminalChunks = () => {
+      flushScheduled = false;
+      const currentTerm = termRef.current;
+      if (cancelled || !currentTerm || pendingChunks.length === 0) {
+        pendingChunks = [];
+        pendingBytes = 0;
+        return;
+      }
+      if (pendingChunks.length === 1) {
+        currentTerm.write(pendingChunks[0]);
+      } else {
+        const merged = new Uint8Array(pendingBytes);
+        let offset = 0;
+        for (let i = 0; i < pendingChunks.length; i++) {
+          const chunk = pendingChunks[i];
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        currentTerm.write(merged);
+      }
+      pendingChunks = [];
+      pendingBytes = 0;
+    };
+
     const unsub = subscribeTerminalChunks(run.id, (b64) => {
       if (!termRef.current) return;
+      let chunk: Uint8Array;
       try {
-        termRef.current.write(decodeBase64ToBytes(b64));
+        chunk = decodeBase64ToBytes(b64);
       } catch {
-        termRef.current.write(b64);
+        chunk = new TextEncoder().encode(b64);
+      }
+      pendingChunks.push(chunk);
+      pendingBytes += chunk.byteLength;
+      if (!flushScheduled) {
+        flushScheduled = true;
+        queueMicrotask(flushTerminalChunks);
       }
     });
 
     return () => {
       cancelled = true;
+      pendingChunks = [];
+      pendingBytes = 0;
       unsub();
     };
   }, [run.id, api]);

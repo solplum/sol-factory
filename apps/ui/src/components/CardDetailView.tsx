@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -48,7 +49,7 @@ import {
   localizeVerifiabilityTier,
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
-import { diffStats, parseUnifiedDiff, tokenizeCodeLine } from '@/lib/diff';
+import { parseUnifiedDiff, quickDiffStats, tokenizeCodeLine, type DiffLine } from '@/lib/diff';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
 import { PILL_SPRING } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
@@ -344,11 +345,17 @@ export function CardDetailView() {
     return () => window.removeEventListener('keydown', onKey);
   }, [card, closeCard, goRelative, handleApprove, selectedCardId]);
 
-  const diffLines = useMemo(
-    () => parseUnifiedDiff(cardDetail?.diffPatch ?? ''),
+  const stats = useMemo(
+    () => quickDiffStats(cardDetail?.diffPatch ?? ''),
     [cardDetail?.diffPatch],
   );
-  const stats = useMemo(() => diffStats(diffLines), [diffLines]);
+  const hasDiff = stats.hasDiff;
+  const shouldParseDiff =
+    techDrawerOpen && hasDiff && (activeTechTab === null || activeTechTab === 'diff');
+  const diffLines = useMemo(
+    () => (shouldParseDiff ? parseUnifiedDiff(cardDetail?.diffPatch ?? '') : []),
+    [cardDetail?.diffPatch, shouldParseDiff],
+  );
 
   const media = useMemo(() => {
     if (!api || !cardDetail) {
@@ -417,7 +424,7 @@ export function CardDetailView() {
 
   const populatedTechTabs = useMemo(() => {
     const tabs: Array<{ id: TechTabId; label: string }> = [];
-    if (diffLines.length > 0) {
+    if (hasDiff) {
       tabs.push({ id: 'diff', label: t('card.techTab.diff') });
     }
     if (
@@ -445,7 +452,7 @@ export function CardDetailView() {
     cardDetail?.artifacts.length,
     cardDetail?.auditEvents.length,
     cardDetail?.breakerReport,
-    diffLines.length,
+    hasDiff,
     externalChanges.length,
     subRepoCommits.length,
     t,
@@ -455,6 +462,17 @@ export function CardDetailView() {
     activeTechTab && populatedTechTabs.some((tab) => tab.id === activeTechTab)
       ? activeTechTab
       : populatedTechTabs[0]?.id ?? null;
+
+  const diffScrollRef = useRef<HTMLDivElement | null>(null);
+  const useVirtualDiff =
+    techDrawerOpen && effectiveTechTab === 'diff' && diffLines.length > 80;
+  const diffVirtualizer = useVirtualizer({
+    count: useVirtualDiff ? diffLines.length : 0,
+    getScrollElement: () => diffScrollRef.current,
+    estimateSize: () => 20,
+    overscan: 20,
+    enabled: useVirtualDiff,
+  });
 
   if (!selectedCardId) return null;
 
@@ -494,7 +512,7 @@ export function CardDetailView() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {diffLines.length > 0 && (
+            {hasDiff && (
               <span className="tabular-nums rounded-full bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px]">
                 <span style={{ color: 'var(--syntax-inserted)' }}>+{stats.added}</span>{' '}
                 <span style={{ color: 'var(--syntax-deleted)' }}>-{stats.deleted}</span>
@@ -546,84 +564,115 @@ export function CardDetailView() {
                   })}
                 </div>
 
-            {effectiveTechTab === 'diff' && diffLines.length > 0 && (
-              <div data-testid="unified-diff-section">
-                <div className="mb-2 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-                  <span>{t('approval.diffHeading')}</span>
-                  <div className="tabular-nums flex items-center gap-2 font-mono">
-                    <span style={{ color: 'var(--syntax-inserted)' }}>+{stats.added}</span>
-                    <span style={{ color: 'var(--syntax-deleted)' }}>-{stats.deleted}</span>
-                    <span>{t('approval.diffFiles', { count: stats.files })}</span>
-                  </div>
-                </div>
-                <div className="overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] font-mono text-[11px] text-[var(--text-terminal)]">
-                  <div className="max-h-[420px] overflow-auto">
-                    {diffLines.map((line, i) => {
-                      if (line.kind === 'meta' || line.kind === 'hunk') {
-                        return (
-                          <div
-                            key={i}
-                            className={`px-3 py-0.5 text-[10px] ${
-                              line.kind === 'hunk'
-                                ? 'bg-[var(--color-link)]/15 text-[var(--color-link)]'
-                                : 'border-b border-white/10 bg-[var(--bg-terminal)] text-[var(--text-terminal-muted)]'
-                            }`}
-                          >
-                            {line.text}
-                          </div>
-                        );
-                      }
+            {effectiveTechTab === 'diff' && diffLines.length > 0 && (() => {
+              const renderDiffLine = (line: DiffLine, key: number) => {
+                if (line.kind === 'meta' || line.kind === 'hunk') {
+                  return (
+                    <div
+                      key={key}
+                      className={`px-3 py-0.5 text-[10px] ${
+                        line.kind === 'hunk'
+                          ? 'bg-[var(--color-link)]/15 text-[var(--color-link)]'
+                          : 'border-b border-white/10 bg-[var(--bg-terminal)] text-[var(--text-terminal-muted)]'
+                      }`}
+                    >
+                      {line.text}
+                    </div>
+                  );
+                }
 
-                      const tokens = tokenizeCodeLine(line.text);
-                      const bg =
-                        line.kind === 'add'
-                          ? 'color-mix(in srgb, var(--syntax-inserted) 14%, transparent)'
-                          : line.kind === 'del'
-                            ? 'color-mix(in srgb, var(--syntax-deleted) 14%, transparent)'
-                            : 'transparent';
-                      const sign = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ';
-                      const signColor =
-                        line.kind === 'add'
-                          ? 'var(--syntax-inserted)'
-                          : line.kind === 'del'
-                            ? 'var(--syntax-deleted)'
-                            : 'var(--text-terminal-muted)';
+                const tokens = tokenizeCodeLine(line.text);
+                const bg =
+                  line.kind === 'add'
+                    ? 'color-mix(in srgb, var(--syntax-inserted) 14%, transparent)'
+                    : line.kind === 'del'
+                      ? 'color-mix(in srgb, var(--syntax-deleted) 14%, transparent)'
+                      : 'transparent';
+                const sign = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ';
+                const signColor =
+                  line.kind === 'add'
+                    ? 'var(--syntax-inserted)'
+                    : line.kind === 'del'
+                      ? 'var(--syntax-deleted)'
+                      : 'var(--text-terminal-muted)';
 
-                      return (
-                        <div
-                          key={i}
-                          className="flex whitespace-pre leading-5"
-                          style={{ backgroundColor: bg }}
+                return (
+                  <div
+                    key={key}
+                    className="flex whitespace-pre leading-5"
+                    style={{ backgroundColor: bg }}
+                  >
+                    <span className="tabular-nums w-10 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-terminal-muted)]">
+                      {line.oldNum ?? ''}
+                    </span>
+                    <span className="tabular-nums w-10 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-terminal-muted)]">
+                      {line.newNum ?? ''}
+                    </span>
+                    <span
+                      className="w-4 shrink-0 select-none text-center"
+                      style={{ color: signColor }}
+                    >
+                      {sign}
+                    </span>
+                    <span className="pr-4">
+                      {tokens.map((tok, ti) => (
+                        <span
+                          key={ti}
+                          style={tok.colorVar ? { color: tok.colorVar } : undefined}
                         >
-                          <span className="tabular-nums w-10 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-terminal-muted)]">
-                            {line.oldNum ?? ''}
-                          </span>
-                          <span className="tabular-nums w-10 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-terminal-muted)]">
-                            {line.newNum ?? ''}
-                          </span>
-                          <span
-                            className="w-4 shrink-0 select-none text-center"
-                            style={{ color: signColor }}
-                          >
-                            {sign}
-                          </span>
-                          <span className="pr-4">
-                            {tokens.map((tok, ti) => (
-                              <span
-                                key={ti}
-                                style={tok.colorVar ? { color: tok.colorVar } : undefined}
-                              >
-                                {tok.text}
-                              </span>
-                            ))}
-                          </span>
+                          {tok.text}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                );
+              };
+
+              return (
+                <div data-testid="unified-diff-section">
+                  <div className="mb-2 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                    <span>{t('approval.diffHeading')}</span>
+                    <div className="tabular-nums flex items-center gap-2 font-mono">
+                      <span style={{ color: 'var(--syntax-inserted)' }}>+{stats.added}</span>
+                      <span style={{ color: 'var(--syntax-deleted)' }}>-{stats.deleted}</span>
+                      <span>{t('approval.diffFiles', { count: stats.files })}</span>
+                    </div>
+                  </div>
+                  <div className="overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] font-mono text-[11px] text-[var(--text-terminal)]">
+                    <div ref={diffScrollRef} className="max-h-[420px] overflow-auto">
+                      {useVirtualDiff ? (
+                        <div
+                          style={{
+                            height: `${diffVirtualizer.getTotalSize()}px`,
+                            position: 'relative',
+                            width: '100%',
+                          }}
+                        >
+                          {diffVirtualizer.getVirtualItems().map((vRow) => (
+                            <div
+                              key={vRow.key}
+                              data-index={vRow.index}
+                              ref={diffVirtualizer.measureElement}
+                              style={{
+                                position: 'absolute',
+                                top: 0,
+                                left: 0,
+                                width: '100%',
+                                transform: `translateY(${vRow.start}px)`,
+                              }}
+                            >
+                              {renderDiffLine(diffLines[vRow.index], vRow.index)}
+                            </div>
+                          ))}
                         </div>
-                      );
-                    })}
+                      ) : (
+                        diffLines.map((line, i) => renderDiffLine(line, i))
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {effectiveTechTab === 'verification' && (
               <div className="space-y-4">

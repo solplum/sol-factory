@@ -28,7 +28,14 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const nativeFromBase64 = (
+  Uint8Array as unknown as { fromBase64?: (b64: string) => Uint8Array }
+).fromBase64;
+
 export function decodeBase64ToBytes(b64: string): Uint8Array {
+  if (typeof nativeFromBase64 === 'function') {
+    return nativeFromBase64.call(Uint8Array, b64);
+  }
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
