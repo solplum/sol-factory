@@ -103,6 +103,13 @@ pub fn json_ok(body: str) -> http.Response {
     )
 }
 
+pub fn json_ok_bytes(move body: std.bytes.Bytes) -> http.Response {
+    with_cors(
+        http.Response.bytes(200, std.bytes.Bytes.into_vec(move body))
+            .with_content_type("application/json; charset=utf-8"),
+    )
+}
+
 pub fn json_status(status: u16, body: str) -> http.Response {
     with_cors(
         http.Response.text(status, body.clone())

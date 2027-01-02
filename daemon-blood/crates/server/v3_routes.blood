@@ -276,46 +276,168 @@ priv fn read_diff_patch_from_artifacts(arts: [domain.ProofArtifact]) -> str need
     ""
 }
 
-priv fn encode_full_card_fields(
+priv fn write_full_card_json_into(
+    mut out: std.bytes.Bytes,
     rec: db.FullCardRecord,
     summary: domain.HumanSummary,
     blocked_by: [domain.DependencyLockInfo],
     stage_opt: Option<domain.CardStageStep>,
     judge_opt: Option<db.CardJudgeDbRow>,
-) -> str {
-    let base_v2_extra = ""
-    push_card_v2_fields(mut base_v2_extra, rec.v2)
-    let base = splice_json_fields(encode_card(rec.card), base_v2_extra)
+) {
+    let c = rec.card
+    let m = rec.v2
+    let v4 = rec.v4
+    out.push_str("{\"id\":")
+    j_escape_into(mut out, c.id)
+    out.push_str(",\"factoryId\":")
+    j_escape_into(mut out, c.factory_id)
+    out.push_str(",\"repoId\":")
+    j_escape_into(mut out, c.repo_id)
+    out.push_str(",\"seqNumber\":${c.seq_number},\"title\":")
+    j_escape_into(mut out, c.title)
+    out.push_str(",\"description\":")
+    j_escape_into(mut out, c.description)
+    out.push_str(",\"columnState\":")
+    j_escape_into(mut out, domain.column_state_to_wire(c.column_state))
+    out.push_str(",\"assignedRole\":")
+    jb_opt_str(mut out, c.assigned_role)
+    out.push_str(",\"worktreePath\":")
+    jb_opt_str(mut out, c.worktree_path)
+    out.push_str(",\"branchName\":")
+    jb_opt_str(mut out, c.branch_name)
+    out.push_str(",\"sandboxMode\":")
+    jb_opt_str(mut out, c.sandbox_mode)
+    out.push_str(",\"snapshotPath\":")
+    jb_opt_str(mut out, c.snapshot_path)
+    out.push_str(",\"externalChanges\":[")
+    let ef = true
+    for ec in c.external_changes {
+        if !ef { out.push_byte(44) }
+        out.push_str(encode_external_file_change(ec))
+        ef = false
+    }
+    out.push_str("],\"subRepoCommits\":[")
+    let sf = true
+    for sc in c.sub_repo_commits {
+        if !sf { out.push_byte(44) }
+        out.push_str(encode_sub_repo_commit(sc))
+        sf = false
+    }
+    out.push_str("],\"riskLevel\":")
+    j_escape_into(mut out, domain.risk_level_to_wire(c.risk_level))
+    out.push_str(",\"riskReasons\":")
+    jb_str_array(mut out, c.risk_reasons.view_of())
+    out.push_str(",\"retryCount\":${c.retry_count},\"baseSha\":")
+    jb_opt_str(mut out, c.base_sha)
+    out.push_str(",\"mergeSha\":")
+    jb_opt_str(mut out, c.merge_sha)
+    out.push_str(",\"prUrl\":")
+    jb_opt_str(mut out, c.pr_url)
+    out.push_str(",\"gatekeeperStatus\":")
+    match c.gatekeeper_status {
+        .Some(s) => j_escape_into(mut out, domain.gatekeeper_status_to_wire(s))
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"gatekeeperNotes\":")
+    jb_opt_str(mut out, c.gatekeeper_notes)
+    out.push_str(",\"explicitHumanApproved\":")
+    jb_bool(mut out, c.explicit_human_approved)
+    out.push_str(",\"reverted\":")
+    jb_bool(mut out, c.reverted)
+    out.push_str(",\"createdAt\":${c.created_at},\"updatedAt\":${c.updated_at},\"rigorTier\":")
+    j_escape_into(mut out, domain.rigor_tier_to_wire(m.rigor_tier))
+    out.push_str(",\"effectiveRigorTier\":")
+    j_escape_into(mut out, domain.rigor_tier_to_wire(m.effective_rigor_tier))
+    out.push_str(",\"rigorAutoEscalated\":")
+    jb_bool(mut out, m.rigor_auto_escalated)
+    out.push_str(",\"rigorEscalationReason\":")
+    jb_opt_str(mut out, m.rigor_escalation_reason)
+    out.push_str(",\"isBugFix\":")
+    jb_bool(mut out, m.is_bug_fix)
+    out.push_str(",\"reproStatus\":")
+    j_escape_into(mut out, domain.repro_status_to_wire(m.repro_status))
+    out.push_str(",\"arenaEnabled\":")
+    jb_bool(mut out, m.arena_enabled)
+    out.push_str(",\"formalVerifyEnabled\":")
+    jb_bool(mut out, m.formal_verify_enabled)
+    out.push_str(",\"titleZh\":")
+    jb_opt_str(mut out, m.title_zh)
+    out.push_str(",\"descriptionZh\":")
+    jb_opt_str(mut out, m.description_zh)
+    out.push_str(",\"translationStatus\":")
+    j_escape_into(mut out, domain.translation_status_to_wire(m.translation_status))
+    out.push_str(",\"dependsOnCardIds\":")
+    jb_str_array(mut out, m.depends_on_card_ids.view_of())
+    out.push_str(",\"dependencyLocked\":")
+    jb_bool(mut out, m.dependency_locked)
+    out.push_str(",\"blockingUpstreamIds\":")
+    jb_str_array(mut out, m.blocking_upstream_ids.view_of())
+    out.push_str(",\"requiresUserLock\":")
+    jb_bool(mut out, m.requires_user_lock)
+    out.push_str(",\"lockedByUserAt\":")
+    jb_opt_i64(mut out, m.locked_by_user_at)
+    out.push_str(",\"stagingMode\":")
+    j_escape_into(mut out, domain.staging_mode_to_wire(m.staging_mode))
+    out.push_str(",\"stagingEvidence\":")
+    match m.staging_evidence {
+        .Some(ev) => out.push_str(encode_staging_evidence(ev))
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"evidenceReport\":")
+    match m.evidence_report {
+        .Some(rep) => out.push_str(encode_evidence_report(rep))
+        .None => out.push_str("null")
+    }
     let restatement: Option<str> = match rec.human {
-        .Some(m) => m.lead_restatement.clone()
+        .Some(hm) => hm.lead_restatement.clone()
         .None => .None
     }
-    let criteria: Vec<str> = match rec.human {
-        .Some(m) => m.acceptance_criteria.clone()
-        .None => []
-    }
-    let bounds: Vec<str> = match rec.human {
-        .Some(m) => m.protected_boundaries.clone()
-        .None => []
-    }
     let rigor = match rec.human {
-        .Some(m) => m.rigor_tier
+        .Some(hm) => hm.rigor_tier
         .None => domain.ChatRigorTier.Auto
     }
-    let stage_json = match stage_opt {
-        .Some(st_step) => j_str(domain.card_stage_step_to_wire(st_step))
-        .None => "null"
+    out.push_str(",\"leadRestatement\":")
+    jb_opt_str(mut out, restatement)
+    out.push_str(",\"acceptanceCriteria\":")
+    match rec.human {
+        .Some(hm) => jb_str_array(mut out, hm.acceptance_criteria.view_of())
+        .None => out.push_str("[]")
     }
-
-    let extra = ""
-    extra.push("\"leadRestatement\":${j_opt_str(restatement)}")
-    extra.push(",\"acceptanceCriteria\":${j_str_array(criteria.view_of())}")
-    extra.push(",\"protectedBoundaries\":${j_str_array(bounds.view_of())}")
-    extra.push(",\"humanSummary\":${encode_human_summary(summary)}")
-    extra.push(",\"chatRigorTier\":${j_str(domain.chat_rigor_tier_to_wire(rigor))}")
-    extra.push(",\"blockedBy\":${encode_dependency_locks(blocked_by)}")
-    extra.push(",\"currentStage\":$stage_json")
-    let v4 = rec.v4
+    out.push_str(",\"protectedBoundaries\":")
+    match rec.human {
+        .Some(hm) => jb_str_array(mut out, hm.protected_boundaries.view_of())
+        .None => out.push_str("[]")
+    }
+    out.push_str(",\"humanSummary\":{\"whatChanged\":")
+    j_escape_into(mut out, summary.what_changed)
+    out.push_str(",\"whySafe\":")
+    j_escape_into(mut out, summary.why_safe)
+    out.push_str(",\"evidenceTier\":")
+    j_escape_into(mut out, domain.evidence_tier_to_wire(summary.evidence_tier))
+    out.push_str(",\"plainRiskReasons\":")
+    jb_str_array(mut out, summary.plain_risk_reasons.view_of())
+    out.push_str(",\"decisionForkQuestion\":")
+    jb_opt_str(mut out, summary.decision_fork_question)
+    out.push_str("},\"chatRigorTier\":")
+    j_escape_into(mut out, domain.chat_rigor_tier_to_wire(rigor))
+    out.push_str(",\"blockedBy\":[")
+    let bf = true
+    for d in blocked_by {
+        if !bf { out.push_byte(44) }
+        out.push_str("{\"blockedByCardId\":")
+        j_escape_into(mut out, d.blocked_by_card_id)
+        out.push_str(",\"blockedBySeq\":${d.blocked_by_seq},\"blockedByTitle\":")
+        j_escape_into(mut out, d.blocked_by_title)
+        out.push_str(",\"blockedByState\":")
+        j_escape_into(mut out, domain.column_state_to_wire(d.blocked_by_state))
+        out.push_byte(125)
+        bf = false
+    }
+    out.push_str("],\"currentStage\":")
+    match stage_opt {
+        .Some(st_step) => j_escape_into(mut out, domain.card_stage_step_to_wire(st_step))
+        .None => out.push_str("null")
+    }
     let mt_wire: Option<str> = match v4.merge_train_status {
         .Some(ms) => Option.Some(domain.merge_train_item_status_to_wire(ms))
         .None => Option.None
@@ -324,16 +446,161 @@ priv fn encode_full_card_fields(
         .Some(sp) => Option.Some(domain.task_specialty_to_wire(sp))
         .None => Option.None
     }
-    extra.push(",\"mergeBatchId\":${j_opt_str(v4.merge_batch_id)}")
-    extra.push(",\"mergeTrainStatus\":${j_opt_str(mt_wire)}")
-    extra.push(",\"taskSpecialty\":${j_opt_str(sp_wire)}")
-    extra.push(",\"effectiveEngine\":${j_opt_str(v4.effective_engine)}")
-    extra.push(",\"effectiveModel\":${j_opt_str(v4.effective_model)}")
-    extra.push(",\"effectiveEffort\":${j_opt_str(v4.effective_effort)}")
-    extra.push(",\"channelLabel\":${j_opt_str(v4.channel_label)}")
-    extra.push(",\"ableToFailMermaid\":${j_opt_str(v4.able_to_fail_mermaid)}")
-    extra.push(encode_judge_card_summary_from_row(judge_opt))
-    splice_json_fields(base, extra)
+    out.push_str(",\"mergeBatchId\":")
+    jb_opt_str(mut out, v4.merge_batch_id)
+    out.push_str(",\"mergeTrainStatus\":")
+    jb_opt_str(mut out, mt_wire)
+    out.push_str(",\"taskSpecialty\":")
+    jb_opt_str(mut out, sp_wire)
+    out.push_str(",\"effectiveEngine\":")
+    jb_opt_str(mut out, v4.effective_engine)
+    out.push_str(",\"effectiveModel\":")
+    jb_opt_str(mut out, v4.effective_model)
+    out.push_str(",\"effectiveEffort\":")
+    jb_opt_str(mut out, v4.effective_effort)
+    out.push_str(",\"channelLabel\":")
+    jb_opt_str(mut out, v4.channel_label)
+    out.push_str(",\"ableToFailMermaid\":")
+    jb_opt_str(mut out, v4.able_to_fail_mermaid)
+    if judge_opt is .Some(jr) {
+        let verdict_w: Option<str> = match jr.latest_verdict {
+            .Some(v) => .Some(domain.judge_verdict_to_wire(v))
+            .None => .None
+        }
+        out.push_str(",\"verifiabilityTier\":")
+        j_escape_into(mut out, domain.verifiability_tier_to_wire(jr.verifiability_tier))
+        out.push_str(",\"judgeVerdict\":")
+        jb_opt_str(mut out, verdict_w)
+        out.push_str(",\"judgeMode\":")
+        j_escape_into(mut out, domain.judge_mode_to_wire(jr.judge_mode))
+        out.push_str(",\"judgeAntiCheatStatus\":")
+        j_escape_into(mut out, domain.anti_cheat_status_to_wire(jr.anti_cheat_status))
+        out.push_str(",\"judgeBestScore\":")
+        jb_opt_f64(mut out, jr.best_score)
+        out.push_str(",\"judgeCurrentRound\":${jr.current_round},\"judgeMaxRounds\":${jr.max_rounds},\"nightShiftAutoLandAllowed\":")
+        jb_bool(mut out, jr.night_shift_auto_land_allowed)
+    }
+    out.push_byte(125)
+}
+
+priv fn encode_full_card_fields(
+    rec: db.FullCardRecord,
+    summary: domain.HumanSummary,
+    blocked_by: [domain.DependencyLockInfo],
+    stage_opt: Option<domain.CardStageStep>,
+    judge_opt: Option<db.CardJudgeDbRow>,
+) -> str {
+    let out = std.bytes.Bytes.with_capacity(1536)
+    write_full_card_json_into(mut out, rec, summary, blocked_by, stage_opt, judge_opt)
+    out.to_str() ?? "{}"
+}
+
+pub fn write_full_cards_array_into(
+    mut out: std.bytes.Bytes,
+    mut st: DaemonState,
+    recs: [db.FullCardRecord],
+    factory_id_opt: Option<str>,
+    locale: str,
+) needs { std.sys.Fs } {
+    let all_arts = match factory_id_opt {
+        .Some(fid) => db.list_artifacts_for_factory(mut st.store, fid) ?? []
+        .None => db.list_all_artifacts(mut st.store) ?? []
+    }
+    let art_slots: std.Map<str, u64> = std.Map.new()
+    let art_groups: Vec<Vec<domain.ProofArtifact>> = []
+    for a in all_arts {
+        if art_slots.lookup(a.card_id) is .Some(slot) {
+            art_groups[slot].push(a.clone())
+        } else {
+            let slot = art_groups.len()
+            let g: Vec<domain.ProofArtifact> = []
+            g.push(a.clone())
+            art_groups.push(g)
+            art_slots.insert(a.card_id.clone(), slot)
+        }
+    }
+
+    let all_runs = match factory_id_opt {
+        .Some(fid) => db.list_runs_for_factory(mut st.store, fid) ?? []
+        .None => db.list_all_runs(mut st.store) ?? []
+    }
+    let run_slots: std.Map<str, u64> = std.Map.new()
+    let run_groups: Vec<Vec<domain.AgentRun>> = []
+    for r in all_runs {
+        if r.card_id is .Some(cid) {
+            if run_slots.lookup(cid) is .Some(slot) {
+                run_groups[slot].push(r.clone())
+            } else {
+                let slot = run_groups.len()
+                let g: Vec<domain.AgentRun> = []
+                g.push(r.clone())
+                run_groups.push(g)
+                run_slots.insert(cid.clone(), slot)
+            }
+        }
+    }
+
+    let all_judges = match factory_id_opt {
+        .Some(fid) => db.list_judge_records_for_factory(mut st.store, fid) ?? []
+        .None => db.list_all_judge_records(mut st.store) ?? []
+    }
+    let judge_by_card: std.Map<str, db.CardJudgeDbRow> = std.Map.new()
+    for jr in all_judges {
+        judge_by_card.insert(jr.card_id.clone(), jr.clone())
+    }
+
+    let card_idx_by_id: std.Map<str, u64> = std.Map.new()
+    let ri: u64 = 0
+    while ri < recs.len() {
+        card_idx_by_id.insert(recs[ri].card.id.clone(), ri)
+        ri += 1
+    }
+
+    let empty_arts: Vec<domain.ProofArtifact> = []
+    let empty_runs: Vec<domain.AgentRun> = []
+    out.push_byte(91)
+    let first = true
+    for rec in recs {
+        if !first { out.push_byte(44) }
+        let cid = rec.card.id
+        let arts_slice = match art_slots.lookup(cid) {
+            .Some(slot) => art_groups[slot].view_of()
+            .None => empty_arts.view_of()
+        }
+        let runs_slice = match run_slots.lookup(cid) {
+            .Some(slot) => run_groups[slot].view_of()
+            .None => empty_runs.view_of()
+        }
+        let (_br_json, br_opt) = read_breaker_from_artifacts(arts_slice)
+        let diff_patch = read_diff_patch_from_artifacts(arts_slice)
+        let summary = domain.build_human_summary(rec.card, rec.human, arts_slice, br_opt, diff_patch, runs_slice, locale)
+        let blocked_by: Vec<domain.DependencyLockInfo> = []
+        if rec.human is .Some(hm) {
+            for bid in hm.blocked_by_card_ids {
+                if card_idx_by_id.lookup(bid) is .Some(bi) {
+                    let blocker = recs[bi].card
+                    blocked_by.push(domain.DependencyLockInfo {
+                        blocked_by_card_id: blocker.id.clone(),
+                        blocked_by_seq: blocker.seq_number,
+                        blocked_by_title: blocker.title.clone(),
+                        blocked_by_state: blocker.column_state,
+                    })
+                } else if (db.get_card(mut st.store, bid) ?? .None) is .Some(blocker) {
+                    blocked_by.push(domain.DependencyLockInfo {
+                        blocked_by_card_id: blocker.id.clone(),
+                        blocked_by_seq: blocker.seq_number,
+                        blocked_by_title: blocker.title.clone(),
+                        blocked_by_state: blocker.column_state,
+                    })
+                }
+            }
+        }
+        let stage = domain.derive_card_stage(rec.card, runs_slice, arts_slice, diff_patch)
+        let judge_opt = judge_by_card.lookup(cid)
+        write_full_card_json_into(mut out, rec, summary, blocked_by.view_of(), stage, judge_opt)
+        first = false
+    }
+    out.push_byte(93)
 }
 
 pub fn encode_full_cards_bulk(

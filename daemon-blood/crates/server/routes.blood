@@ -566,51 +566,48 @@ fn merge_single_card(
     (.Some(updated_card), .None)
 }
 
-fn encode_factory_detail(mut st: DaemonState, f: domain.Factory, locale: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn encode_factory_detail_bytes(mut st: DaemonState, f: domain.Factory, locale: str) -> std.bytes.Bytes needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let repo_json = if (db.get_full_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo_rec) {
         encode_repo_from_full(repo_rec)
     } else {
         "null"
     }
     let full_cards = db.list_full_cards_for_factory(mut st.store, f.id) ?? []
-    let (card_jsons, _sums, _vids) = encode_full_cards_bulk(mut st, full_cards.view_of(), .Some(f.id.clone()), locale)
-    let cj = "["
-    let cf = true
-    for c_json in card_jsons {
-        if !cf { cj.push(",") }
-        cj.push(c_json)
-        cf = false
-    }
-    cj.push("]")
+    let out = std.bytes.Bytes.with_capacity(full_cards.len() * 1400 + 2048)
+    out.push_str("{\"factory\":")
+    out.push_str(encode_factory_v2(mut st, f))
+    out.push_str(",\"repo\":")
+    out.push_str(repo_json)
+    out.push_str(",\"cards\":")
+    write_full_cards_array_into(mut out, mut st, full_cards.view_of(), .Some(f.id.clone()), locale)
     let runs = db.list_runs(mut st.store, .Some(f.id.clone()), true) ?? []
-    let rj = "["
+    out.push_str(",\"activeRuns\":[")
     let rf = true
     for r in runs {
-        if !rf { rj.push(",") }
-        rj.push(encode_run(r))
+        if !rf { out.push_byte(44) }
+        out.push_str(encode_run(r))
         rf = false
     }
-    rj.push("]")
     let rules = db.list_rules_with_v2(mut st.store, .None, .Some(f.id.clone())) ?? []
-    let rule_j = "["
+    out.push_str("],\"memoryRules\":[")
     let ruf = true
     for pair in rules {
-        if !ruf { rule_j.push(",") }
-        rule_j.push(encode_rule_with_v2(pair.0, pair.1))
+        if !ruf { out.push_byte(44) }
+        out.push_str(encode_rule_with_v2(pair.0, pair.1))
         ruf = false
     }
-    rule_j.push("]")
     let msgs = db.list_lead_messages(mut st.store, f.id) ?? []
-    let mj = "["
+    out.push_str("],\"leadMessages\":[")
     let mf = true
     for m in msgs {
-        if !mf { mj.push(",") }
-        mj.push(encode_lead_message(m))
+        if !mf { out.push_byte(44) }
+        out.push_str(encode_lead_message(m))
         mf = false
     }
-    mj.push("]")
-    let v2_extra = factory_detail_v2_extra_fields(mut st, f)
-    "{\"factory\":${encode_factory_v2(mut st, f)},\"repo\":$repo_json,\"cards\":$cj,\"activeRuns\":$rj,\"memoryRules\":$rule_j,\"leadMessages\":$mj$v2_extra}"
+    out.push_byte(93)
+    out.push_str(factory_detail_v2_extra_fields(mut st, f))
+    out.push_byte(125)
+    out
 }
 
 fn handle_approve_all(mut st: DaemonState, factory_id: Option<str>) -> http.Response needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -1051,7 +1048,8 @@ pub fn dispatch_http(
             let fid = segs[2]
             if method == "GET" {
                 if (db.get_factory(mut st.store, fid) ?? .None) is .Some(f) {
-                    return json_ok(encode_factory_detail(mut st, f, resolve_locale(query, [])))
+                    let body_bytes = encode_factory_detail_bytes(mut st, f, resolve_locale(query, []))
+                    return json_ok_bytes(move body_bytes)
                 }
                 return json_err(404, "not_found", "Factory not found: $fid")
             }
@@ -1136,16 +1134,9 @@ pub fn dispatch_http(
                 if method == "GET" {
                     let locale = resolve_locale(query, [])
                     let full_cards = db.list_full_cards_for_factory(mut st.store, fid) ?? []
-                    let (card_jsons, _sums, _vids) = encode_full_cards_bulk(mut st, full_cards.view_of(), .Some(fid.clone()), locale)
-                    let out = "["
-                    let first = true
-                    for c_json in card_jsons {
-                        if !first { out.push(",") }
-                        out.push(c_json)
-                        first = false
-                    }
-                    out.push("]")
-                    return json_ok(out)
+                    let out = std.bytes.Bytes.with_capacity(full_cards.len() * 1400 + 64)
+                    write_full_cards_array_into(mut out, mut st, full_cards.view_of(), .Some(fid.clone()), locale)
+                    return json_ok_bytes(move out)
                 }
                 if method == "POST" {
                     let f_opt = db.get_factory(mut st.store, fid) ?? .None
@@ -1717,7 +1708,8 @@ pub fn dispatch_http(
             if method == "GET" && sub == "logs" {
                 let offset = std.num.parse_u64(parse_query_param(query, "offset") ?? "0") ?? 0
                 let limit = std.num.parse_u64(parse_query_param(query, "limit") ?? "100") ?? 100
-                let chunks_json = "["
+                let out = std.bytes.Bytes.with_capacity(4096)
+                out.push_str("{\"chunks\":[")
                 let next_offset = offset
                 if st.run_log_slots.lookup(rid) is .Some(slot) {
                     let lines = st.run_log_streams[slot]
@@ -1726,15 +1718,17 @@ pub fn dispatch_http(
                     let i = offset
                     let first = true
                     while i < end {
-                        if !first { chunks_json.push(",") }
-                        chunks_json.push("{\"offset\":$i,\"data\":${j_str(lines[i])}}")
+                        if !first { out.push_byte(44) }
+                        out.push_str("{\"offset\":$i,\"data\":")
+                        j_escape_into(mut out, lines[i])
+                        out.push_byte(125)
                         first = false
                         i += 1
                     }
                     next_offset = end
                 }
-                chunks_json.push("]")
-                return json_ok("{\"chunks\":$chunks_json,\"nextOffset\":$next_offset}")
+                out.push_str("],\"nextOffset\":$next_offset}")
+                return json_ok_bytes(move out)
             }
             if method == "POST" && (sub == "pty-input" || sub == "pty-resize" || sub == "browser-takeover" || sub == "cancel") {
                 if sub == "cancel" {
