@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ChevronDown,
   ChevronRight,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { localizeError, localizeRepoKind, localizeWorkspaceKind } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
+import { MODAL_SPRING } from '@/lib/motion';
 import { pickDirectory } from '@/lib/tauri';
 import { useFactoryStore } from '@/store/factoryStore';
 import { ProtectedBoundaryEditor } from '@/components/v2/ProtectedBoundaryEditor';
@@ -25,6 +26,7 @@ const REPO_KINDS: RepoKind[] = ['web', 'fullstack', 'cli', 'library'];
 
 export function AddRepoModal() {
   const { locale, t } = useI18n();
+  const reducedMotion = Boolean(useReducedMotion());
   const api = useFactoryStore((s) => s.api);
   const open = useFactoryStore((s) => s.addRepoOpen);
   const setAddRepoOpen = useFactoryStore((s) => s.setAddRepoOpen);
@@ -274,9 +276,10 @@ export function AddRepoModal() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm"
         >
           <motion.form
-            initial={{ scale: 0.96, y: 10 }}
-            animate={{ scale: 1, y: 0 }}
-            exit={{ scale: 0.96, y: 10 }}
+            initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 8 }}
+            transition={reducedMotion ? { duration: 0.01 } : MODAL_SPRING}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleSubmit(e)}
             className="forge-surface flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl"

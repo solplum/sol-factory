@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Globe,
   KanbanSquare,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { localizeColumn } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
+import { Keycap, MODAL_SPRING } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 
 interface PaletteAction {
@@ -29,6 +31,7 @@ interface PaletteAction {
 
 export function CommandPalette() {
   const { locale, setLocale, t } = useI18n();
+  const reducedMotion = Boolean(useReducedMotion());
   const open = useFactoryStore((s) => s.commandPaletteOpen);
   const setOpen = useFactoryStore((s) => s.setCommandPaletteOpen);
   const setActiveView = useFactoryStore((s) => s.setActiveView);
@@ -267,45 +270,51 @@ export function CommandPalette() {
     }
   };
 
-  if (!open) return null;
-
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('topbar.commandPaletteTitle')}
-      onClick={() => setOpen(false)}
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/65 px-4 pt-[12vh] backdrop-blur-sm"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="forge-surface w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-card)]"
-      >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-3">
-          <Search className="h-4 w-4 text-[var(--text-muted)]" />
-          <input
-            ref={inputRef}
-            data-testid="command-palette-input"
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setActiveIdx(0);
-            }}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false;
-            }}
-            onKeyDown={handleInputKeyDown}
-            placeholder={t('palette.placeholder')}
-            className="flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus-visible:outline-none"
-          />
-          <kbd className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-            {t('common.escKey')}
-          </kbd>
-        </div>
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('topbar.commandPaletteTitle')}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={reducedMotion ? { duration: 0.01 } : { duration: 0.16 }}
+          onClick={() => setOpen(false)}
+          className="fixed inset-0 z-[70] flex items-start justify-center bg-black/65 px-4 pt-[12vh] backdrop-blur-sm"
+        >
+          <motion.div
+            initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 6 }}
+            transition={reducedMotion ? { duration: 0.01 } : MODAL_SPRING}
+            onClick={(e) => e.stopPropagation()}
+            className="forge-surface w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-card)]"
+          >
+            <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-3">
+              <Search className="h-4 w-4 text-[var(--text-muted)]" />
+              <input
+                ref={inputRef}
+                data-testid="command-palette-input"
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActiveIdx(0);
+                }}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false;
+                }}
+                onKeyDown={handleInputKeyDown}
+                placeholder={t('palette.placeholder')}
+                className="flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus-visible:outline-none"
+              />
+              <Keycap keys={t('common.escKey')} shortcut="escape" />
+            </div>
 
         <div className="max-h-[360px] overflow-y-auto p-2">
           {hasQuickDrop && defaultRepoId && (
@@ -370,7 +379,9 @@ export function CommandPalette() {
             })
           )}
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

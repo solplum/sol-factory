@@ -44,7 +44,7 @@ import {
   localizeVerifierStorageScope,
 } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
-import { PILL_SPRING } from '@/lib/motion';
+import { ConfirmSlot, PILL_SPRING } from '@/lib/motion';
 import {
   isTauriRuntime,
   keychainDeleteSecret,
@@ -136,6 +136,7 @@ export function ComplianceSettings() {
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
   const [savingSpecialty, setSavingSpecialty] = useState(false);
   const [savingProxy, setSavingProxy] = useState(false);
+  const [savedKey, setSavedKey] = useState<'proxy' | 'redlines' | 'routing' | null>(null);
   const [proxyModeDraft, setProxyModeDraft] = useState<ProxyMode>('auto_system');
   const [manualHttpProxy, setManualHttpProxy] = useState('');
   const [manualHttpsProxy, setManualHttpsProxy] = useState('');
@@ -256,6 +257,13 @@ export function ComplianceSettings() {
     [health?.engines],
   );
 
+  const flashSaved = (key: 'proxy' | 'redlines' | 'routing') => {
+    setSavedKey(key);
+    window.setTimeout(() => {
+      setSavedKey((cur) => (cur === key ? null : cur));
+    }, 1200);
+  };
+
   const handleSaveProxy = async () => {
     setSavingProxy(true);
     try {
@@ -266,6 +274,7 @@ export function ComplianceSettings() {
         manualAllProxy: manualAllProxy.trim() || null,
         noProxy: noProxyDraft.trim() || '127.0.0.1,localhost',
       });
+      flashSaved('proxy');
     } finally {
       setSavingProxy(false);
     }
@@ -426,6 +435,7 @@ export function ComplianceSettings() {
         maxFiles: redlineDraft.maxFiles,
         maxChangedLines: redlineDraft.maxChangedLines,
       });
+      flashSaved('redlines');
     } catch (err) {
       pushToast({
         tone: 'error',
@@ -439,6 +449,7 @@ export function ComplianceSettings() {
     if (!routingDraft) return;
     try {
       await saveRouting(routingDraft);
+      flashSaved('routing');
     } catch (err) {
       pushToast({
         tone: 'error',
@@ -1331,7 +1342,7 @@ export function ComplianceSettings() {
                   onClick={() => void handleSaveProxy()}
                   className="btn-mono-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-45"
                 >
-                  <Save className="h-3.5 w-3.5" />
+                  {savedKey === 'proxy' ? <ConfirmSlot active /> : <Save className="h-3.5 w-3.5" />}
                   <span>{t('v4.settings.proxySaveBtn')}</span>
                 </button>
               </div>
@@ -1345,13 +1356,20 @@ export function ComplianceSettings() {
                       type="button"
                       data-testid={`proxy-mode-${mode}`}
                       onClick={() => setProxyModeDraft(mode)}
-                      className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      className={`relative whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                         active
-                          ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
+                          ? 'border-transparent text-[var(--accent-primary)]'
                           : 'border-[var(--border-card)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      {localizeProxyMode(locale, mode)}
+                      {active && (
+                        <motion.span
+                          layoutId="settings-proxy-mode-pill"
+                          transition={PILL_SPRING}
+                          className="absolute inset-0 rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-primary)]/15"
+                        />
+                      )}
+                      <span className="relative z-10">{localizeProxyMode(locale, mode)}</span>
                     </button>
                   );
                 })}
@@ -1661,7 +1679,7 @@ export function ComplianceSettings() {
                     onClick={() => void handleSaveRedlines()}
                     className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-[var(--btn-danger-fg)]"
                   >
-                    <Save className="h-3.5 w-3.5" />
+                    {savedKey === 'redlines' ? <ConfirmSlot active /> : <Save className="h-3.5 w-3.5" />}
                     {t('settings.saveRedlines')}
                   </button>
                 </div>
@@ -1728,7 +1746,7 @@ export function ComplianceSettings() {
                     onClick={() => void handleSaveRouting()}
                     className="btn-mono-primary flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold"
                   >
-                    <Save className="h-3.5 w-3.5" />
+                    {savedKey === 'routing' ? <ConfirmSlot active /> : <Save className="h-3.5 w-3.5" />}
                     {t('settings.saveRouting')}
                   </button>
                 </div>

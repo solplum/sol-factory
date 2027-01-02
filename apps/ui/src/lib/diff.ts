@@ -154,3 +154,47 @@ export function quickDiffStats(patch: string): {
   }
   return { hasDiff: true, added, deleted, files };
 }
+
+export interface DiffFileSummary {
+  path: string;
+  baseName: string;
+  lineIndex: number;
+  added: number;
+  deleted: number;
+}
+
+export function extractDiffFileSummaries(lines: DiffLine[]): DiffFileSummary[] {
+  const files: DiffFileSummary[] = [];
+  let current: DiffFileSummary | null = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.kind === 'meta' && line.text.startsWith('diff --git ')) {
+      const match = line.text.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      const filePath = (match?.[2] ?? line.text.slice('diff --git '.length)).trim();
+      const parts = filePath.split('/');
+      const baseName = parts[parts.length - 1] || filePath;
+      current = { path: filePath, baseName, lineIndex: i, added: 0, deleted: 0 };
+      files.push(current);
+      continue;
+    }
+    if (!current) continue;
+    if (line.kind === 'add') current.added += 1;
+    else if (line.kind === 'del') current.deleted += 1;
+  }
+
+  const baseCounts = new Map<string, number>();
+  for (const file of files) {
+    baseCounts.set(file.baseName, (baseCounts.get(file.baseName) ?? 0) + 1);
+  }
+  for (const file of files) {
+    if ((baseCounts.get(file.baseName) ?? 0) > 1) {
+      const parts = file.path.split('/');
+      if (parts.length >= 2) {
+        file.baseName = `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+      }
+    }
+  }
+
+  return files;
+}

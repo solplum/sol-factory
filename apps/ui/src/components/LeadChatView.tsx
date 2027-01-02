@@ -15,6 +15,7 @@ import { useI18n } from '@/i18n/useI18n';
 import { formatRelativeTime } from '@/lib/format';
 import {
   ConfirmSlot,
+  Keycap,
   VIEW_ANIMATE,
   VIEW_INITIAL,
   VIEW_TRANSITION,
@@ -741,6 +742,9 @@ export function LeadChatView() {
             </div>
 
             <div className="flex items-center gap-2">
+              <span className="hidden items-center gap-1 text-[10px] text-[var(--text-muted)] sm:inline-flex">
+                <Keycap keys="⌘↵" shortcut="mod+enter" />
+              </span>
               <button
                 type="button"
                 data-testid="lead-chat-send-btn"

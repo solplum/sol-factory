@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -15,6 +15,7 @@ import {
   localizeRiskReason,
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
+import { ConfirmSlot, Keycap } from '@/lib/motion';
 import type { Card, EvidenceTier, HumanSummary } from '@/types';
 
 interface TenSecondDecisionCardProps {
@@ -61,6 +62,28 @@ export function TenSecondDecisionCard({
   const [rejectOpen, setRejectOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [extractRule, setExtractRule] = useState(false);
+  const [approveConfirmed, setApproveConfirmed] = useState(false);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current !== null) {
+        window.clearTimeout(confirmTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleApproveClick = () => {
+    setApproveConfirmed(true);
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+    }
+    confirmTimerRef.current = window.setTimeout(() => {
+      setApproveConfirmed(false);
+      confirmTimerRef.current = null;
+    }, 650);
+    onApprove();
+  };
 
   const isRedline = card.riskLevel === 'high_redline';
   const isMerged = card.columnState === 'merged';
@@ -325,7 +348,7 @@ export function TenSecondDecisionCard({
               type="button"
               data-testid="approve-card-btn"
               disabled={!canApprove}
-              onClick={onApprove}
+              onClick={handleApproveClick}
               className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                 isRedline ? '' : 'btn-mono-primary'
               }`}
@@ -338,7 +361,7 @@ export function TenSecondDecisionCard({
                   : undefined
               }
             >
-              <Check className="h-4 w-4" />
+              {approveConfirmed ? <ConfirmSlot active /> : <Check className="h-4 w-4" />}
               {isRedline ? t('approval.confirmMergeRedline') : t('approval.approveAndMerge')}
             </button>
 
@@ -366,8 +389,9 @@ export function TenSecondDecisionCard({
           </div>
 
           {showShortcutHint && (
-            <div className="text-right font-mono text-[10px] text-[var(--text-muted)]">
-              {t('approval.shortcutHint')}
+            <div className="flex items-center justify-end gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+              <Keycap keys="⌘↵" shortcut="mod+enter" />
+              <span>{t('approval.shortcutHint')}</span>
             </div>
           )}
         </div>

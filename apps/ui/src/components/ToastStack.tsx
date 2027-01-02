@@ -1,10 +1,12 @@
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertCircle, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react';
 import { useI18n } from '@/i18n/useI18n';
+import { TOAST_SPRING } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 
 export function ToastStack() {
   const { t } = useI18n();
+  const reducedMotion = Boolean(useReducedMotion());
   const toasts = useFactoryStore((s) => s.toasts);
   const dismissToast = useFactoryStore((s) => s.dismissToast);
   const current = toasts[0];
@@ -45,19 +47,19 @@ export function ToastStack() {
           <motion.div
             key="toast-shell"
             data-no-drag
-            initial={{ opacity: 0, y: -6, scale: 0.98 }}
+            initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.98 }}
-            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.97 }}
+            transition={reducedMotion ? { duration: 0.01 } : TOAST_SPRING}
             className={`pointer-events-auto overflow-hidden rounded-lg border ${border} bg-[var(--bg-elevated)] px-2.5 py-1 shadow-lg`}
           >
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={current.id}
-                initial={{ opacity: 0, y: 6 }}
+                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+                transition={reducedMotion ? { duration: 0.01 } : TOAST_SPRING}
                 className="flex items-center gap-2"
               >
                 <Icon className={`h-3.5 w-3.5 shrink-0 ${iconColor}`} />

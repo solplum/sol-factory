@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { motion } from 'framer-motion';
 import { ArrowUpRight, Gauge, ShieldCheck, Zap } from 'lucide-react';
 import { localizeRigorTier } from '@/i18n';
@@ -27,6 +28,7 @@ export function RigorTierSelector({
   disabled = false,
 }: RigorTierSelectorProps) {
   const { locale, t } = useI18n();
+  const pillGroupId = useId();
 
   const tierDescription = (tier: RigorTier) => {
     if (tier === 'fast') return t('v2.rigor.fast.desc');
@@ -91,7 +93,7 @@ export function RigorTierSelector({
             >
               {active && (
                 <motion.span
-                  layoutId="rigor-tier-pill"
+                  layoutId={`rigor-tier-pill-${pillGroupId}`}
                   transition={PILL_SPRING}
                   className="absolute inset-0 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
                 />

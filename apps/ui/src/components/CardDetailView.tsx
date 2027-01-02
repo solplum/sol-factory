@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -49,9 +49,15 @@ import {
   localizeVerifiabilityTier,
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
-import { parseUnifiedDiff, quickDiffStats, tokenizeCodeLine, type DiffLine } from '@/lib/diff';
+import {
+  extractDiffFileSummaries,
+  parseUnifiedDiff,
+  quickDiffStats,
+  tokenizeCodeLine,
+  type DiffLine,
+} from '@/lib/diff';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
-import { PILL_SPRING } from '@/lib/motion';
+import { DRAWER_SPRING, Keycap, PILL_SPRING } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type {
   ActiveView,
@@ -193,12 +199,16 @@ export function CardDetailView() {
   const auditVerifierSkill = useFactoryStore((s) => s.auditVerifierSkill);
   const verifierSkillByRepo = useFactoryStore((s) => s.verifierSkillByRepo);
 
+  const reducedMotion = Boolean(useReducedMotion());
+  const techTabPillId = useId();
+  const diffFilePillId = useId();
   const [explicitConfirm, setExplicitConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sendingMsg, setSendingMsg] = useState(false);
   const [reworking, setReworking] = useState(false);
   const [techDrawerOpen, setTechDrawerOpen] = useState(false);
   const [activeTechTab, setActiveTechTab] = useState<TechTabId | null>(null);
+  const [activeDiffFileIdx, setActiveDiffFileIdx] = useState(0);
   const [translating, setTranslating] = useState(false);
   const [lockingUpstream, setLockingUpstream] = useState(false);
   const [verifierBusy, setVerifierBusy] = useState(false);
@@ -208,6 +218,7 @@ export function CardDetailView() {
     setExplicitConfirm(false);
     setTechDrawerOpen(false);
     setActiveTechTab(null);
+    setActiveDiffFileIdx(0);
     setShowRawMermaid(false);
   }, [selectedCardId]);
 
@@ -355,6 +366,10 @@ export function CardDetailView() {
   const diffLines = useMemo(
     () => (shouldParseDiff ? parseUnifiedDiff(cardDetail?.diffPatch ?? '') : []),
     [cardDetail?.diffPatch, shouldParseDiff],
+  );
+  const diffFiles = useMemo(
+    () => (diffLines.length > 0 ? extractDiffFileSummaries(diffLines) : []),
+    [diffLines],
   );
 
   const media = useMemo(() => {
@@ -529,10 +544,10 @@ export function CardDetailView() {
             <motion.div
               key="tech-details-content"
               data-testid="tech-details-content"
-              initial={{ opacity: 0, height: 0 }}
+              initial={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              exit={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+              transition={reducedMotion ? { duration: 0.01 } : DRAWER_SPRING}
               className="overflow-hidden border-t border-[var(--border-subtle)]"
             >
               <div className="p-4">
@@ -553,7 +568,7 @@ export function CardDetailView() {
                       >
                         {active && (
                           <motion.span
-                            layoutId="tech-tab-pill"
+                            layoutId={`tech-tab-pill-${techTabPillId}`}
                             transition={PILL_SPRING}
                             className="absolute inset-0 rounded-lg bg-[var(--accent-primary)]/16"
                           />
@@ -565,11 +580,27 @@ export function CardDetailView() {
                 </div>
 
             {effectiveTechTab === 'diff' && diffLines.length > 0 && (() => {
+              const totalChanges = Math.max(1, stats.added + stats.deleted);
+              const addedPct = stats.added > 0 ? Math.round((stats.added / totalChanges) * 100) : 0;
+              const deletedPct = stats.deleted > 0 ? 100 - addedPct : 0;
+              const handleJumpToFile = (fileIdx: number, lineIndex: number) => {
+                setActiveDiffFileIdx(fileIdx);
+                if (useVirtualDiff) {
+                  diffVirtualizer.scrollToIndex(lineIndex, { align: 'start' });
+                  return;
+                }
+                const el = diffScrollRef.current?.querySelector(`[data-diff-line="${lineIndex}"]`);
+                if (el && typeof el.scrollIntoView === 'function') {
+                  el.scrollIntoView({ block: 'start', behavior: reducedMotion ? 'auto' : 'smooth' });
+                }
+              };
+
               const renderDiffLine = (line: DiffLine, key: number) => {
                 if (line.kind === 'meta' || line.kind === 'hunk') {
                   return (
                     <div
                       key={key}
+                      data-diff-line={key}
                       className={`px-3 py-0.5 text-[10px] ${
                         line.kind === 'hunk'
                           ? 'bg-[var(--color-link)]/15 text-[var(--color-link)]'
@@ -599,6 +630,7 @@ export function CardDetailView() {
                 return (
                   <div
                     key={key}
+                    data-diff-line={key}
                     className="flex whitespace-pre leading-5"
                     style={{ backgroundColor: bg }}
                   >
@@ -630,14 +662,70 @@ export function CardDetailView() {
 
               return (
                 <div data-testid="unified-diff-section">
-                  <div className="mb-2 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
                     <span>{t('approval.diffHeading')}</span>
                     <div className="tabular-nums flex items-center gap-2 font-mono">
+                      <span
+                        data-testid="diff-ratio-bar"
+                        title={t('diff.ratioTitle', { added: stats.added, deleted: stats.deleted })}
+                        className="inline-flex h-1.5 w-[52px] gap-[1.5px] overflow-hidden rounded-full bg-white/10"
+                      >
+                        {addedPct > 0 && (
+                          <span
+                            className="h-full rounded-full"
+                            style={{ width: `${addedPct}%`, backgroundColor: 'var(--syntax-inserted)' }}
+                          />
+                        )}
+                        {deletedPct > 0 && (
+                          <span
+                            className="h-full rounded-full"
+                            style={{ width: `${deletedPct}%`, backgroundColor: 'var(--syntax-deleted)' }}
+                          />
+                        )}
+                      </span>
                       <span style={{ color: 'var(--syntax-inserted)' }}>+{stats.added}</span>
                       <span style={{ color: 'var(--syntax-deleted)' }}>-{stats.deleted}</span>
                       <span>{t('approval.diffFiles', { count: stats.files })}</span>
                     </div>
                   </div>
+                  {diffFiles.length > 0 && (
+                    <div
+                      data-testid="diff-file-jump-bar"
+                      className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-1"
+                    >
+                      {diffFiles.map((file, idx) => {
+                        const active = idx === activeDiffFileIdx;
+                        return (
+                          <button
+                            key={`${file.path}-${file.lineIndex}`}
+                            type="button"
+                            data-testid={`diff-file-pill-${idx}`}
+                            aria-label={t('diff.fileJumpAria', { name: file.path })}
+                            title={file.path}
+                            onClick={() => handleJumpToFile(idx, file.lineIndex)}
+                            className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 py-1 font-mono text-[10px] transition-colors ${
+                              active
+                                ? 'text-[var(--text-primary)]'
+                                : 'bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {active && (
+                              <motion.span
+                                layoutId={`diff-file-pill-${diffFilePillId}`}
+                                transition={PILL_SPRING}
+                                className="absolute inset-0 rounded-full border border-[var(--border-card)] bg-[var(--bg-elevated)]"
+                              />
+                            )}
+                            <span className="relative z-10 font-medium">{file.baseName}</span>
+                            <span className="relative z-10 tabular-nums inline-flex items-center gap-1 text-[9px]">
+                              <span style={{ color: 'var(--syntax-inserted)' }}>+{file.added}</span>
+                              <span style={{ color: 'var(--syntax-deleted)' }}>-{file.deleted}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   <div className="overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-terminal)] font-mono text-[11px] text-[var(--text-terminal)]">
                     <div ref={diffScrollRef} className="max-h-[420px] overflow-auto">
                       {useVirtualDiff ? (
@@ -1203,9 +1291,10 @@ export function CardDetailView() {
               onClick={() => goRelative(-1)}
               title={t('approval.prevCard')}
               aria-label={t('approval.prevCard')}
-              className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              className="flex h-6 items-center gap-1 rounded px-1 text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
+              <Keycap keys="k" shortcut="k" className="hidden sm:inline-flex" />
             </button>
             <span className="tabular-nums px-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
               {queueIndex + 1} / {reviewQueue.length}
@@ -1216,8 +1305,9 @@ export function CardDetailView() {
               onClick={() => goRelative(1)}
               title={t('approval.nextCard')}
               aria-label={t('approval.nextCard')}
-              className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              className="flex h-6 items-center gap-1 rounded px-1 text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
             >
+              <Keycap keys="j" shortcut="j" className="hidden sm:inline-flex" />
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>

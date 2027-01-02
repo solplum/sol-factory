@@ -1,4 +1,5 @@
-import { motion } from 'framer-motion';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   Activity,
   ArrowRight,
@@ -15,9 +16,9 @@ import {
   localizeRepoKind,
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
-import { OdometerCount } from '@/lib/motion';
+import { CARD_SPRING, OdometerCount, PILL_SPRING } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
-import type { DailyThroughput } from '@/types';
+import type { Card, DailyThroughput, DashboardResponse, Factory } from '@/types';
 
 export function getRollbackRateColor(pct: number): string {
   if (pct <= 0) return 'var(--color-success)';
@@ -29,15 +30,208 @@ export function shouldShowMiniThroughputChart(series: DailyThroughput[]): boolea
   return series.filter((d) => d.count > 0).length >= 3;
 }
 
+function localDateKey(ts: number): string {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function deriveFactorySparklinePoints(
+  factory: Factory,
+  dashboard: DashboardResponse,
+  cardsByFactory: Record<string, Card[]>,
+): number[] {
+  const cards = cardsByFactory[factory.id];
+  if (cards && cards.length > 0) {
+    const keys: string[] = [];
+    const now = new Date();
+    for (let offset = -6; offset <= 0; offset += 1) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+      keys.push(localDateKey(d.getTime()));
+    }
+    const counts = new Array<number>(7).fill(0);
+    for (const c of cards) {
+      if (c.columnState !== 'merged' || c.reverted) continue;
+      const idx = keys.indexOf(localDateKey(c.updatedAt));
+      if (idx !== -1) counts[idx] += 1;
+    }
+    counts[6] = Math.max(counts[6], factory.mergedToday);
+    return counts;
+  }
+
+  if (dashboard.factories.length === 1 && dashboard.throughputSeries.length >= 2) {
+    return dashboard.throughputSeries.slice(-7).map((d) => Math.max(0, d.count));
+  }
+
+  return [0, 0, 0, 0, 0, 0, Math.max(0, factory.mergedToday)];
+}
+
+function FactoryMiniSparkline({
+  factoryId,
+  points,
+  active,
+  hasNeedsYou,
+  ariaLabel,
+}: {
+  factoryId: string;
+  points: number[];
+  active: boolean;
+  hasNeedsYou: boolean;
+  ariaLabel: string;
+}) {
+  const gradId = useId();
+  const w = 56;
+  const h = 18;
+  const padX = 2;
+  const padY = 2.5;
+  const maxVal = Math.max(1, ...points);
+  const stroke = active
+    ? 'var(--color-success)'
+    : hasNeedsYou
+      ? 'var(--accent-primary)'
+      : 'var(--text-muted)';
+
+  const coords = points.map((val, idx) => {
+    const x =
+      points.length <= 1 ? w / 2 : padX + (idx / (points.length - 1)) * (w - padX * 2);
+    const y = h - padY - (val / maxVal) * (h - padY * 2);
+    return { x, y };
+  });
+
+  const linePoints = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+  const last = coords[coords.length - 1];
+  const first = coords[0];
+  const areaPath =
+    coords.length > 1
+      ? `M ${first.x.toFixed(1)} ${first.y.toFixed(1)} ${coords
+          .slice(1)
+          .map((c) => `L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+          .join(' ')} L ${last.x.toFixed(1)} ${h} L ${first.x.toFixed(1)} ${h} Z`
+      : '';
+
+  return (
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      role="img"
+      aria-label={ariaLabel}
+      data-testid={`factory-sparkline-${factoryId}`}
+      className="shrink-0 overflow-visible"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={stroke} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {areaPath && <path d={areaPath} fill={`url(#${gradId})`} />}
+      {coords.length > 1 && (
+        <polyline
+          points={linePoints}
+          fill="none"
+          stroke={stroke}
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+      {last && <circle cx={last.x} cy={last.y} r="2" fill={stroke} />}
+    </svg>
+  );
+}
+
+function FactoryStageMicroBar({
+  factory,
+  title,
+}: {
+  factory: Factory;
+  title: string;
+}) {
+  const lowRiskReview = Math.max(0, factory.needsYouCount - factory.redlineCount);
+  const total =
+    factory.workingCount + lowRiskReview + factory.redlineCount + factory.mergedToday;
+
+  const segments: Array<{ key: string; value: number; color: string }> = [
+    { key: 'working', value: factory.workingCount, color: 'var(--color-link)' },
+    { key: 'review', value: lowRiskReview, color: 'var(--accent-primary)' },
+    { key: 'redline', value: factory.redlineCount, color: 'var(--color-redline)' },
+    { key: 'merged', value: factory.mergedToday, color: 'var(--color-success)' },
+  ];
+
+  return (
+    <div
+      data-testid={`factory-stage-bar-${factory.id}`}
+      title={title}
+      className="mt-3 flex h-[4px] w-full gap-[2px] overflow-hidden rounded-full bg-[var(--border-subtle)]"
+    >
+      {total > 0 &&
+        segments
+          .filter((seg) => seg.value > 0)
+          .map((seg) => (
+            <span
+              key={seg.key}
+              className="h-full rounded-full transition-all duration-300"
+              style={{
+                width: `${(seg.value / total) * 100}%`,
+                backgroundColor: seg.color,
+              }}
+            />
+          ))}
+    </div>
+  );
+}
+
 export function FactoryMapView() {
   const { locale, t } = useI18n();
+  const reducedMotion = Boolean(useReducedMotion());
+  const api = useFactoryStore((s) => s.api);
   const dashboard = useFactoryStore((s) => s.dashboard);
+  const factoryDetail = useFactoryStore((s) => s.factoryDetail);
   const repoFilterId = useFactoryStore((s) => s.repoFilterId);
   const setRepoFilter = useFactoryStore((s) => s.setRepoFilter);
   const openFactory = useFactoryStore((s) => s.openFactory);
   const setNewFactoryOpen = useFactoryStore((s) => s.setNewFactoryOpen);
   const setAddRepoOpen = useFactoryStore((s) => s.setAddRepoOpen);
   const approveAllGlobal = useFactoryStore((s) => s.approveAllGlobal);
+  const [hydratedCardsByFactory, setHydratedCardsByFactory] = useState<Record<string, Card[]>>({});
+
+  useEffect(() => {
+    if (!api || !dashboard || dashboard.factories.length === 0) return;
+    let cancelled = false;
+    const missing = dashboard.factories.filter(
+      (f) => !(f.id in hydratedCardsByFactory) && factoryDetail?.factory.id !== f.id,
+    );
+    if (missing.length === 0) return;
+
+    void Promise.allSettled(missing.map((f) => api.getFactory(f.id))).then((results) => {
+      if (cancelled) return;
+      const updates: Record<string, Card[]> = {};
+      for (let i = 0; i < results.length; i += 1) {
+        const res = results[i];
+        if (res.status === 'fulfilled' && Array.isArray(res.value.cards)) {
+          updates[missing[i].id] = res.value.cards;
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        setHydratedCardsByFactory((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api, dashboard, factoryDetail?.factory.id, hydratedCardsByFactory]);
+
+  const cardsByFactory = useMemo(() => {
+    const map: Record<string, Card[]> = { ...hydratedCardsByFactory };
+    if (factoryDetail) {
+      map[factoryDetail.factory.id] = factoryDetail.cards;
+    }
+    return map;
+  }, [factoryDetail, hydratedCardsByFactory]);
 
   if (!dashboard) {
     return (
@@ -131,7 +325,7 @@ export function FactoryMapView() {
                 </span>
                 {dashboard.redlineCount > 0 && (
                   <span className="tabular-nums text-[10.5px] font-semibold text-[var(--color-redline)]">
-                    {t('map.lockedBadge', { count: dashboard.redlineCount })}
+                    <OdometerCount value={t('map.lockedBadge', { count: dashboard.redlineCount })} />
                   </span>
                 )}
               </button>
@@ -151,31 +345,52 @@ export function FactoryMapView() {
                 <button
                   type="button"
                   onClick={() => void setRepoFilter(null)}
-                  className={`whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  className={`relative whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-medium transition-colors ${
                     repoFilterId === null
-                      ? 'border-[var(--border-card)] bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
-                      : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      ? 'font-semibold text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {t('map.allRepos', { count: dashboard.repos.length })}
+                  {repoFilterId === null && (
+                    <motion.span
+                      layoutId="map-repo-filter-pill"
+                      transition={PILL_SPRING}
+                      className="absolute inset-0 rounded-full border border-[var(--border-card)] bg-[var(--bg-elevated)]"
+                    />
+                  )}
+                  <span className="relative z-10">
+                    {t('map.allRepos', { count: dashboard.repos.length })}
+                  </span>
                 </button>
-                {dashboard.repos.map((repo) => (
-                  <button
-                    key={repo.id}
-                    type="button"
-                    onClick={() => void setRepoFilter(repo.id)}
-                    className={`whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                      repoFilterId === repo.id
-                        ? 'border-[var(--border-card)] bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
-                        : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {repo.name}
-                    <span className="ml-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                      {localizeRepoKind(locale, repo.repoKind)}
-                    </span>
-                  </button>
-                ))}
+                {dashboard.repos.map((repo) => {
+                  const active = repoFilterId === repo.id;
+                  return (
+                    <button
+                      key={repo.id}
+                      type="button"
+                      onClick={() => void setRepoFilter(repo.id)}
+                      className={`relative whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? 'font-semibold text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="map-repo-filter-pill"
+                          transition={PILL_SPRING}
+                          className="absolute inset-0 rounded-full border border-[var(--border-card)] bg-[var(--bg-elevated)]"
+                        />
+                      )}
+                      <span className="relative z-10">
+                        {repo.name}
+                        <span className="ml-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                          {localizeRepoKind(locale, repo.repoKind)}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
 
@@ -183,20 +398,36 @@ export function FactoryMapView() {
               {dashboard.factories.map((factory, idx) => {
                 const hasNeedsYou = factory.needsYouCount > 0;
                 const isWorking = factory.workingCount > 0;
+                const beaconState = isWorking ? 'active' : hasNeedsYou ? 'review' : 'idle';
+                const sparkPoints = deriveFactorySparklinePoints(
+                  factory,
+                  dashboard,
+                  cardsByFactory,
+                );
+                const stageTitle = t('map.stageBarTitle', {
+                  working: factory.workingCount,
+                  review: Math.max(0, factory.needsYouCount - factory.redlineCount),
+                  redline: factory.redlineCount,
+                  merged: factory.mergedToday,
+                });
 
                 return (
                   <motion.button
                     key={factory.id}
                     type="button"
                     onClick={() => void openFactory(factory.id)}
-                    initial={{ opacity: 0, y: 10 }}
+                    initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: idx * 0.03 }}
+                    whileHover={reducedMotion ? undefined : { y: -1.5 }}
+                    whileTap={reducedMotion ? undefined : { scale: 0.992 }}
+                    transition={reducedMotion ? { duration: 0.01 } : { ...CARD_SPRING, delay: idx * 0.03 }}
                     className="forge-surface group flex w-full flex-col justify-between rounded-xl px-6 pt-5 pb-4 text-left transition-colors hover:border-[var(--border-card)] hover:bg-[var(--bg-card-hover)]"
                     style={
                       hasNeedsYou
                         ? { boxShadow: 'inset 3px 0 0 var(--accent-primary)' }
-                        : undefined
+                        : isWorking
+                          ? { boxShadow: 'inset 3px 0 0 var(--color-link)' }
+                          : undefined
                     }
                   >
                     <div>
@@ -222,30 +453,49 @@ export function FactoryMapView() {
                           </div>
                         </div>
 
-                        <span
-                          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] tabular-nums ${
-                            isWorking
-                              ? 'text-[var(--color-success)]'
-                              : 'text-[var(--text-muted)]'
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              isWorking
-                                ? 'bg-[var(--color-success)]'
-                                : 'bg-[var(--text-muted)]'
-                            }`}
+                        <div className="flex shrink-0 items-center gap-3">
+                          <FactoryMiniSparkline
+                            factoryId={factory.id}
+                            points={sparkPoints}
+                            active={isWorking}
+                            hasNeedsYou={hasNeedsYou}
+                            ariaLabel={t('map.sparklineAria', { name: factory.name })}
                           />
-                          {t('map.workingCount', { count: factory.workingCount })}
-                        </span>
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] tabular-nums ${
+                              isWorking
+                                ? 'text-[var(--color-success)]'
+                                : hasNeedsYou
+                                  ? 'text-[var(--accent-primary)]'
+                                  : 'text-[var(--text-muted)]'
+                            }`}
+                          >
+                            <span
+                              data-testid={`factory-status-beacon-${factory.id}`}
+                              data-beacon={beaconState}
+                              className={`sf-status-beacon h-2 w-2 ${
+                                beaconState === 'active'
+                                  ? 'bg-[var(--color-success)]'
+                                  : beaconState === 'review'
+                                    ? 'bg-[var(--accent-primary)]'
+                                    : 'bg-[var(--text-muted)]/60'
+                              }`}
+                            />
+                            <OdometerCount
+                              value={t('map.workingCount', { count: factory.workingCount })}
+                            />
+                          </span>
+                        </div>
                       </div>
 
-                      <p className="mt-3.5 mb-4 line-clamp-2 max-w-[60ch] text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                      <p className="mt-3 line-clamp-2 max-w-[60ch] text-[13px] leading-relaxed text-[var(--text-secondary)]">
                         {factory.goal}
                       </p>
+
+                      <FactoryStageMicroBar factory={factory} title={stageTitle} />
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3 text-[12px]">
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3 text-[12px]">
                       <span
                         className={`inline-flex min-w-0 items-center gap-1.5 truncate ${
                           hasNeedsYou
@@ -260,18 +510,24 @@ export function FactoryMapView() {
                       </span>
 
                       <span className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap tabular-nums text-[var(--text-muted)]">
-                        <span>{t('map.workingCount', { count: factory.workingCount })}</span>
+                        <OdometerCount
+                          value={t('map.workingCount', { count: factory.workingCount })}
+                        />
                         {hasNeedsYou && (
                           <span className="font-semibold text-[var(--accent-primary)]">
-                            {t('map.needYouCount', { count: factory.needsYouCount })}
+                            <OdometerCount
+                              value={t('map.needYouCount', { count: factory.needsYouCount })}
+                            />
                           </span>
                         )}
                         {factory.redlineCount > 0 && (
                           <span className="font-semibold text-[var(--color-redline)]">
-                            {factory.redlineCount}
+                            <OdometerCount value={factory.redlineCount} />
                           </span>
                         )}
-                        <span>{t('map.mergedToday', { count: factory.mergedToday })}</span>
+                        <OdometerCount
+                          value={t('map.mergedToday', { count: factory.mergedToday })}
+                        />
                         <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                       </span>
                     </div>

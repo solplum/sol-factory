@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Brain,
   CheckCircle2,
@@ -20,6 +20,7 @@ import {
   localizeRole,
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
+import { MODAL_SPRING, PILL_SPRING } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import { RigorTierSelector } from '@/components/v2/RigorTierSelector';
 import type { CompiledFactorySpec, FactoryPreset, NightShiftPredicate, RigorTier } from '@/types';
@@ -28,6 +29,7 @@ const PRESET_IDS: FactoryPreset[] = ['build_loop', 'proof_lab', 'slop_patrol', '
 
 export function NewFactoryModal() {
   const { locale, t } = useI18n();
+  const reducedMotion = Boolean(useReducedMotion());
   const api = useFactoryStore((s) => s.api);
   const open = useFactoryStore((s) => s.newFactoryOpen);
   const dashboard = useFactoryStore((s) => s.dashboard);
@@ -178,9 +180,10 @@ export function NewFactoryModal() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm"
         >
           <motion.div
-            initial={{ scale: 0.96, y: 12 }}
-            animate={{ scale: 1, y: 0 }}
-            exit={{ scale: 0.96, y: 12 }}
+            initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 8 }}
+            transition={reducedMotion ? { duration: 0.01 } : MODAL_SPRING}
             onClick={(e) => e.stopPropagation()}
             className="forge-surface flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl"
           >
@@ -256,23 +259,33 @@ export function NewFactoryModal() {
                 </div>
 
                 <div className="flex flex-wrap gap-1.5">
-                  {PRESET_IDS.map((id) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        setPreset(id);
-                        setPrompt(presetPrompt(id));
-                      }}
-                      className={`whitespace-nowrap rounded-full border px-3 py-1 text-[11px] transition-colors ${
-                        preset === id
-                          ? 'border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/14 text-[var(--accent-primary)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {localizePreset(locale, id)}
-                    </button>
-                  ))}
+                  {PRESET_IDS.map((id) => {
+                    const active = preset === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setPreset(id);
+                          setPrompt(presetPrompt(id));
+                        }}
+                        className={`relative whitespace-nowrap rounded-full border px-3 py-1 text-[11px] transition-colors ${
+                          active
+                            ? 'border-transparent text-[var(--accent-primary)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="new-factory-preset-pill"
+                            transition={PILL_SPRING}
+                            className="absolute inset-0 rounded-full border border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/14"
+                          />
+                        )}
+                        <span className="relative z-10">{localizePreset(locale, id)}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <RigorTierSelector

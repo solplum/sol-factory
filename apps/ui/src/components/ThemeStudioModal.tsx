@@ -1,13 +1,15 @@
 import { useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { Check, Copy, FolderOpen, Palette, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { Copy, FolderOpen, Palette, ShieldAlert, ShieldCheck, Check, X } from 'lucide-react';
 import { localizeError, localizeThemeLabel, localizeThemeMode } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
+import { ConfirmSlot, MODAL_SPRING } from '@/lib/motion';
 import { isTauriRuntime, openThemesDir } from '@/lib/tauri';
 import { useFactoryStore } from '@/store/factoryStore';
 
 export function ThemeStudioModal() {
   const { locale, t } = useI18n();
+  const reducedMotion = Boolean(useReducedMotion());
   const open = useFactoryStore((s) => s.themeStudioOpen);
   const setThemeStudioOpen = useFactoryStore((s) => s.setThemeStudioOpen);
   const activeTheme = useFactoryStore((s) => s.activeTheme);
@@ -53,9 +55,10 @@ export function ThemeStudioModal() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm"
         >
           <motion.div
-            initial={{ scale: 0.96, y: 12 }}
-            animate={{ scale: 1, y: 0 }}
-            exit={{ scale: 0.96, y: 12 }}
+            initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 8 }}
+            transition={reducedMotion ? { duration: 0.01 } : MODAL_SPRING}
             onClick={(e) => e.stopPropagation()}
             className="forge-surface flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl"
           >
@@ -225,7 +228,7 @@ export function ThemeStudioModal() {
                     className="flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
                     {copied ? (
-                      <Check className="h-3 w-3 text-[var(--color-success)]" />
+                      <ConfirmSlot active />
                     ) : (
                       <Copy className="h-3 w-3" />
                     )}
