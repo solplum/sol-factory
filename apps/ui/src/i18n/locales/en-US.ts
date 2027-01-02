@@ -986,6 +986,30 @@ export const enUS = {
   'cmd.syncGithub': 'Sync GitHub issues & PRs',
   'cmd.toggleThemeDark': 'Switch to dark theme',
   'cmd.toggleThemeLight': 'Switch to light theme',
+
+  // UI micro-widgets & empty-column guides
+  'board.emptyPlannedTitle': 'Queue is clear',
+  'board.emptyPlannedHint': 'Start a new task or press ⌘K to quick-drop.',
+  'board.emptyBuildingTitle': 'Idle right now',
+  'board.emptyBuildingHint': 'Ready planned cards move here automatically.',
+  'board.emptyProvingTitle': 'Nothing verifying',
+  'board.emptyProvingHint': 'Completed builds enter checks and proof capture here.',
+  'board.emptyNeedsYouHint': 'Verified changes and redlines land here for your sign-off.',
+  'board.emptyMergedTitle': 'No merges yet',
+  'board.emptyMergedHint': 'Approved changes appear here with rollback history.',
+  'board.emptyNewTaskCta': 'New task',
+  'map.stageBarTitle': '{working} working · {review} review · {redline} redline · {merged} today',
+  'map.sparklineAria': '7-day merged trend for {name}',
+  'live.scrollToBottom': 'Jump to bottom',
+  'live.unreadStreamCount': '{count} new chunks',
+  'live.copyOutput': 'Copy',
+  'live.copyOutputTitle': 'Copy selected terminal text or recent output',
+  'diff.fileJumpAria': 'Jump to file {name}',
+  'diff.ratioTitle': '+{added} additions / -{deleted} deletions',
+  'briefing.kpiRedlines': '{count} redline',
+  'briefing.kpiRules': '{count} rule',
+  'briefing.kpiAutoMerged': '{count} merged',
+  'briefing.kpiBatches': '{count} batch',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

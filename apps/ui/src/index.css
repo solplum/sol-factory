@@ -156,31 +156,139 @@
 }
 
 [data-col-state] {
+  --card-spine-width: 3px;
+  --card-spine-color: color-mix(in srgb, var(--text-muted) 55%, transparent);
+  --card-border-color: var(--border-card);
+  --card-border-hover: color-mix(in srgb, var(--accent-primary) 45%, var(--border-card));
+  --card-bg: color-mix(in srgb, var(--bg-card) 97%, var(--text-primary) 3%);
   border-radius: 14px;
-  border-color: transparent;
-  background: color-mix(in srgb, var(--bg-card) 97%, var(--text-primary) 3%);
+  border: 1px solid var(--card-border-color);
+  background: var(--card-bg);
+  box-shadow:
+    inset var(--card-spine-width) 0 0 var(--card-spine-color),
+    0 1px 2px rgba(0, 0, 0, 0.18);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+[data-col-state]:hover {
+  border-color: var(--card-border-hover);
 }
 
 [data-col-state="planned"] {
-  box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--text-muted) 55%, transparent);
+  --card-spine-width: 2.5px;
+  --card-spine-color: color-mix(in srgb, var(--text-muted) 55%, transparent);
 }
 
 [data-col-state="building"],
 [data-col-state="proving"] {
-  box-shadow: inset 2.5px 0 0 var(--color-link);
+  --card-spine-color: var(--color-link);
+  --card-border-color: color-mix(in srgb, var(--color-link) 26%, var(--border-card));
+  --card-border-hover: color-mix(in srgb, var(--color-link) 58%, var(--border-card));
+  --card-bg: color-mix(in srgb, var(--bg-card) 95.5%, var(--color-link) 4.5%);
 }
 
 [data-col-state="needs_you"] {
-  box-shadow: inset 2.5px 0 0 var(--accent-primary);
+  --card-spine-color: var(--accent-primary);
+  --card-border-color: var(--needs-you-border);
+  --card-border-hover: var(--accent-primary);
+  --card-bg: color-mix(in srgb, var(--bg-card) 95.5%, var(--accent-primary) 4.5%);
 }
 
 [data-col-state="merged"] {
-  box-shadow: inset 2.5px 0 0 var(--color-success);
+  --card-spine-color: var(--color-success);
+  --card-border-hover: color-mix(in srgb, var(--color-success) 48%, var(--border-card));
 }
 
 [data-col-state][data-risk-level="high_redline"] {
-  background: color-mix(in srgb, var(--bg-card) 93%, var(--color-redline) 7%);
-  box-shadow: inset 2.5px 0 0 var(--color-redline);
+  --card-spine-width: 3.5px;
+  --card-spine-color: var(--color-redline);
+  --card-border-color: color-mix(in srgb, var(--color-redline) 46%, var(--border-card));
+  --card-border-hover: var(--color-redline);
+  --card-bg: color-mix(in srgb, var(--bg-card) 92.5%, var(--color-redline) 7.5%);
+}
+
+.sf-virtual-card {
+  will-change: transform;
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms ease;
+}
+
+.sf-virtual-card:hover {
+  transform: translate3d(0, -1.5px, 0);
+}
+
+.sf-virtual-card:active {
+  transform: translate3d(0, 0, 0) scale(0.988);
+  transition-duration: 65ms;
+}
+
+.sf-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--border-card) 120%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 92%, white 8%),
+    var(--bg-elevated)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 1.5px 0 rgba(0, 0, 0, 0.48);
+  padding: 1px 5px;
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 90ms ease;
+  user-select: none;
+}
+
+.sf-keycap[data-pressed="true"],
+button:active:not(:disabled) .sf-keycap {
+  transform: translate3d(0, 1px, 0) scale(0.96);
+  box-shadow:
+    inset 0 1px 1px rgba(0, 0, 0, 0.28),
+    0 0 0 rgba(0, 0, 0, 0.2);
+}
+
+@keyframes sf-beacon-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+.sf-status-beacon {
+  --beacon-color: var(--color-success);
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 9999px;
+}
+
+.sf-status-beacon[data-beacon="active"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: var(--beacon-color);
+  pointer-events: none;
+  animation: sf-beacon-pulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.sf-status-beacon[data-beacon="review"] {
+  --beacon-color: var(--accent-primary);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent-primary) 24%, transparent);
 }
 
 [data-testid="ten-second-decision-card"] {
@@ -326,11 +434,34 @@ html[data-theme-mode="light"] [data-col-id="needs_you"] {
 }
 
 html[data-theme-mode="light"] [data-col-state] {
-  background: var(--bg-card);
+  --card-bg: var(--bg-card);
+  box-shadow:
+    inset var(--card-spine-width) 0 0 var(--card-spine-color),
+    0 1px 3px rgba(18, 18, 22, 0.05);
+}
+
+html[data-theme-mode="light"] [data-col-state="building"],
+html[data-theme-mode="light"] [data-col-state="proving"] {
+  --card-bg: color-mix(in srgb, var(--bg-card) 97%, var(--color-link) 3%);
+}
+
+html[data-theme-mode="light"] [data-col-state="needs_you"] {
+  --card-bg: color-mix(in srgb, var(--bg-card) 97%, var(--accent-primary) 3%);
 }
 
 html[data-theme-mode="light"] [data-col-state][data-risk-level="high_redline"] {
-  background: color-mix(in srgb, var(--bg-card) 96%, var(--color-redline) 4%);
+  --card-bg: color-mix(in srgb, var(--bg-card) 95.5%, var(--color-redline) 4.5%);
+  box-shadow:
+    inset var(--card-spine-width) 0 0 var(--card-spine-color),
+    0 1px 3px rgba(18, 18, 22, 0.06);
+}
+
+html[data-theme-mode="light"] .sf-keycap {
+  background: linear-gradient(180deg, #ffffff, #ededf2);
+  border-color: rgba(18, 18, 22, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1.5px 0 rgba(18, 18, 22, 0.14);
 }
 
 html[data-theme-mode="light"] [data-testid="ten-second-decision-card"] {
@@ -400,7 +531,15 @@ html[data-theme-mode="light"] {
     transition-duration: 0.01ms !important;
   }
 
-  button:active:not(:disabled) {
+  button:active:not(:disabled),
+  .sf-virtual-card:hover,
+  .sf-virtual-card:active,
+  .sf-keycap[data-pressed="true"],
+  button:active:not(:disabled) .sf-keycap {
     transform: none !important;
+  }
+
+  .sf-status-beacon::after {
+    display: none !important;
   }
 }
