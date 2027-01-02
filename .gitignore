@@ -9,3 +9,5 @@ target/
 src-tauri/binaries/sol-factory-daemon-*
 !src-tauri/binaries/.gitkeep
 tests/e2e/tmp/
+decisions.tsv
+.bench/
