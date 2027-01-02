@@ -115,30 +115,6 @@ fn find_header_end(buf: [u8]) -> Option<u64> {
     .None
 }
 
-fn parse_http_headers(header_text: str) -> (str, str, std.Map<str, str>) {
-    let headers: std.Map<str, str> = std.Map.new()
-    let method = "GET"
-    let target = "/"
-    let first = true
-    for raw_line in header_text.split("\r\n") {
-        if first {
-            first = false
-            let parts = raw_line.split(" ")
-            if parts.len() >= 2 {
-                method = parts[0].trim().clone()
-                target = parts[1].trim().clone()
-            }
-        } else if !raw_line.is_empty() {
-            if (try raw_line.find(":")) is .Ok(col) {
-                let k = std.text.ascii_lower_str(raw_line[0..col].trim().clone())
-                let v = raw_line[col + 1..raw_line.len()].trim().clone()
-                headers.insert(k, v)
-            }
-        }
-    }
-    (method, target, headers)
-}
-
 fn send_all_bytes(fd: std.os.Fd, data: std.bytes.Bytes) needs { std.sys.Clock, std.sys.Net } {
     let sent: u64 = 0
     let attempts: u64 = 0
@@ -309,86 +285,79 @@ fn process_http_conn_rx(
     mut st: DaemonState,
     date: [u8],
 ) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if !c.alive || c.close_after_tx || c.tx_pos < c.tx.len() {
-        return
-    }
-    let head_end_opt = find_header_end(c.rx.view_of())
-    let .Some(head_end) = head_end_opt else {
-        if c.rx.len() > 65536 {
-            let resp = json_err(431, "headers_too_large", "Request headers exceed limit")
-            http.write_response(mut c.tx, move resp, date, true, .Full)
-            c.close_after_tx = true
-        }
-        return
-    }
-    let head_bytes = c.rx.view_of()[0..head_end]
-    let head_str = std.text.from_utf8_slice(head_bytes) ?? ""
-    let (method, target, headers) = parse_http_headers(head_str)
-    let content_len: u64 = match headers.get_view("content-length") {
-        .Some(v) => std.num.parse_u64(v.to_owned()) ?? 0
-        .None => 0
-    }
-    if content_len > 8_388_608 {
-        let resp = json_err(413, "payload_too_large", "Request body exceeds 8 MiB limit")
-        http.write_response(mut c.tx, move resp, date, true, .Full)
-        c.close_after_tx = true
-        return
-    }
-    let req_end = head_end + content_len
-    if c.rx.len() < req_end {
-        return
-    }
-    let full = c.rx.view_of()
-    let body_slice = full[head_end..req_end]
-    let auth_header: Option<str> = match headers.get_view("authorization") {
-        .Some(v) => .Some(v.to_owned())
-        .None => .None
-    }
-    let range_header: Option<str> = match headers.get_view("range") {
-        .Some(v) => .Some(v.to_owned())
-        .None => .None
-    }
-    let (path, query) = split_target(target)
-    let is_ws_upgrade = match headers.get_view("upgrade") {
-        .Some(v) => std.text.ascii_lower_str(v.to_owned()) == "websocket"
-        .None => false
-    }
-
-    if method == "GET" && path == "/v1/ws" && is_ws_upgrade {
-        if !check_bearer_auth(path, query, auth_header, st.bearer_token) {
-            let unauth = json_err(401, "unauthorized", "Valid Bearer or ?token= required for WebSocket")
-            http.write_response(mut c.tx, move unauth, date, true, .Full)
-            c.close_after_tx = true
+    while c.alive && !c.close_after_tx && !c.is_ws && c.tx_pos >= c.tx.len() {
+        let head_end_opt = find_header_end(c.rx.view_of())
+        let .Some(head_end) = head_end_opt else {
+            if c.rx.len() > 65536 {
+                let resp = json_err(431, "headers_too_large", "Request headers exceed limit")
+                http.write_response(mut c.tx, move resp, date, true, .Full)
+                c.close_after_tx = true
+            }
             return
         }
-        let ws_key_opt: Option<str> = match headers.get_view("sec-websocket-key") {
-            .Some(v) => .Some(v.to_owned())
-            .None => .None
-        }
-        if ws_key_opt is .Some(ws_key) {
-            let upgraded = http.write_websocket_upgrade(mut c.tx, ws_key, "", date)
-            if upgraded {
-                let leftover = std.bytes.Bytes.new()
-                if req_end < full.len() {
-                    leftover.push_bytes(full[req_end..full.len()])
-                }
-                c.rx = leftover
-                c.is_ws = true
-                let ready_env = encode_ws_envelope(st.ws_seq, now_ms(), "factory.metrics", "{\"ready\":true}")
-                enqueue_ws_frame(mut c, http.WS_OPCODE_TEXT, std.bytes.of_str(ready_env).view_of())
+        let full = c.rx.view_of()
+        let head = match (try http.parse_head(full, head_end)) {
+            .Ok(h) => h
+            .Err(rej) => {
+                let resp = json_err(rej.status, "bad_request", "Malformed HTTP request head")
+                http.write_response(mut c.tx, move resp, date, true, .Full)
+                c.close_after_tx = true
                 return
             }
         }
-        let bad = json_err(400, "bad_websocket_upgrade", "Missing Sec-WebSocket-Key")
-        http.write_response(mut c.tx, move bad, date, true, .Full)
-        c.close_after_tx = true
-        return
-    }
+        if head.content_length > 8_388_608 {
+            let resp = json_err(413, "payload_too_large", "Request body exceeds 8 MiB limit")
+            http.write_response(mut c.tx, move resp, date, true, .Full)
+            c.close_after_tx = true
+            return
+        }
+        let req_end = head_end + head.content_length
+        if full.len() < req_end {
+            return
+        }
+        let method = method_name(head.method)
+        let target = span_text(full, head.target)
+        let body_slice = full[head_end..req_end]
+        let auth_header = header_opt_from_head(full, head, "authorization")
+        let range_header = header_opt_from_head(full, head, "range")
+        let (path, query) = split_target(target)
+        let is_ws_upgrade = head.upgrade || match header_opt_from_head(full, head, "upgrade") {
+            .Some(v) => std.text.ascii_lower_str(v) == "websocket"
+            .None => false
+        }
 
-    let resp = dispatch_http(mut st, method, target, body_slice, auth_header, range_header)
-    let mode = if method == "HEAD" { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
-    http.write_response(mut c.tx, move resp, date, true, mode)
-    c.close_after_tx = true
+        if method == "GET" && path == "/v1/ws" && is_ws_upgrade {
+            if !check_bearer_auth(path, query, auth_header, st.bearer_token) {
+                let unauth = json_err(401, "unauthorized", "Valid Bearer or ?token= required for WebSocket")
+                http.write_response(mut c.tx, move unauth, date, true, .Full)
+                c.close_after_tx = true
+                return
+            }
+            if header_opt_from_head(full, head, "sec-websocket-key") is .Some(ws_key) {
+                let upgraded = http.write_websocket_upgrade(mut c.tx, ws_key, "", date)
+                if upgraded {
+                    c.rx.consume(req_end)
+                    c.is_ws = true
+                    let ready_env = encode_ws_envelope(st.ws_seq, now_ms(), "factory.metrics", "{\"ready\":true}")
+                    enqueue_ws_frame(mut c, http.WS_OPCODE_TEXT, std.bytes.of_str(ready_env).view_of())
+                    return
+                }
+            }
+            let bad = json_err(400, "bad_websocket_upgrade", "Missing Sec-WebSocket-Key")
+            http.write_response(mut c.tx, move bad, date, true, .Full)
+            c.close_after_tx = true
+            return
+        }
+
+        let resp = dispatch_http(mut st, method, target, body_slice, auth_header, range_header)
+        let mode = if method == "HEAD" { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+        let should_close = !head.keep_alive
+        http.write_response(mut c.tx, move resp, date, should_close, mode)
+        c.rx.consume(req_end)
+        if should_close {
+            c.close_after_tx = true
+        }
+    }
 }
 
 pub fn run_daemon_server(
