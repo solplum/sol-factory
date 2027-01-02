@@ -100,7 +100,6 @@ pub fn scan_diff_for_redlines(
     let seen: std.Set<str> = std.Set.new()
     let file_count = changed_files.len()
 
-    // Pre-lowercase non-empty path and content patterns once outside the hot loops.
     let path_pats_orig: Vec<str> = []
     let path_pats_lower: Vec<str> = []
     for pat in config.path_patterns {
@@ -141,7 +140,6 @@ pub fn scan_diff_for_redlines(
         }
     }
 
-    // 2. Count changed lines and scan added/removed content lines with zero per-line allocations.
     let changed_lines: u64 = 0
     let bs: [u8] = diff_text
     let n = bs.len()

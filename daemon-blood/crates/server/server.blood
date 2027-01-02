@@ -511,7 +511,6 @@ pub fn run_daemon_server(
             }
         }
 
-        // Flush any outbox events generated during THIS turn immediately (zero extra tick delay!).
         let outbox = std.mem.take(mut st.ws_outbox)
         let ws_batch = std.bytes.Bytes.new()
         if !outbox.is_empty() {

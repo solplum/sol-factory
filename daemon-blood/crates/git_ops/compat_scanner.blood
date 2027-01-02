@@ -261,7 +261,6 @@ pub fn scan_protected_boundary(
                 }
                 let body_bytes = bs[ts..te]
 
-                // Destructive SQL schema removals/type changes are breaking whether introduced on + or - lines.
                 if is_destructive_sql_bytes(bs, ts, te) is .Some(sql_kind) {
                     let body = std.text.from_utf8_slice(body_bytes) ?? ""
                     push_unique(

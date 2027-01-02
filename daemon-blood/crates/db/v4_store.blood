@@ -384,8 +384,6 @@ pub fn save_repo_v4_meta(mut store: FactoryStore, m: domain.RepoV4Meta) needs { 
     ) catch { e => fail v4_map_err(e) }
 }
 
-// --- Single-SELECT Full Hydration Loaders (Eliminates 4-way per-row N+1 queries) ---
-
 pub struct FullCardRecord {
     pub card: domain.Card
     pub v2: domain.CardV2Meta
