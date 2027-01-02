@@ -987,7 +987,6 @@ export const enUS = {
   'cmd.toggleThemeDark': 'Switch to dark theme',
   'cmd.toggleThemeLight': 'Switch to light theme',
 
-  // UI micro-widgets & empty-column guides
   'board.emptyPlannedTitle': 'Queue is clear',
   'board.emptyPlannedHint': 'Start a new task or press ⌘K to quick-drop.',
   'board.emptyBuildingTitle': 'Idle right now',

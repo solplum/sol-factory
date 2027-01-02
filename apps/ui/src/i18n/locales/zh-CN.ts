@@ -989,7 +989,6 @@ export const zhCN = {
   'cmd.toggleThemeDark': '切换深色主题',
   'cmd.toggleThemeLight': '切换浅色主题',
 
-  // UI micro-widgets & empty-column guides
   'board.emptyPlannedTitle': '待规划队列已空',
   'board.emptyPlannedHint': '发起新任务或按下 ⌘K 快速建卡。',
   'board.emptyBuildingTitle': '当前空闲',
