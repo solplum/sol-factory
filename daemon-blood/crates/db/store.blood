@@ -438,6 +438,7 @@ pub fn open_file(path: str) -> FactoryStore needs { std.sys.Fs } fails { DbError
     let db = bsqlite.Database.open_rw_trusted(path) catch { e => fail map_bsqlite_err(e) }
     let store = FactoryStore { db, path: path.clone() }
     try {
+        let _ = store.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL") catch { e => fail map_bsqlite_err(e) }
         init_schema(mut store)?
     } catch {
         e => {

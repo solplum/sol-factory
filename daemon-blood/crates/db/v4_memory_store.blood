@@ -165,6 +165,7 @@ pub fn open_memory_store(data_dir: str) -> MemoryStore needs { std.sys.Fs } fail
         db_path,
     }
     try {
+        let _ = ms.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL") catch { e => fail mem_map_err(e) }
         init_memory_v4_schema(mut ms)?
     } catch {
         e => {
