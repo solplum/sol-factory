@@ -700,28 +700,41 @@ fn read_factory_row(rows: bsqlite.RowSet, i: u64) -> domain.Factory {
     }
 }
 
-pub fn hydrate_factory_counts(mut store: FactoryStore, f: domain.Factory) -> domain.Factory needs { std.sys.Fs } fails { DbError } {
-    let cards = list_cards_for_factory(mut store, f.id)?
-    let working: u64 = 0
-    let needs_you: u64 = 0
-    let redlines: u64 = 0
-    let merged: u64 = 0
-    for c in cards {
-        match c.column_state {
-            .Building | .Proving => working += 1
-            .NeedsYou => {
-                needs_you += 1
-                if c.risk_level == .HighRedline {
-                    redlines += 1
-                }
+pub struct FactoryCardCounts {
+    pub working: u64
+    pub needs_you: u64
+    pub redlines: u64
+    pub merged: u64
+}
+
+fn accumulate_card_counts(mut acc: FactoryCardCounts, col_state: str, risk_level: str, reverted: bool, cnt: u64) {
+    match col_state {
+        "building" | "proving" => acc.working += cnt
+        "needs_you" => {
+            acc.needs_you += cnt
+            if risk_level == "high_redline" {
+                acc.redlines += cnt
             }
-            .Merged => {
-                if !c.reverted {
-                    merged += 1
-                }
-            }
-            _ => {}
         }
+        "merged" => {
+            if !reverted {
+                acc.merged += cnt
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn hydrate_factory_counts(mut store: FactoryStore, f: domain.Factory) -> domain.Factory needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT column_state, risk_level, reverted, COUNT(*) FROM cards WHERE factory_id = ?1 GROUP BY column_state, risk_level, reverted",
+        [val_text(f.id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let acc = FactoryCardCounts { working: 0, needs_you: 0, redlines: 0, merged: 0 }
+    let i: u64 = 0
+    while i < rows.len() {
+        accumulate_card_counts(mut acc, cell_str(rows, i, 0), cell_str(rows, i, 1), cell_bool(rows, i, 2), cell_u64(rows, i, 3))
+        i += 1
     }
     domain.Factory {
         id: f.id.clone(),
@@ -736,13 +749,62 @@ pub fn hydrate_factory_counts(mut store: FactoryStore, f: domain.Factory) -> dom
         approval_mode: f.approval_mode,
         max_concurrency: f.max_concurrency,
         spec: f.spec.clone(),
-        working_count: working,
-        needs_you_count: needs_you,
-        redline_count: redlines,
-        merged_today: merged,
+        working_count: acc.working,
+        needs_you_count: acc.needs_you,
+        redline_count: acc.redlines,
+        merged_today: acc.merged,
         active_activity: f.active_activity.clone(),
         created_at: f.created_at,
     }
+}
+
+fn load_all_factory_counts_map(mut store: FactoryStore) -> std.Map<str, FactoryCardCounts> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT factory_id, column_state, risk_level, reverted, COUNT(*) FROM cards GROUP BY factory_id, column_state, risk_level, reverted",
+    ) catch { e => fail map_bsqlite_err(e) }
+    let map: std.Map<str, FactoryCardCounts> = std.Map.new()
+    let i: u64 = 0
+    while i < rows.len() {
+        let fid = cell_str(rows, i, 0)
+        let cur = map.lookup(fid) ?? FactoryCardCounts { working: 0, needs_you: 0, redlines: 0, merged: 0 }
+        accumulate_card_counts(mut cur, cell_str(rows, i, 1), cell_str(rows, i, 2), cell_bool(rows, i, 3), cell_u64(rows, i, 4))
+        map.insert(fid, cur)
+        i += 1
+    }
+    map
+}
+
+pub struct CardDashboardStatRow {
+    pub column_state: domain.ColumnState
+    pub reverted: bool
+    pub updated_at: i64
+}
+
+pub fn list_card_dashboard_stats(mut store: FactoryStore, repo_filter: Option<str>) -> Vec<CardDashboardStatRow> needs { std.sys.Fs } fails { DbError } {
+    let rows = match repo_filter {
+        .Some(rid) => {
+            if rid.is_empty() {
+                store.db.query("SELECT column_state, reverted, updated_at FROM cards WHERE column_state = 'merged'") catch { e => fail map_bsqlite_err(e) }
+            } else {
+                store.db.query_params(
+                    "SELECT column_state, reverted, updated_at FROM cards WHERE repo_id = ?1 AND column_state = 'merged'",
+                    [val_text(rid)],
+                ) catch { e => fail map_bsqlite_err(e) }
+            }
+        }
+        .None => store.db.query("SELECT column_state, reverted, updated_at FROM cards WHERE column_state = 'merged'") catch { e => fail map_bsqlite_err(e) }
+    }
+    let out: Vec<CardDashboardStatRow> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(CardDashboardStatRow {
+            column_state: domain.column_state_from_wire(cell_str(rows, i, 0)),
+            reverted: cell_bool(rows, i, 1),
+            updated_at: cell_i64(rows, i, 2),
+        })
+        i += 1
+    }
+    out
 }
 
 pub fn list_factories(mut store: FactoryStore, repo_id: Option<str>) -> Vec<domain.Factory> needs { std.sys.Fs } fails { DbError } {
@@ -755,11 +817,17 @@ pub fn list_factories(mut store: FactoryStore, repo_id: Option<str>) -> Vec<doma
             "SELECT id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at FROM factories ORDER BY created_at DESC",
         ) catch { e => fail map_bsqlite_err(e) }
     }
+    let counts = load_all_factory_counts_map(mut store)?
     let out: Vec<domain.Factory> = []
     let i: u64 = 0
     while i < rows.len() {
         let base = read_factory_row(rows, i)
-        out.push(hydrate_factory_counts(mut store, base)?)
+        let acc = counts.lookup(base.id) ?? FactoryCardCounts { working: 0, needs_you: 0, redlines: 0, merged: 0 }
+        base.working_count = acc.working
+        base.needs_you_count = acc.needs_you
+        base.redline_count = acc.redlines
+        base.merged_today = acc.merged
+        out.push(base)
         i += 1
     }
     out
@@ -987,6 +1055,14 @@ pub fn list_runs_for_card(mut store: FactoryStore, card_id: str) -> Vec<domain.A
     out
 }
 
+pub fn list_runs_for_factory(mut store: FactoryStore, factory_id: str) -> Vec<domain.AgentRun> needs { std.sys.Fs } fails { DbError } {
+    list_runs(mut store, .Some(factory_id.clone()), false)?
+}
+
+pub fn list_all_runs(mut store: FactoryStore) -> Vec<domain.AgentRun> needs { std.sys.Fs } fails { DbError } {
+    list_runs(mut store, .None, false)?
+}
+
 pub fn get_run(mut store: FactoryStore, id: str) -> Option<domain.AgentRun> needs { std.sys.Fs } fails { DbError } {
     let rows = store.db.query_params(
         "SELECT id, factory_id, card_id, role_name, engine, model, effort, status, session_ref, pane_kind, activity, started_at, ended_at FROM agent_runs WHERE id = ?1",
@@ -1046,6 +1122,33 @@ pub fn list_artifacts_for_card(mut store: FactoryStore, card_id: str) -> Vec<dom
     let rows = store.db.query_params(
         "SELECT id, card_id, run_id, kind, file_path, mime_type, byte_size, duration_ms, gatekeeper_status, gatekeeper_notes, stream_url, created_at FROM proof_artifacts WHERE card_id = ?1 ORDER BY created_at DESC",
         [val_text(card_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.ProofArtifact> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_artifact_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_artifacts_for_factory(mut store: FactoryStore, factory_id: str) -> Vec<domain.ProofArtifact> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT a.id, a.card_id, a.run_id, a.kind, a.file_path, a.mime_type, a.byte_size, a.duration_ms, a.gatekeeper_status, a.gatekeeper_notes, a.stream_url, a.created_at FROM proof_artifacts a JOIN cards c ON c.id = a.card_id WHERE c.factory_id = ?1 ORDER BY a.created_at DESC",
+        [val_text(factory_id)],
+    ) catch { e => fail map_bsqlite_err(e) }
+    let out: Vec<domain.ProofArtifact> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_artifact_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_all_artifacts(mut store: FactoryStore) -> Vec<domain.ProofArtifact> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT id, card_id, run_id, kind, file_path, mime_type, byte_size, duration_ms, gatekeeper_status, gatekeeper_notes, stream_url, created_at FROM proof_artifacts ORDER BY created_at DESC",
     ) catch { e => fail map_bsqlite_err(e) }
     let out: Vec<domain.ProofArtifact> = []
     let i: u64 = 0

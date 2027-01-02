@@ -108,6 +108,32 @@ pub fn upsert_card_judge_record(mut store: FactoryStore, rec: CardJudgeDbRow) ne
     ) catch { e => fail judge_map_err(e) }
 }
 
+priv fn read_card_judge_row(rows: bsqlite.RowSet, i: u64) -> CardJudgeDbRow {
+    let verdict_opt: Option<domain.JudgeVerdict> = match cell_opt_str(rows, i, 6) {
+        .Some(s) => if s.is_empty() { .None } else { .Some(domain.judge_verdict_from_wire(s)) }
+        .None => .None
+    }
+    CardJudgeDbRow {
+        card_id: cell_str(rows, i, 0),
+        repo_id: cell_str(rows, i, 1),
+        factory_id: cell_str(rows, i, 2),
+        verifiability_tier: domain.verifiability_tier_from_wire(cell_str(rows, i, 3)),
+        judge_mode: domain.judge_mode_from_wire(cell_str(rows, i, 4)),
+        judge_dir: cell_str(rows, i, 5),
+        latest_verdict: verdict_opt,
+        anti_cheat_status: domain.anti_cheat_status_from_wire(cell_str(rows, i, 7)),
+        self_check_status: domain.judge_self_check_status_from_wire(cell_str(rows, i, 8)),
+        current_round: cell_u64(rows, i, 9),
+        max_rounds: cell_u64(rows, i, 10),
+        baseline_score: cell_opt_f64(rows, i, 11),
+        best_score: cell_opt_f64(rows, i, 12),
+        best_ref: cell_opt_str(rows, i, 13),
+        night_shift_auto_land_allowed: cell_bool(rows, i, 14),
+        report_json: cell_str(rows, i, 15),
+        updated_at: cell_i64(rows, i, 16),
+    }
+}
+
 pub fn get_card_judge_record(mut store: FactoryStore, card_id: str) -> Option<CardJudgeDbRow> needs { std.sys.Fs } fails { DbError } {
     let rows = store.db.query_params(
         "SELECT card_id, repo_id, factory_id, verifiability_tier, judge_mode, judge_dir, latest_verdict, anti_cheat_status, self_check_status, current_round, max_rounds, baseline_score, best_score, best_ref, night_shift_auto_land_allowed, report_json, updated_at FROM card_judge_reports WHERE card_id = ?1",
@@ -116,29 +142,34 @@ pub fn get_card_judge_record(mut store: FactoryStore, card_id: str) -> Option<Ca
     if rows.is_empty() {
         return .None
     }
-    let verdict_opt: Option<domain.JudgeVerdict> = match cell_opt_str(rows, 0, 6) {
-        .Some(s) => if s.is_empty() { .None } else { .Some(domain.judge_verdict_from_wire(s)) }
-        .None => .None
+    .Some(read_card_judge_row(rows, 0))
+}
+
+pub fn list_judge_records_for_factory(mut store: FactoryStore, factory_id: str) -> Vec<CardJudgeDbRow> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT card_id, repo_id, factory_id, verifiability_tier, judge_mode, judge_dir, latest_verdict, anti_cheat_status, self_check_status, current_round, max_rounds, baseline_score, best_score, best_ref, night_shift_auto_land_allowed, report_json, updated_at FROM card_judge_reports WHERE factory_id = ?1",
+        [val_text(factory_id)],
+    ) catch { e => fail judge_map_err(e) }
+    let out: Vec<CardJudgeDbRow> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_card_judge_row(rows, i))
+        i += 1
     }
-    .Some(CardJudgeDbRow {
-        card_id: cell_str(rows, 0, 0),
-        repo_id: cell_str(rows, 0, 1),
-        factory_id: cell_str(rows, 0, 2),
-        verifiability_tier: domain.verifiability_tier_from_wire(cell_str(rows, 0, 3)),
-        judge_mode: domain.judge_mode_from_wire(cell_str(rows, 0, 4)),
-        judge_dir: cell_str(rows, 0, 5),
-        latest_verdict: verdict_opt,
-        anti_cheat_status: domain.anti_cheat_status_from_wire(cell_str(rows, 0, 7)),
-        self_check_status: domain.judge_self_check_status_from_wire(cell_str(rows, 0, 8)),
-        current_round: cell_u64(rows, 0, 9),
-        max_rounds: cell_u64(rows, 0, 10),
-        baseline_score: cell_opt_f64(rows, 0, 11),
-        best_score: cell_opt_f64(rows, 0, 12),
-        best_ref: cell_opt_str(rows, 0, 13),
-        night_shift_auto_land_allowed: cell_bool(rows, 0, 14),
-        report_json: cell_str(rows, 0, 15),
-        updated_at: cell_i64(rows, 0, 16),
-    })
+    out
+}
+
+pub fn list_all_judge_records(mut store: FactoryStore) -> Vec<CardJudgeDbRow> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT card_id, repo_id, factory_id, verifiability_tier, judge_mode, judge_dir, latest_verdict, anti_cheat_status, self_check_status, current_round, max_rounds, baseline_score, best_score, best_ref, night_shift_auto_land_allowed, report_json, updated_at FROM card_judge_reports",
+    ) catch { e => fail judge_map_err(e) }
+    let out: Vec<CardJudgeDbRow> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_card_judge_row(rows, i))
+        i += 1
+    }
+    out
 }
 
 pub fn upsert_tsv_judge_meta(

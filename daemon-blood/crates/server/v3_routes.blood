@@ -245,20 +245,235 @@ pub fn compute_card_human_summary_v3(
     domain.build_human_summary(c, meta_opt, arts.view_of(), br_opt, diff_patch, runs.view_of(), locale)
 }
 
+priv fn read_breaker_from_artifacts(arts: [domain.ProofArtifact]) -> (str, Option<domain.BreakerReport>) needs { std.sys.Fs } {
+    for a in arts {
+        if a.kind == .BreakerJson {
+            let txt_opt: Option<str> = try std.sys.Fs.read_text(a.file_path)
+            if txt_opt is .Some(raw) {
+                if raw == "null" || raw.trim().is_empty() {
+                    return ("null", .None)
+                }
+                let parsed: Option<domain.BreakerReport> = match (try prover.parse_breaker_report(raw)) {
+                    .Ok(br) => .Some(br)
+                    .Err(_) => .None
+                }
+                return (raw, parsed)
+            }
+        }
+    }
+    ("null", .None)
+}
+
+priv fn read_diff_patch_from_artifacts(arts: [domain.ProofArtifact]) -> str needs { std.sys.Fs } {
+    for a in arts {
+        if a.kind == .DiffPatch {
+            let txt_opt: Option<str> = try std.sys.Fs.read_text(a.file_path)
+            if txt_opt is .Some(txt) {
+                return txt
+            }
+        }
+    }
+    ""
+}
+
+priv fn encode_full_card_fields(
+    rec: db.FullCardRecord,
+    summary: domain.HumanSummary,
+    blocked_by: [domain.DependencyLockInfo],
+    stage_opt: Option<domain.CardStageStep>,
+    judge_opt: Option<db.CardJudgeDbRow>,
+) -> str {
+    let base_v2_extra = ""
+    push_card_v2_fields(mut base_v2_extra, rec.v2)
+    let base = splice_json_fields(encode_card(rec.card), base_v2_extra)
+    let restatement: Option<str> = match rec.human {
+        .Some(m) => m.lead_restatement.clone()
+        .None => .None
+    }
+    let criteria: Vec<str> = match rec.human {
+        .Some(m) => m.acceptance_criteria.clone()
+        .None => []
+    }
+    let bounds: Vec<str> = match rec.human {
+        .Some(m) => m.protected_boundaries.clone()
+        .None => []
+    }
+    let rigor = match rec.human {
+        .Some(m) => m.rigor_tier
+        .None => domain.ChatRigorTier.Auto
+    }
+    let stage_json = match stage_opt {
+        .Some(st_step) => j_str(domain.card_stage_step_to_wire(st_step))
+        .None => "null"
+    }
+
+    let extra = ""
+    extra.push("\"leadRestatement\":${j_opt_str(restatement)}")
+    extra.push(",\"acceptanceCriteria\":${j_str_array(criteria.view_of())}")
+    extra.push(",\"protectedBoundaries\":${j_str_array(bounds.view_of())}")
+    extra.push(",\"humanSummary\":${encode_human_summary(summary)}")
+    extra.push(",\"chatRigorTier\":${j_str(domain.chat_rigor_tier_to_wire(rigor))}")
+    extra.push(",\"blockedBy\":${encode_dependency_locks(blocked_by)}")
+    extra.push(",\"currentStage\":$stage_json")
+    let v4 = rec.v4
+    let mt_wire: Option<str> = match v4.merge_train_status {
+        .Some(ms) => Option.Some(domain.merge_train_item_status_to_wire(ms))
+        .None => Option.None
+    }
+    let sp_wire: Option<str> = match v4.task_specialty {
+        .Some(sp) => Option.Some(domain.task_specialty_to_wire(sp))
+        .None => Option.None
+    }
+    extra.push(",\"mergeBatchId\":${j_opt_str(v4.merge_batch_id)}")
+    extra.push(",\"mergeTrainStatus\":${j_opt_str(mt_wire)}")
+    extra.push(",\"taskSpecialty\":${j_opt_str(sp_wire)}")
+    extra.push(",\"effectiveEngine\":${j_opt_str(v4.effective_engine)}")
+    extra.push(",\"effectiveModel\":${j_opt_str(v4.effective_model)}")
+    extra.push(",\"effectiveEffort\":${j_opt_str(v4.effective_effort)}")
+    extra.push(",\"channelLabel\":${j_opt_str(v4.channel_label)}")
+    extra.push(",\"ableToFailMermaid\":${j_opt_str(v4.able_to_fail_mermaid)}")
+    extra.push(encode_judge_card_summary_from_row(judge_opt))
+    splice_json_fields(base, extra)
+}
+
+pub fn encode_full_cards_bulk(
+    mut st: DaemonState,
+    recs: [db.FullCardRecord],
+    factory_id_opt: Option<str>,
+    locale: str,
+) -> (Vec<str>, Vec<domain.HumanSummary>, Vec<Option<domain.ProofArtifact>>) needs { std.sys.Fs } {
+    let all_arts = match factory_id_opt {
+        .Some(fid) => db.list_artifacts_for_factory(mut st.store, fid) ?? []
+        .None => db.list_all_artifacts(mut st.store) ?? []
+    }
+    let art_slots: std.Map<str, u64> = std.Map.new()
+    let art_groups: Vec<Vec<domain.ProofArtifact>> = []
+    for a in all_arts {
+        if art_slots.lookup(a.card_id) is .Some(slot) {
+            art_groups[slot].push(a.clone())
+        } else {
+            let slot = art_groups.len()
+            let g: Vec<domain.ProofArtifact> = []
+            g.push(a.clone())
+            art_groups.push(g)
+            art_slots.insert(a.card_id.clone(), slot)
+        }
+    }
+
+    let all_runs = match factory_id_opt {
+        .Some(fid) => db.list_runs_for_factory(mut st.store, fid) ?? []
+        .None => db.list_all_runs(mut st.store) ?? []
+    }
+    let run_slots: std.Map<str, u64> = std.Map.new()
+    let run_groups: Vec<Vec<domain.AgentRun>> = []
+    for r in all_runs {
+        if r.card_id is .Some(cid) {
+            if run_slots.lookup(cid) is .Some(slot) {
+                run_groups[slot].push(r.clone())
+            } else {
+                let slot = run_groups.len()
+                let g: Vec<domain.AgentRun> = []
+                g.push(r.clone())
+                run_groups.push(g)
+                run_slots.insert(cid.clone(), slot)
+            }
+        }
+    }
+
+    let all_judges = match factory_id_opt {
+        .Some(fid) => db.list_judge_records_for_factory(mut st.store, fid) ?? []
+        .None => db.list_all_judge_records(mut st.store) ?? []
+    }
+    let judge_by_card: std.Map<str, db.CardJudgeDbRow> = std.Map.new()
+    for jr in all_judges {
+        judge_by_card.insert(jr.card_id.clone(), jr.clone())
+    }
+
+    let card_idx_by_id: std.Map<str, u64> = std.Map.new()
+    let ri: u64 = 0
+    while ri < recs.len() {
+        card_idx_by_id.insert(recs[ri].card.id.clone(), ri)
+        ri += 1
+    }
+
+    let empty_arts: Vec<domain.ProofArtifact> = []
+    let empty_runs: Vec<domain.AgentRun> = []
+    let jsons: Vec<str> = []
+    let summaries: Vec<domain.HumanSummary> = []
+    let video_arts: Vec<Option<domain.ProofArtifact>> = []
+    for rec in recs {
+        let cid = rec.card.id
+        let arts_slice = match art_slots.lookup(cid) {
+            .Some(slot) => art_groups[slot].view_of()
+            .None => empty_arts.view_of()
+        }
+        let runs_slice = match run_slots.lookup(cid) {
+            .Some(slot) => run_groups[slot].view_of()
+            .None => empty_runs.view_of()
+        }
+        let (_br_json, br_opt) = read_breaker_from_artifacts(arts_slice)
+        let diff_patch = read_diff_patch_from_artifacts(arts_slice)
+        let summary = domain.build_human_summary(rec.card, rec.human, arts_slice, br_opt, diff_patch, runs_slice, locale)
+        let blocked_by: Vec<domain.DependencyLockInfo> = []
+        if rec.human is .Some(hm) {
+            for bid in hm.blocked_by_card_ids {
+                if card_idx_by_id.lookup(bid) is .Some(bi) {
+                    let blocker = recs[bi].card
+                    blocked_by.push(domain.DependencyLockInfo {
+                        blocked_by_card_id: blocker.id.clone(),
+                        blocked_by_seq: blocker.seq_number,
+                        blocked_by_title: blocker.title.clone(),
+                        blocked_by_state: blocker.column_state,
+                    })
+                } else if (db.get_card(mut st.store, bid) ?? .None) is .Some(blocker) {
+                    blocked_by.push(domain.DependencyLockInfo {
+                        blocked_by_card_id: blocker.id.clone(),
+                        blocked_by_seq: blocker.seq_number,
+                        blocked_by_title: blocker.title.clone(),
+                        blocked_by_state: blocker.column_state,
+                    })
+                }
+            }
+        }
+        let stage = domain.derive_card_stage(rec.card, runs_slice, arts_slice, diff_patch)
+        let judge_opt = judge_by_card.lookup(cid)
+        let vid_opt: Option<domain.ProofArtifact> = .None
+        for a in arts_slice {
+            if a.kind == .VideoMp4 {
+                vid_opt = .Some(a.clone())
+                break
+            }
+        }
+        jsons.push(encode_full_card_fields(rec, summary.clone(), blocked_by.view_of(), stage, judge_opt))
+        summaries.push(summary)
+        video_arts.push(vid_opt)
+    }
+    (jsons, summaries, video_arts)
+}
+
 pub fn encode_card_v3(
     mut st: DaemonState,
     c: domain.Card,
     locale: str,
 ) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let meta_opt = db.get_card_human_meta(mut st.store, c.id) ?? .None
+    let full_rec = match (db.get_full_card(mut st.store, c.id) ?? .None) {
+        .Some(fr) => fr
+        .None => db.FullCardRecord {
+            card: c.clone(),
+            v2: domain.default_card_v2_meta(c.id),
+            human: .None,
+            v4: domain.default_card_v4_meta(c.id),
+        }
+    }
     let arts = db.list_artifacts_for_card(mut st.store, c.id) ?? []
-    let (_br_json, br_opt) = load_breaker_pair(mut st, c.id)
-    let diff_patch = load_diff_patch_for_card(mut st, c)
+    let (_br_json, br_opt) = read_breaker_from_artifacts(arts.view_of())
+    let diff_patch = read_diff_patch_from_artifacts(arts.view_of())
     let runs = db.list_runs_for_card(mut st.store, c.id) ?? []
-    let summary = domain.build_human_summary(c, meta_opt, arts.view_of(), br_opt, diff_patch, runs.view_of(), locale)
-    let blocked_by = resolve_blocked_by(mut st, meta_opt)
-    let stage = domain.derive_card_stage(c, runs.view_of(), arts.view_of(), diff_patch)
-    encode_card_with_v3_context(mut st, c, meta_opt, summary, blocked_by.view_of(), stage)
+    let summary = domain.build_human_summary(full_rec.card, full_rec.human, arts.view_of(), br_opt, diff_patch, runs.view_of(), locale)
+    let blocked_by = resolve_blocked_by(mut st, full_rec.human)
+    let stage = domain.derive_card_stage(full_rec.card, runs.view_of(), arts.view_of(), diff_patch)
+    let judge_opt = db.get_card_judge_record(mut st.store, c.id) ?? .None
+    encode_full_card_fields(full_rec, summary, blocked_by.view_of(), stage, judge_opt)
 }
 
 pub fn encode_card_detail_v3(

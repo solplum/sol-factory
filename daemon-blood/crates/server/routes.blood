@@ -567,17 +567,18 @@ fn merge_single_card(
 }
 
 fn encode_factory_detail(mut st: DaemonState, f: domain.Factory, locale: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let repo_json = if (db.get_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo) {
-        encode_repo_v2(mut st, repo)
+    let repo_json = if (db.get_full_repo(mut st.store, f.repo_id) ?? .None) is .Some(repo_rec) {
+        encode_repo_from_full(repo_rec)
     } else {
         "null"
     }
-    let cards = db.list_cards_for_factory(mut st.store, f.id) ?? []
+    let full_cards = db.list_full_cards_for_factory(mut st.store, f.id) ?? []
+    let (card_jsons, _sums, _vids) = encode_full_cards_bulk(mut st, full_cards.view_of(), .Some(f.id.clone()), locale)
     let cj = "["
     let cf = true
-    for c in cards {
+    for c_json in card_jsons {
         if !cf { cj.push(",") }
-        cj.push(encode_card_v3(mut st, c, locale))
+        cj.push(c_json)
         cf = false
     }
     cj.push("]")
@@ -590,12 +591,12 @@ fn encode_factory_detail(mut st: DaemonState, f: domain.Factory, locale: str) ->
         rf = false
     }
     rj.push("]")
-    let rules = db.list_rules(mut st.store, .None, .Some(f.id.clone())) ?? []
+    let rules = db.list_rules_with_v2(mut st.store, .None, .Some(f.id.clone())) ?? []
     let rule_j = "["
     let ruf = true
-    for ru in rules {
+    for pair in rules {
         if !ruf { rule_j.push(",") }
-        rule_j.push(encode_rule_v2(mut st, ru))
+        rule_j.push(encode_rule_with_v2(pair.0, pair.1))
         ruf = false
     }
     rule_j.push("]")
@@ -699,19 +700,9 @@ pub fn dispatch_http(
     // GET /v1/dashboard
     if method == "GET" && segs.len() == 2 && s1 == "dashboard" {
         let repo_filter = parse_query_param(query, "repoId")
-        let repos = db.list_repos(mut st.store) ?? []
-        let factories = db.list_factories(mut st.store, repo_filter.clone()) ?? []
-        let all_cards = db.list_all_cards(mut st.store) ?? []
-        let scoped_cards: Vec<domain.Card> = []
-        for c in all_cards {
-            let keep = match repo_filter {
-                .Some(rid) => rid.is_empty() || c.repo_id == rid
-                .None => true
-            }
-            if keep {
-                scoped_cards.push(c.clone())
-            }
-        }
+        let repos = db.list_full_repos(mut st.store) ?? []
+        let factories = db.list_full_factories(mut st.store, repo_filter.clone()) ?? []
+        let card_stats = db.list_card_dashboard_stats(mut st.store, repo_filter.clone()) ?? []
 
         let now = now_ms()
         let today = match local_date_from_ms(now) {
@@ -733,15 +724,15 @@ pub fn dispatch_http(
         let merged_total: u64 = 0
         let merged_this_month: u64 = 0
         let reverted_total: u64 = 0
-        for c in scoped_cards {
-            if c.column_state == .Merged {
+        for cs in card_stats {
+            if cs.column_state == .Merged {
                 merged_total += 1
-                if c.reverted {
+                if cs.reverted {
                     reverted_total += 1
                 } else {
-                    let c_date = match local_date_from_ms(c.updated_at) {
+                    let c_date = match local_date_from_ms(cs.updated_at) {
                         .Some(d) => d
-                        .None => std.time.utc(std.time.Timestamp { ns: c.updated_at * 1_000_000 }).date
+                        .None => std.time.utc(std.time.Timestamp { ns: cs.updated_at * 1_000_000 }).date
                     }
                     let c_iso = std.time.format_date(c_date)
                     if c_iso.len() >= 7 && c_iso[0..7] == today_ym {
@@ -770,15 +761,16 @@ pub fn dispatch_http(
         let fj = "["
         let lj = "["
         let ff = true
-        for f in factories {
-            let norm_av = normalize_lead_avatar(f.lead_name, f.lead_avatar)
-            let f_out = f
+        for pair in factories {
+            let f_out = pair.0
+            let f_meta = pair.1
+            let norm_av = normalize_lead_avatar(f_out.lead_name, f_out.lead_avatar)
             f_out.lead_avatar = norm_av.clone()
             if !ff {
                 fj.push(",")
                 lj.push(",")
             }
-            fj.push(encode_factory_v2(mut st, f_out))
+            fj.push(encode_factory_from_full(f_out, f_meta))
             let color = lead_avatar_color(norm_av)
             let ac = f_out.spec.roles.len()
             total_agents += ac
@@ -792,9 +784,9 @@ pub fn dispatch_http(
         lj.push("]")
         let rj = "["
         let rf = true
-        for r in repos {
+        for rr in repos {
             if !rf { rj.push(",") }
-            rj.push(encode_repo_v2(mut st, r))
+            rj.push(encode_repo_from_full(rr))
             rf = false
         }
         rj.push("]")
@@ -1143,12 +1135,13 @@ pub fn dispatch_http(
             if sub == "cards" {
                 if method == "GET" {
                     let locale = resolve_locale(query, [])
-                    let cards = db.list_cards_for_factory(mut st.store, fid) ?? []
+                    let full_cards = db.list_full_cards_for_factory(mut st.store, fid) ?? []
+                    let (card_jsons, _sums, _vids) = encode_full_cards_bulk(mut st, full_cards.view_of(), .Some(fid.clone()), locale)
                     let out = "["
                     let first = true
-                    for c in cards {
+                    for c_json in card_jsons {
                         if !first { out.push(",") }
-                        out.push(encode_card_v3(mut st, c, locale))
+                        out.push(c_json)
                         first = false
                     }
                     out.push("]")
@@ -1773,43 +1766,44 @@ pub fn dispatch_http(
     // --- Morning Briefing ---
     if s1 == "morning-briefing" && segs.len() == 2 && method == "GET" {
         let locale = resolve_locale(query, [])
-        let all_cards = db.list_all_cards(mut st.store) ?? []
-        let all_rules = db.list_rules(mut st.store, .None, .None) ?? []
+        let all_cards = db.list_all_full_cards(mut st.store) ?? []
+        let all_rules = db.list_rules_with_v2(mut st.store, .None, .None) ?? []
+        let (card_jsons, card_sums, card_vids) = encode_full_cards_bulk(mut st, all_cards.view_of(), .None, locale)
         let auto_merged = "["
         let pending_redlines = "["
         let af = true
         let pf = true
-        for c in all_cards {
+        let ci: u64 = 0
+        while ci < all_cards.len() {
+            let c = all_cards[ci].card
             if c.column_state == .Merged && !c.reverted && !c.explicit_human_approved && c.risk_level != .HighRedline {
-                let arts = db.list_artifacts_for_card(mut st.store, c.id) ?? []
                 let pid_opt: Option<str> = .None
                 let purl_opt: Option<str> = .None
-                for a in arts {
-                    if a.kind == .VideoMp4 {
-                        pid_opt = .Some(a.id.clone())
-                        purl_opt = .Some(a.stream_url.clone())
-                        break
-                    }
+                if card_vids[ci] is .Some(a) {
+                    pid_opt = .Some(a.id.clone())
+                    purl_opt = .Some(a.stream_url.clone())
                 }
-                let hs = compute_card_human_summary_v3(mut st, c, locale)
                 if !af { auto_merged.push(",") }
-                auto_merged.push("{\"card\":${encode_card_v3(mut st, c, locale)},\"proofArtifactId\":${j_opt_str(pid_opt)},\"proofStreamUrl\":${j_opt_str(purl_opt)},\"humanSummary\":${encode_human_summary(hs)}}")
+                auto_merged.push("{\"card\":${card_jsons[ci]},\"proofArtifactId\":${j_opt_str(pid_opt)},\"proofStreamUrl\":${j_opt_str(purl_opt)},\"humanSummary\":${encode_human_summary(card_sums[ci])}}")
                 af = false
             } else if c.column_state == .NeedsYou && c.risk_level == .HighRedline {
                 if !pf { pending_redlines.push(",") }
-                pending_redlines.push(encode_card_v3(mut st, c, locale))
+                pending_redlines.push(card_jsons[ci])
                 pf = false
             }
+            ci += 1
         }
         auto_merged.push("]")
         pending_redlines.push("]")
         let pending_rules = "["
         let rf = true
         let rejected_noise: u64 = 0
-        for ru in all_rules {
+        for pair in all_rules {
+            let ru = pair.0
+            let meta = pair.1
             if ru.status == .Pending && ru.verdict == .NeedsYou {
                 if !rf { pending_rules.push(",") }
-                pending_rules.push(encode_rule_v2(mut st, ru))
+                pending_rules.push(encode_rule_with_v2(ru, meta))
                 rf = false
             } else if ru.verdict == .Reject {
                 rejected_noise += 1

@@ -383,3 +383,242 @@ pub fn save_repo_v4_meta(mut store: FactoryStore, m: domain.RepoV4Meta) needs { 
         ],
     ) catch { e => fail v4_map_err(e) }
 }
+
+// --- Single-SELECT Full Hydration Loaders (Eliminates 4-way per-row N+1 queries) ---
+
+pub struct FullCardRecord {
+    pub card: domain.Card
+    pub v2: domain.CardV2Meta
+    pub human: Option<domain.CardHumanMeta>
+    pub v4: domain.CardV4Meta
+}
+
+pub struct FullRepoRecord {
+    pub repo: domain.Repo
+    pub boundary: domain.ProtectedBoundaryConfig
+    pub v4: domain.RepoV4Meta
+}
+
+const FULL_CARD_COLS: str = "id, factory_id, repo_id, seq_number, title, description, column_state, assigned_role, worktree_path, branch_name, sandbox_mode, snapshot_path, external_changes, sub_repo_commits, risk_level, risk_reasons, retry_count, base_sha, merge_sha, pr_url, gatekeeper_status, gatekeeper_notes, explicit_human_approved, reverted, created_at, updated_at, rigor_tier, effective_rigor_tier, rigor_auto_escalated, rigor_escalation_reason, is_bug_fix, repro_status, arena_enabled, formal_verify_enabled, title_zh, description_zh, translation_status, depends_on_card_ids, dependency_locked, blocking_upstream_ids, requires_user_lock, locked_by_user_at, staging_mode, staging_evidence, evidence_report, lead_restatement, acceptance_criteria, protected_boundaries, human_change, human_safety, evidence_tier, chat_rigor_tier, blocked_by_card_ids, merge_batch_id, merge_train_status, task_specialty, effective_engine, effective_model, effective_effort, channel_label, able_to_fail_mermaid"
+
+priv fn read_full_card_row(rows: bsqlite.RowSet, i: u64) -> FullCardRecord {
+    let card = read_card_row(rows, i)
+    let cid = card.id.clone()
+    let se_opt: Option<domain.StagingEvidence> = match cell_opt_str(rows, i, 43) {
+        .Some(raw) => v2_decode_staging_evidence(raw)
+        .None => .None
+    }
+    let er_opt: Option<domain.GatekeeperEvidenceReport> = match cell_opt_str(rows, i, 44) {
+        .Some(raw) => v2_decode_evidence_report(raw)
+        .None => .None
+    }
+    let v2 = domain.CardV2Meta {
+        card_id: cid.clone(),
+        rigor_tier: domain.rigor_tier_from_wire(cell_str(rows, i, 26)),
+        effective_rigor_tier: domain.rigor_tier_from_wire(cell_str(rows, i, 27)),
+        rigor_auto_escalated: cell_bool(rows, i, 28),
+        rigor_escalation_reason: cell_opt_str(rows, i, 29),
+        is_bug_fix: cell_bool(rows, i, 30),
+        repro_status: domain.repro_status_from_wire(cell_str(rows, i, 31)),
+        arena_enabled: cell_bool(rows, i, 32),
+        formal_verify_enabled: cell_bool(rows, i, 33),
+        title_zh: cell_opt_str(rows, i, 34),
+        description_zh: cell_opt_str(rows, i, 35),
+        translation_status: domain.translation_status_from_wire(cell_str(rows, i, 36)),
+        depends_on_card_ids: v2_decode_str_array(cell_str(rows, i, 37)),
+        dependency_locked: cell_bool(rows, i, 38),
+        blocking_upstream_ids: v2_decode_str_array(cell_str(rows, i, 39)),
+        requires_user_lock: cell_bool(rows, i, 40),
+        locked_by_user_at: cell_opt_i64(rows, i, 41),
+        staging_mode: domain.staging_mode_from_wire(cell_str(rows, i, 42)),
+        staging_evidence: se_opt,
+        evidence_report: er_opt,
+    }
+    let human = domain.CardHumanMeta {
+        card_id: cid.clone(),
+        lead_restatement: cell_opt_str(rows, i, 45),
+        acceptance_criteria: decode_str_list(cell_str(rows, i, 46)),
+        protected_boundaries: decode_str_list(cell_str(rows, i, 47)),
+        human_change: cell_opt_str(rows, i, 48),
+        human_safety: cell_opt_str(rows, i, 49),
+        evidence_tier: domain.evidence_tier_from_wire(cell_str(rows, i, 50)),
+        rigor_tier: domain.chat_rigor_tier_from_wire(cell_str(rows, i, 51)),
+        blocked_by_card_ids: decode_str_list(cell_str(rows, i, 52)),
+    }
+    let mt_status: Option<domain.MergeTrainItemStatus> = match cell_opt_str(rows, i, 54) {
+        .Some(s) => if s.is_empty() { Option.None } else { Option.Some(domain.merge_train_item_status_from_wire(s)) }
+        .None => Option.None
+    }
+    let specialty: Option<domain.TaskSpecialty> = match cell_opt_str(rows, i, 55) {
+        .Some(s) => if s.is_empty() { Option.None } else { Option.Some(domain.task_specialty_from_wire(s)) }
+        .None => Option.None
+    }
+    let v4 = domain.CardV4Meta {
+        card_id: cid,
+        merge_batch_id: cell_opt_str(rows, i, 53),
+        merge_train_status: mt_status,
+        task_specialty: specialty,
+        effective_engine: cell_opt_str(rows, i, 56),
+        effective_model: cell_opt_str(rows, i, 57),
+        effective_effort: cell_opt_str(rows, i, 58),
+        channel_label: cell_opt_str(rows, i, 59),
+        able_to_fail_mermaid: cell_opt_str(rows, i, 60),
+    }
+    FullCardRecord { card, v2, human: .Some(human), v4 }
+}
+
+pub fn get_full_card(mut store: FactoryStore, id: str) -> Option<FullCardRecord> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT $FULL_CARD_COLS FROM cards WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail v4_map_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_full_card_row(rows, 0)) }
+}
+
+pub fn list_full_cards_for_factory(mut store: FactoryStore, factory_id: str) -> Vec<FullCardRecord> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT $FULL_CARD_COLS FROM cards WHERE factory_id = ?1 ORDER BY seq_number ASC",
+        [val_text(factory_id)],
+    ) catch { e => fail v4_map_err(e) }
+    let out: Vec<FullCardRecord> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_full_card_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_all_full_cards(mut store: FactoryStore) -> Vec<FullCardRecord> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT $FULL_CARD_COLS FROM cards ORDER BY updated_at DESC",
+    ) catch { e => fail v4_map_err(e) }
+    let out: Vec<FullCardRecord> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_full_card_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+const FULL_REPO_COLS: str = "id, name, root_path, default_branch, repo_kind, workspace_kind, extra_dirs, dev_command, dev_url, test_command, lint_command, target_branch, auto_commit, auto_push, open_pr, created_at, protected_paths, online_compat_required, stack_fingerprint, verifier_storage_scope"
+
+priv fn read_full_repo_row(rows: bsqlite.RowSet, i: u64) -> FullRepoRecord {
+    let repo = read_repo_row(rows, i)
+    let rid = repo.id.clone()
+    let boundary = domain.ProtectedBoundaryConfig {
+        protected_paths: v2_decode_str_array(cell_str(rows, i, 16)),
+        online_compat_required: cell_bool(rows, i, 17),
+    }
+    let v4 = domain.RepoV4Meta {
+        repo_id: rid,
+        stack_fingerprint: decode_str_list(cell_str(rows, i, 18)),
+        verifier_storage_scope: domain.verifier_storage_scope_from_wire(cell_str(rows, i, 19)),
+    }
+    FullRepoRecord { repo, boundary, v4 }
+}
+
+pub fn get_full_repo(mut store: FactoryStore, id: str) -> Option<FullRepoRecord> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT $FULL_REPO_COLS FROM repos WHERE id = ?1",
+        [val_text(id)],
+    ) catch { e => fail v4_map_err(e) }
+    if rows.is_empty() { .None } else { .Some(read_full_repo_row(rows, 0)) }
+}
+
+pub fn list_full_repos(mut store: FactoryStore) -> Vec<FullRepoRecord> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT $FULL_REPO_COLS FROM repos ORDER BY created_at DESC",
+    ) catch { e => fail v4_map_err(e) }
+    let out: Vec<FullRepoRecord> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(read_full_repo_row(rows, i))
+        i += 1
+    }
+    out
+}
+
+pub fn list_full_factories(mut store: FactoryStore, repo_id: Option<str>) -> Vec<(domain.Factory, domain.FactoryV2Meta)> needs { std.sys.Fs } fails { DbError } {
+    let rows = match repo_id {
+        .Some(rid) => store.db.query_params(
+            "SELECT id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at, default_rigor_tier, night_shift_predicate FROM factories WHERE repo_id = ?1 ORDER BY created_at DESC",
+            [val_text(rid)],
+        ) catch { e => fail v4_map_err(e) }
+        .None => store.db.query(
+            "SELECT id, repo_id, name, preset, lead_name, lead_avatar, lead_role, goal, status, approval_mode, max_concurrency, spec_data, active_activity, created_at, default_rigor_tier, night_shift_predicate FROM factories ORDER BY created_at DESC",
+        ) catch { e => fail v4_map_err(e) }
+    }
+    let counts = load_all_factory_counts_map(mut store)?
+    let out: Vec<(domain.Factory, domain.FactoryV2Meta)> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        let base = read_factory_row(rows, i)
+        let fid = base.id.clone()
+        let acc = counts.lookup(fid) ?? FactoryCardCounts { working: 0, needs_you: 0, redlines: 0, merged: 0 }
+        base.working_count = acc.working
+        base.needs_you_count = acc.needs_you
+        base.redline_count = acc.redlines
+        base.merged_today = acc.merged
+        let pred_opt: Option<domain.NightShiftPredicate> = match cell_opt_str(rows, i, 15) {
+            .Some(raw) => v2_decode_night_shift_predicate(raw)
+            .None => .None
+        }
+        let meta = domain.FactoryV2Meta {
+            factory_id: fid,
+            default_rigor_tier: domain.rigor_tier_from_wire(cell_str(rows, i, 14)),
+            night_shift_predicate: pred_opt,
+        }
+        out.push((base, meta))
+        i += 1
+    }
+    out
+}
+
+pub fn list_rules_with_v2(mut store: FactoryStore, repo_id: Option<str>, factory_id: Option<str>) -> Vec<(domain.MemoryRule, domain.RuleV2Meta)> needs { std.sys.Fs } fails { DbError } {
+    let rows = match factory_id {
+        .Some(fid) => store.db.query_params(
+            "SELECT id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at, canonical_en, display_zh, source_kind, codification_level, conflict_with_rule_id, conflict_summary, duplicate_of_rule_id, hardening_proposal, llm_engine FROM memory_rules WHERE factory_id = ?1 ORDER BY created_at DESC",
+            [val_text(fid)],
+        ) catch { e => fail v4_map_err(e) }
+        .None => match repo_id {
+            .Some(rid) => store.db.query_params(
+                "SELECT id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at, canonical_en, display_zh, source_kind, codification_level, conflict_with_rule_id, conflict_summary, duplicate_of_rule_id, hardening_proposal, llm_engine FROM memory_rules WHERE repo_id = ?1 ORDER BY created_at DESC",
+                [val_text(rid)],
+            ) catch { e => fail v4_map_err(e) }
+            .None => store.db.query(
+                "SELECT id, repo_id, factory_id, source_card_id, rule_text, target_file, verdict, reason, status, applied_patch, created_at, canonical_en, display_zh, source_kind, codification_level, conflict_with_rule_id, conflict_summary, duplicate_of_rule_id, hardening_proposal, llm_engine FROM memory_rules ORDER BY created_at DESC",
+            ) catch { e => fail v4_map_err(e) }
+        }
+    }
+    let out: Vec<(domain.MemoryRule, domain.RuleV2Meta)> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        let r = read_rule_row(rows, i)
+        let rid = r.id.clone()
+        let cod_opt: Option<domain.CodificationLevel> = match cell_opt_str(rows, i, 14) {
+            .Some(s) => if s.is_empty() { .None } else { .Some(domain.codification_level_from_wire(s)) }
+            .None => .None
+        }
+        let hp_opt: Option<domain.HardeningCardProposal> = match cell_opt_str(rows, i, 18) {
+            .Some(raw) => v2_decode_hardening_proposal(raw)
+            .None => .None
+        }
+        let meta = domain.RuleV2Meta {
+            rule_id: rid,
+            canonical_en: cell_opt_str(rows, i, 11),
+            display_zh: cell_opt_str(rows, i, 12),
+            source_kind: domain.rule_source_kind_from_wire(cell_str(rows, i, 13)),
+            codification_level: cod_opt,
+            conflict_with_rule_id: cell_opt_str(rows, i, 15),
+            conflict_summary: cell_opt_str(rows, i, 16),
+            duplicate_of_rule_id: cell_opt_str(rows, i, 17),
+            hardening_proposal: hp_opt,
+            llm_engine: cell_opt_str(rows, i, 19),
+        }
+        out.push((r, meta))
+        i += 1
+    }
+    out
+}

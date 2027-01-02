@@ -16,22 +16,30 @@ priv fn splice_json_fields(base_json: str, extra_fields: str) -> str {
     base_json.clone()
 }
 
+pub fn encode_repo_from_full(rec: db.FullRepoRecord) -> str needs { std.sys.Fs } {
+    let real_scope = prover.resolve_verifier_storage_scope(rec.repo.root_path)
+    let extra = ""
+    push_repo_v2_fields(mut extra, rec.boundary)
+    extra.push(",\"stackFingerprint\":${j_str_array(rec.v4.stack_fingerprint.view_of())}")
+    extra.push(",\"verifierStorageScope\":${j_str(domain.verifier_storage_scope_to_wire(real_scope))}")
+    splice_json_fields(encode_repo(rec.repo), extra)
+}
+
 pub fn encode_repo_v2(mut st: DaemonState, r: domain.Repo) -> str needs { std.sys.Fs } {
     let boundary = db.load_repo_protected_boundary(mut st.store, r.id) ?? domain.default_protected_boundary()
     let v4_meta = (db.load_repo_v4_meta(mut st.store, r.id) ?? .None) ?? domain.default_repo_v4_meta(r.id)
-    let real_scope = prover.resolve_verifier_storage_scope(r.root_path)
+    encode_repo_from_full(db.FullRepoRecord { repo: r.clone(), boundary, v4: v4_meta })
+}
+
+pub fn encode_factory_from_full(f: domain.Factory, meta: domain.FactoryV2Meta) -> str {
     let extra = ""
-    push_repo_v2_fields(mut extra, boundary)
-    extra.push(",\"stackFingerprint\":${j_str_array(v4_meta.stack_fingerprint.view_of())}")
-    extra.push(",\"verifierStorageScope\":${j_str(domain.verifier_storage_scope_to_wire(real_scope))}")
-    splice_json_fields(encode_repo(r), extra)
+    push_factory_v2_fields(mut extra, meta)
+    splice_json_fields(encode_factory(f), extra)
 }
 
 pub fn encode_factory_v2(mut st: DaemonState, f: domain.Factory) -> str needs { std.sys.Fs } {
     let meta = db.load_factory_v2_meta(mut st.store, f.id) ?? domain.default_factory_v2_meta(f.id)
-    let extra = ""
-    push_factory_v2_fields(mut extra, meta)
-    splice_json_fields(encode_factory(f), extra)
+    encode_factory_from_full(f, meta)
 }
 
 pub fn encode_card_v2(mut st: DaemonState, c: domain.Card) -> str needs { std.sys.Fs } {

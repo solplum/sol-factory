@@ -155,8 +155,7 @@ pub fn encode_judge_report(rep: domain.JudgeReport) -> str {
     out
 }
 
-pub fn encode_judge_card_summary_fields(mut st: DaemonState, card_id: str) -> str needs { std.sys.Fs } {
-    let rec_opt = db.get_card_judge_record(mut st.store, card_id) ?? .None
+pub fn encode_judge_card_summary_from_row(rec_opt: Option<db.CardJudgeDbRow>) -> str {
     let .Some(rec) = rec_opt else {
         return ""
     }
@@ -173,6 +172,10 @@ pub fn encode_judge_card_summary_fields(mut st: DaemonState, card_id: str) -> st
     out.push(",\"judgeMaxRounds\":${rec.max_rounds}")
     out.push(",\"nightShiftAutoLandAllowed\":${j_bool(rec.night_shift_auto_land_allowed)}")
     out
+}
+
+pub fn encode_judge_card_summary_fields(mut st: DaemonState, card_id: str) -> str needs { std.sys.Fs } {
+    encode_judge_card_summary_from_row(db.get_card_judge_record(mut st.store, card_id) ?? .None)
 }
 
 pub fn encode_judge_report_json_for_card(mut st: DaemonState, card_id: str) -> str needs { std.sys.Fs } {
