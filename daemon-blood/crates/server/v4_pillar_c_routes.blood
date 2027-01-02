@@ -330,8 +330,7 @@ pub fn load_claude_tier_override(mut store: db.FactoryStore) -> Option<domain.Ca
     }
 }
 
-pub fn load_saved_proxy_config(mut store: db.FactoryStore) -> domain.ProxyConfig needs { std.sys.Fs } {
-    let raw_opt = db.get_setting(mut store, "v4_proxy_config") ?? .None
+priv fn parse_saved_proxy_config_raw(raw_opt: Option<str>) -> domain.ProxyConfig {
     let .Some(raw) = raw_opt else {
         return runners.default_proxy_config()
     }
@@ -350,6 +349,10 @@ pub fn load_saved_proxy_config(mut store: db.FactoryStore) -> domain.ProxyConfig
         manual_https_proxy: json_opt_str(slice, "manualHttpsProxy"),
         manual_all_proxy: json_opt_str(slice, "manualAllProxy"),
     }
+}
+
+pub fn load_saved_proxy_config(mut store: db.FactoryStore) -> domain.ProxyConfig needs { std.sys.Fs } {
+    parse_saved_proxy_config_raw(db.get_setting(mut store, "v4_proxy_config") ?? .None)
 }
 
 pub fn load_effective_proxy_config(mut store: db.FactoryStore) -> domain.ProxyConfig needs { std.sys.Fs, std.sys.Process } {
@@ -395,9 +398,8 @@ pub fn load_specialty_preferences(mut store: db.FactoryStore) -> Vec<domain.Spec
     runners.merge_specialty_preferences(saved.view_of())
 }
 
-priv fn load_cached_auth_probes(mut store: db.FactoryStore) -> std.Map<str, runners.AuthProbeResult> needs { std.sys.Fs } {
+priv fn parse_cached_auth_probes_raw(raw_opt: Option<str>) -> std.Map<str, runners.AuthProbeResult> {
     let out: std.Map<str, runners.AuthProbeResult> = std.Map.new()
-    let raw_opt = db.get_setting(mut store, "v4_auth_probe_cache") ?? .None
     let .Some(raw) = raw_opt else { return out }
     let bytes = std.bytes.of_str(raw)
     let cur = std.json.Cursor.new(bytes.view_of())
@@ -423,6 +425,10 @@ priv fn load_cached_auth_probes(mut store: db.FactoryStore) -> std.Map<str, runn
         }
     }
     out
+}
+
+priv fn load_cached_auth_probes(mut store: db.FactoryStore) -> std.Map<str, runners.AuthProbeResult> needs { std.sys.Fs } {
+    parse_cached_auth_probes_raw(db.get_setting(mut store, "v4_auth_probe_cache") ?? .None)
 }
 
 priv fn save_cached_auth_probes(
@@ -563,10 +569,18 @@ pub fn build_v4_health_discovery_snapshot(
         just_updated = pair.1
         st.has_active_models_refresh = refreshing
     }
-    let saved_proxy = load_saved_proxy_config(mut st.store)
+    let health_settings = db.get_health_settings(mut st.store) ?? db.HealthSettingsRaw {
+        proxy_config: .None,
+        claude_tier_override: .None,
+        auth_probe_cache: .None,
+    }
+    let saved_proxy = parse_saved_proxy_config_raw(health_settings.proxy_config)
     let proxy = runners.resolve_effective_proxy_with_cached(saved_proxy, st.cached_system_proxy)
-    let claude_override = load_claude_tier_override(mut st.store)
-    let cached_probes = load_cached_auth_probes(mut st.store)
+    let claude_override: Option<domain.CapabilityTier> = match health_settings.claude_tier_override {
+        .Some(raw) => parse_valid_capability_tier(raw)
+        .None => .None
+    }
+    let cached_probes = parse_cached_auth_probes_raw(health_settings.auth_probe_cache)
 
     let cached_agy_models: Vec<domain.DiscoveredModelEntry> = []
     let models_cache_updated_at: Option<i64> = .None

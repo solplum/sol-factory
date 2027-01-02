@@ -1413,6 +1413,39 @@ pub fn list_recent_audit_events(mut store: FactoryStore, limit: u64) -> Vec<doma
 
 // --- Settings ---
 
+pub struct HealthSettingsRaw {
+    pub proxy_config: Option<str>
+    pub claude_tier_override: Option<str>
+    pub auth_probe_cache: Option<str>
+}
+
+pub fn get_health_settings(mut store: FactoryStore) -> HealthSettingsRaw needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query(
+        "SELECT key, value FROM settings WHERE key IN ('v4_proxy_config', 'v4_claude_channel_tier_override', 'v4_auth_probe_cache')",
+    ) catch { e => fail map_bsqlite_err(e) }
+    let proxy_config: Option<str> = .None
+    let claude_tier_override: Option<str> = .None
+    let auth_probe_cache: Option<str> = .None
+    let i: u64 = 0
+    while i < rows.len() {
+        let k = cell_str(rows, i, 0)
+        let v = cell_str(rows, i, 1)
+        if k == "v4_proxy_config" {
+            proxy_config = .Some(v)
+        } else if k == "v4_claude_channel_tier_override" {
+            claude_tier_override = .Some(v)
+        } else if k == "v4_auth_probe_cache" {
+            auth_probe_cache = .Some(v)
+        }
+        i += 1
+    }
+    HealthSettingsRaw {
+        proxy_config,
+        claude_tier_override,
+        auth_probe_cache,
+    }
+}
+
 pub fn get_setting(mut store: FactoryStore, key: str) -> Option<str> needs { std.sys.Fs } fails { DbError } {
     let rows = store.db.query_params(
         "SELECT value FROM settings WHERE key = ?1",

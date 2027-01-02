@@ -1764,7 +1764,9 @@ pub fn dispatch_http(
                     let data = json_str_or(body, "data", "")
                     append_run_log(mut st, rid, data)
                 }
-                record_audit(mut st, "run", rid, sub, "human", "Operator invoked $sub")
+                if sub == "cancel" || sub == "browser-takeover" {
+                    record_audit(mut st, "run", rid, sub, "human", "Operator invoked $sub")
+                }
                 return json_ok("{\"ok\":true}")
             }
         }
