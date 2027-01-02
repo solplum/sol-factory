@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
@@ -39,6 +39,7 @@ import { localizeMergeTrainItemStatus } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
 import { computeApproveAllPlan } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
+import { CARD_SPRING, DRAWER_SPRING, OdometerCount, setOverlayOpen } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { Card, ColumnState } from '@/types';
 
@@ -60,12 +61,14 @@ function KanbanCard({
   onLockUpstream,
   onTranslateCard,
   lockingCardId,
+  redlineLocked = false,
 }: {
   card: Card;
   onOpen: (id: string) => void;
   onLockUpstream: (cardId: string) => Promise<void>;
   onTranslateCard: (cardId: string) => Promise<void>;
   lockingCardId: string | null;
+  redlineLocked?: boolean;
 }) {
   const { locale, t } = useI18n();
   const isRedline = card.riskLevel === 'high_redline';
@@ -78,6 +81,9 @@ function KanbanCard({
       layoutId={`card-${card.id}`}
       role="button"
       tabIndex={0}
+      data-col-state={card.columnState}
+      data-risk-level={card.riskLevel}
+      data-redline-locked={redlineLocked ? 'true' : undefined}
       onClick={() => onOpen(card.id)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -85,7 +91,7 @@ function KanbanCard({
           onOpen(card.id);
         }
       }}
-      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+      transition={CARD_SPRING}
       className={`group w-full cursor-pointer rounded-xl border p-3 text-left transition-all hover:-translate-y-0.5 ${
         isRedline && isNeedsYou
           ? 'border-[var(--color-redline)]/55 bg-[var(--color-redline)]/10 hover:border-[var(--color-redline)]'
@@ -258,6 +264,7 @@ function KanbanColumn({
   onLockUpstream,
   onTranslateCard,
   lockingCardId,
+  redlinePulseActive = false,
   topControls,
 }: {
   id: ColumnState;
@@ -269,6 +276,7 @@ function KanbanColumn({
   onLockUpstream: (cardId: string) => Promise<void>;
   onTranslateCard: (cardId: string) => Promise<void>;
   lockingCardId: string | null;
+  redlinePulseActive?: boolean;
   topControls?: React.ReactNode;
 }) {
   const { t } = useI18n();
@@ -286,6 +294,7 @@ function KanbanColumn({
 
   return (
     <div
+      data-col-id={id}
       className={`flex h-full min-h-0 flex-col rounded-2xl p-2.5 ${
         highlight
           ? 'needs-you-column'
@@ -307,11 +316,11 @@ function KanbanColumn({
               style={{ color: 'var(--color-redline)' }}
             >
               <ShieldAlert className="h-2.5 w-2.5" />
-              {redlineCount}
+              <OdometerCount value={redlineCount} />
             </span>
           )}
           <span className="tabular-nums rounded-full bg-[var(--bg-pill)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-            {cards.length}
+            <OdometerCount value={cards.length} />
           </span>
         </div>
       </div>
@@ -345,6 +354,11 @@ function KanbanColumn({
                     onLockUpstream={onLockUpstream}
                     onTranslateCard={onTranslateCard}
                     lockingCardId={lockingCardId}
+                    redlineLocked={
+                      redlinePulseActive &&
+                      card.columnState === 'needs_you' &&
+                      card.riskLevel === 'high_redline'
+                    }
                   />
                 </div>
               );
@@ -360,6 +374,11 @@ function KanbanColumn({
                 onLockUpstream={onLockUpstream}
                 onTranslateCard={onTranslateCard}
                 lockingCardId={lockingCardId}
+                redlineLocked={
+                  redlinePulseActive &&
+                  card.columnState === 'needs_you' &&
+                  card.riskLevel === 'high_redline'
+                }
               />
             ))}
           </div>
@@ -395,6 +414,23 @@ export function FactoryBoardView() {
   const [resolvingDecisionId, setResolvingDecisionId] = useState<string | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
   const [trainBusy, setTrainBusy] = useState<'run' | 'land' | null>(null);
+  const [redlinePulseActive, setRedlinePulseActive] = useState(false);
+  const redlineTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setOverlayOpen(infoOpen);
+    return () => {
+      setOverlayOpen(false);
+    };
+  }, [infoOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (redlineTimerRef.current !== null) {
+        window.clearTimeout(redlineTimerRef.current);
+      }
+    };
+  }, []);
 
   const grouped = useMemo(() => {
     const map: Record<ColumnState, Card[]> = {
@@ -587,8 +623,20 @@ export function FactoryBoardView() {
           <button
             type="button"
             disabled={approvePlan.eligibleCount === 0}
-            onClick={() => void approveAllFactory(factory.id)}
-            className="btn-mono-primary flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[11.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+            onClick={() => {
+              if (approvePlan.skippedRedlineCount > 0) {
+                if (redlineTimerRef.current !== null) {
+                  window.clearTimeout(redlineTimerRef.current);
+                }
+                setRedlinePulseActive(true);
+                redlineTimerRef.current = window.setTimeout(() => {
+                  setRedlinePulseActive(false);
+                  redlineTimerRef.current = null;
+                }, 220);
+              }
+              void approveAllFactory(factory.id);
+            }}
+            className="btn-mono-primary flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[11.5px] font-semibold transition-colors disabled:cursor-not-allowed"
             title={
               approvePlan.skippedRedlineCount > 0
                 ? t('board.approveAllTitleWithSkip', {
@@ -635,7 +683,7 @@ export function FactoryBoardView() {
           </div>
         )}
 
-        <div className="grid min-h-0 flex-1 grid-cols-5 gap-2.5 overflow-x-auto">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-x-auto sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
           {COLUMN_DEFS.map((col) => (
             <KanbanColumn
               key={col.id}
@@ -648,6 +696,7 @@ export function FactoryBoardView() {
               onLockUpstream={handleLockUpstream}
               onTranslateCard={handleTranslateCard}
               lockingCardId={lockingCardId}
+              redlinePulseActive={redlinePulseActive}
               topControls={
                 col.id === 'needs_you' && (grouped.needs_you.length >= 2 || Boolean(landableBatch)) ? (
                   <div
@@ -660,7 +709,7 @@ export function FactoryBoardView() {
                       title={t('v4.board.landVerifiedTrainTooltip')}
                       disabled={verifiedTrainCount === 0 || !landableBatch || trainBusy !== null}
                       onClick={() => void handleLandVerifiedTrain()}
-                      className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-[var(--color-success)]/15 px-2 py-1 text-[10px] font-semibold text-[var(--color-success)] transition-colors hover:bg-[var(--color-success)]/25 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-[var(--color-success)]/15 px-2 py-1 text-[10px] font-semibold text-[var(--color-success)] transition-colors hover:bg-[var(--color-success)]/25 disabled:cursor-not-allowed"
                     >
                       {trainBusy === 'land' ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -679,7 +728,7 @@ export function FactoryBoardView() {
                       title={t('v4.board.runMergeTrainTooltip')}
                       disabled={grouped.needs_you.length === 0 || trainBusy !== null}
                       onClick={() => void handleRunMergeTrain()}
-                      className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)] disabled:cursor-not-allowed"
                     >
                       {trainBusy === 'run' ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -715,7 +764,7 @@ export function FactoryBoardView() {
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
-              transition={{ type: 'spring', stiffness: 360, damping: 36 }}
+              transition={DRAWER_SPRING}
               className="relative z-10 flex h-full w-full max-w-sm flex-col border-l border-[var(--border-card)] bg-[var(--bg-canvas)] shadow-2xl"
             >
               <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-3.5">
@@ -806,7 +855,7 @@ export function FactoryBoardView() {
                                 disabled={awaitingZh}
                                 title={awaitingZh ? t('rules.approveWaitingZhTooltip') : undefined}
                                 onClick={() => void approveRule(rule.id)}
-                                className="flex-1 rounded-md bg-[var(--accent-primary)] px-2 py-1 text-[10px] font-semibold text-[var(--accent-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                                className="flex-1 rounded-md bg-[var(--accent-primary)] px-2 py-1 text-[10px] font-semibold text-[var(--accent-primary-fg)] disabled:cursor-not-allowed"
                               >
                                 {t('common.approve')}
                               </button>

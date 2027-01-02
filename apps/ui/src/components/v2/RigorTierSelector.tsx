@@ -1,6 +1,8 @@
+import { motion } from 'framer-motion';
 import { ArrowUpRight, Gauge, ShieldCheck, Zap } from 'lucide-react';
 import { localizeRigorTier } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
+import { PILL_SPRING } from '@/lib/motion';
 import type { RigorTier } from '@/types';
 
 const TIERS: RigorTier[] = ['fast', 'standard', 'rigorous'];
@@ -79,21 +81,28 @@ export function RigorTierSelector({
               disabled={disabled}
               data-testid={`rigor-tier-${tier}`}
               onClick={() => onChange(tier)}
-              className={`flex flex-col items-start rounded-lg px-2.5 text-left transition-colors disabled:opacity-50 ${
+              className={`relative flex flex-col items-start rounded-lg border border-transparent px-2.5 text-left transition-colors ${
                 compact ? 'py-1.5' : 'py-2'
               } ${
                 active
-                  ? 'border border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs'
-                  : 'border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]'
+                  ? 'text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <span className="flex items-center gap-1 text-xs font-semibold">
+              {active && (
+                <motion.span
+                  layoutId="rigor-tier-pill"
+                  transition={PILL_SPRING}
+                  className="absolute inset-0 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                />
+              )}
+              <span className="relative z-10 flex items-center gap-1 text-xs font-semibold">
                 <Icon className="h-3.5 w-3.5 shrink-0" />
                 <span>{localizeRigorTier(locale, tier)}</span>
               </span>
               {!compact && (
                 <span
-                  className={`mt-0.5 text-[10px] leading-snug ${
+                  className={`relative z-10 mt-0.5 text-[10px] leading-snug ${
                     active ? 'opacity-90' : 'text-[var(--text-muted)]'
                   }`}
                 >

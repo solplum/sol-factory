@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -49,6 +50,7 @@ import {
 import { useI18n } from '@/i18n/useI18n';
 import { diffStats, parseUnifiedDiff, tokenizeCodeLine } from '@/lib/diff';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
+import { PILL_SPRING } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type {
   ActiveView,
@@ -504,31 +506,45 @@ export function CardDetailView() {
           </div>
         </button>
 
-        {techDrawerOpen && effectiveTechTab && (
-          <div
-            data-testid="tech-details-content"
-            className="border-t border-[var(--border-subtle)] p-4"
-          >
-            <div className="mb-3 flex flex-wrap gap-1.5">
-              {populatedTechTabs.map((tab) => {
-                const active = tab.id === effectiveTechTab;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    data-testid={`tech-tab-${tab.id}`}
-                    onClick={() => setActiveTechTab(tab.id)}
-                    className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                      active
-                        ? 'bg-[var(--accent-primary)]/16 text-[var(--accent-primary)]'
-                        : 'bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
+        <AnimatePresence initial={false}>
+          {techDrawerOpen && effectiveTechTab && (
+            <motion.div
+              key="tech-details-content"
+              data-testid="tech-details-content"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="overflow-hidden border-t border-[var(--border-subtle)]"
+            >
+              <div className="p-4">
+                <div className="mb-3 flex flex-wrap gap-1.5">
+                  {populatedTechTabs.map((tab) => {
+                    const active = tab.id === effectiveTechTab;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        data-testid={`tech-tab-${tab.id}`}
+                        onClick={() => setActiveTechTab(tab.id)}
+                        className={`relative rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'text-[var(--accent-primary)]'
+                            : 'bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="tech-tab-pill"
+                            transition={PILL_SPRING}
+                            className="absolute inset-0 rounded-lg bg-[var(--accent-primary)]/16"
+                          />
+                        )}
+                        <span className="relative z-10">{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
             {effectiveTechTab === 'diff' && diffLines.length > 0 && (
               <div data-testid="unified-diff-section">
@@ -866,8 +882,10 @@ export function CardDetailView() {
                 )}
               </div>
             )}
-          </div>
-        )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </section>
     );
   };

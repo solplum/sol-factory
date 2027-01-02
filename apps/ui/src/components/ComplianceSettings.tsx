@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   Activity,
   CheckCircle2,
@@ -43,6 +44,7 @@ import {
   localizeVerifierStorageScope,
 } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
+import { PILL_SPRING } from '@/lib/motion';
 import {
   isTauriRuntime,
   keychainDeleteSecret,
@@ -462,7 +464,7 @@ export function ComplianceSettings() {
 
           <div
             role="tablist"
-            className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1"
+            className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1"
           >
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -474,13 +476,20 @@ export function ComplianceSettings() {
                   aria-selected={active}
                   data-testid={`settings-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  className={`relative whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                     active
-                      ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
-                      : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      ? 'font-semibold text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {tab.label}
+                  {active && (
+                    <motion.span
+                      layoutId="settings-main-tab-pill"
+                      transition={PILL_SPRING}
+                      className="absolute inset-0 rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
                 </button>
               );
             })}
@@ -497,7 +506,7 @@ export function ComplianceSettings() {
                 </h2>
               </div>
               <div className="forge-surface flex flex-wrap items-center justify-start gap-3 rounded-xl px-4 py-3.5">
-                <div className="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
+                <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
                   {SUPPORTED_LOCALES.map((loc) => {
                     const active = locale === loc;
                     return (
@@ -506,13 +515,22 @@ export function ComplianceSettings() {
                         type="button"
                         data-testid={`settings-locale-${loc}`}
                         onClick={() => void setLocale(loc)}
-                        className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                        className={`relative whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                           active
-                            ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
-                            : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            ? 'font-semibold text-[var(--text-primary)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                         }`}
                       >
-                        {loc === 'zh-CN' ? t('common.languageZh') : t('common.languageEn')}
+                        {active && (
+                          <motion.span
+                            layoutId="settings-locale-pill"
+                            transition={PILL_SPRING}
+                            className="absolute inset-0 rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                          />
+                        )}
+                        <span className="relative z-10">
+                          {loc === 'zh-CN' ? t('common.languageZh') : t('common.languageEn')}
+                        </span>
                       </button>
                     );
                   })}
@@ -528,30 +546,44 @@ export function ComplianceSettings() {
                 </h2>
               </div>
               <div className="forge-surface flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3.5">
-                <div className="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
+                <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
                   <button
                     type="button"
                     data-testid="settings-theme-dark"
                     onClick={() => void toggleThemeMode('dark')}
-                    className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`relative whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                       themeMode === 'dark'
-                        ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
-                        : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        ? 'font-semibold text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {t('settings.themeDark')}
+                    {themeMode === 'dark' && (
+                      <motion.span
+                        layoutId="settings-theme-pill"
+                        transition={PILL_SPRING}
+                        className="absolute inset-0 rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{t('settings.themeDark')}</span>
                   </button>
                   <button
                     type="button"
                     data-testid="settings-theme-light"
                     onClick={() => void toggleThemeMode('light')}
-                    className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`relative whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                       themeMode === 'light'
-                        ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
-                        : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        ? 'font-semibold text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {t('settings.themeLight')}
+                    {themeMode === 'light' && (
+                      <motion.span
+                        layoutId="settings-theme-pill"
+                        transition={PILL_SPRING}
+                        className="absolute inset-0 rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{t('settings.themeLight')}</span>
                   </button>
                 </div>
                 <button
@@ -571,20 +603,27 @@ export function ComplianceSettings() {
                 {t('settings.sleepGuardHeading')}
               </h2>
               <div className="forge-surface flex flex-wrap items-center justify-start gap-3 rounded-xl px-4 py-3.5">
-                <div className="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
+                <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
                   <button
                     type="button"
                     data-testid="settings-sleep-off"
                     onClick={() => {
                       if (nightShiftActive) void toggleNightShift();
                     }}
-                    className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`relative whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                       !nightShiftActive
-                        ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
-                        : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        ? 'font-semibold text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {t('settings.sleepOff')}
+                    {!nightShiftActive && (
+                      <motion.span
+                        layoutId="settings-sleep-pill"
+                        transition={PILL_SPRING}
+                        className="absolute inset-0 rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{t('settings.sleepOff')}</span>
                   </button>
                   <button
                     type="button"
@@ -592,13 +631,20 @@ export function ComplianceSettings() {
                     onClick={() => {
                       if (!nightShiftActive) void toggleNightShift();
                     }}
-                    className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`relative whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                       nightShiftActive
-                        ? 'border border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
-                        : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        ? 'font-semibold text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {t('settings.sleepOn')}
+                    {nightShiftActive && (
+                      <motion.span
+                        layoutId="settings-sleep-pill"
+                        transition={PILL_SPRING}
+                        className="absolute inset-0 rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{t('settings.sleepOn')}</span>
                   </button>
                 </div>
               </div>
@@ -1613,7 +1659,7 @@ export function ComplianceSettings() {
                   <button
                     type="button"
                     onClick={() => void handleSaveRedlines()}
-                    className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white"
+                    className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-[var(--btn-danger-fg)]"
                   >
                     <Save className="h-3.5 w-3.5" />
                     {t('settings.saveRedlines')}

@@ -131,7 +131,7 @@ export function MorningBriefing() {
                       setUndoingWeave(false);
                     }
                   }}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20 disabled:opacity-45"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20"
                 >
                   <Undo2 className="h-3 w-3" />
                   <span>{t('v4.briefing.weaveUndoBtn')}</span>
@@ -190,7 +190,7 @@ export function MorningBriefing() {
                           setRollingBackBatchId(null);
                         }
                       }}
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20 disabled:opacity-45"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20"
                     >
                       <RotateCcw className="h-3 w-3" />
                       <span>{t('v4.briefing.rollbackBatchBtn')}</span>
@@ -304,7 +304,7 @@ export function MorningBriefing() {
                           : t('approval.redlineFallbackReason')}
                       </div>
                     </div>
-                    <span className="shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-white">
+                    <span className="shrink-0 whitespace-nowrap rounded-lg bg-[var(--color-redline)] px-3 py-1.5 text-xs font-semibold text-[var(--btn-danger-fg)]">
                       {t('briefing.reviewBtn')}
                     </span>
                   </button>
@@ -365,7 +365,7 @@ export function MorningBriefing() {
                           disabled={awaitingZh}
                           title={awaitingZh ? t('rules.approveWaitingZhTooltip') : undefined}
                           onClick={() => void approveRule(rule.id)}
-                          className="btn-mono-primary flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45"
+                          className="btn-mono-primary flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed"
                         >
                           {t('briefing.approveRule')}
                         </button>

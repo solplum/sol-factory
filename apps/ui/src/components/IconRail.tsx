@@ -1,3 +1,4 @@
+import { motion } from 'framer-motion';
 import {
   KanbanSquare,
   Map as MapIcon,
@@ -7,6 +8,7 @@ import {
   Sunrise,
 } from 'lucide-react';
 import { useI18n } from '@/i18n/useI18n';
+import { OdometerCount, PILL_SPRING, useMotionFeedback } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { ActiveView } from '@/types';
 
@@ -32,6 +34,7 @@ export function IconRail() {
   const openFactory = useFactoryStore((s) => s.openFactory);
   const openChatForFactory = useFactoryStore((s) => s.openChatForFactory);
   const selectedCardId = useFactoryStore((s) => s.selectedCardId);
+  const { railPulseKey } = useMotionFeedback();
 
   const factoryCount = dashboard?.factories.length ?? 0;
   const boardDisabled = factoryCount === 0;
@@ -144,30 +147,55 @@ export function IconRail() {
               aria-current={active ? 'page' : undefined}
               className={`group relative flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
                 item.disabled
-                  ? 'cursor-not-allowed border-transparent text-[var(--text-muted)] opacity-35'
+                  ? 'cursor-not-allowed border-transparent text-[var(--text-muted)]'
                   : active
-                    ? 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    ? 'border-transparent text-[var(--text-primary)]'
                     : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]'
               }`}
             >
               {active && !item.disabled && (
-                <span
-                  className="absolute -left-[9px] h-5 w-[2px] rounded-r-sm bg-[var(--text-primary)]"
-                />
+                <>
+                  <motion.span
+                    layoutId="rail-active-pill"
+                    transition={PILL_SPRING}
+                    className="absolute inset-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                  />
+                  <motion.span
+                    layoutId="rail-active-bar"
+                    transition={PILL_SPRING}
+                    className="absolute -left-[9px] h-5 w-[2px] rounded-r-sm bg-[var(--text-primary)]"
+                  />
+                </>
               )}
-              <Icon className="h-[18px] w-[18px]" strokeWidth={1.8} />
-              {item.badge !== undefined && (
-                <span
-                  className="tabular-nums absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold"
-                  style={{
-                    backgroundColor:
-                      item.badgeTone === 'red' ? 'var(--color-redline)' : 'var(--accent-primary)',
-                    color: badgeTextColor,
-                  }}
-                >
-                  {item.badge > 99 ? '99+' : item.badge}
-                </span>
-              )}
+              <Icon className="relative z-10 h-[18px] w-[18px]" strokeWidth={1.8} />
+              {item.badge !== undefined &&
+                (item.id === 'board' ? (
+                  <motion.span
+                    key={railPulseKey}
+                    initial={railPulseKey > 0 ? { scale: 1.24 } : false}
+                    animate={{ scale: 1 }}
+                    transition={PILL_SPRING}
+                    className="tabular-nums absolute -top-1 -right-1 z-20 flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold"
+                    style={{
+                      backgroundColor:
+                        item.badgeTone === 'red' ? 'var(--color-redline)' : 'var(--accent-primary)',
+                      color: badgeTextColor,
+                    }}
+                  >
+                    <OdometerCount value={item.badge > 99 ? '99+' : item.badge} />
+                  </motion.span>
+                ) : (
+                  <span
+                    className="tabular-nums absolute -top-1 -right-1 z-20 flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold"
+                    style={{
+                      backgroundColor:
+                        item.badgeTone === 'red' ? 'var(--color-redline)' : 'var(--accent-primary)',
+                      color: badgeTextColor,
+                    }}
+                  >
+                    <OdometerCount value={item.badge > 99 ? '99+' : item.badge} />
+                  </span>
+                ))}
             </button>
           );
         })}
@@ -183,14 +211,25 @@ export function IconRail() {
           aria-current={settingsActive ? 'page' : undefined}
           className={`group relative flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
             settingsActive
-              ? 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+              ? 'border-transparent text-[var(--text-primary)]'
               : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]'
           }`}
         >
           {settingsActive && (
-            <span className="absolute -left-[9px] h-5 w-[2px] rounded-r-sm bg-[var(--text-primary)]" />
+            <>
+              <motion.span
+                layoutId="rail-active-pill"
+                transition={PILL_SPRING}
+                className="absolute inset-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+              />
+              <motion.span
+                layoutId="rail-active-bar"
+                transition={PILL_SPRING}
+                className="absolute -left-[9px] h-5 w-[2px] rounded-r-sm bg-[var(--text-primary)]"
+              />
+            </>
           )}
-          <Settings className="h-[18px] w-[18px]" strokeWidth={1.8} />
+          <Settings className="relative z-10 h-[18px] w-[18px]" strokeWidth={1.8} />
         </button>
       </div>
     </aside>

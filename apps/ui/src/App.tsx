@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
+import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'framer-motion';
 import { IconRail } from '@/components/IconRail';
 import { TopBar } from '@/components/TopBar';
 import { ConnectionScreen } from '@/components/ConnectionScreen';
@@ -17,6 +17,14 @@ import { CommandPalette } from '@/components/CommandPalette';
 import { ToastStack } from '@/components/ToastStack';
 import { tCurrent } from '@/i18n';
 import {
+  DRAWER_SPRING,
+  VIEW_ANIMATE,
+  VIEW_EXIT,
+  VIEW_INITIAL,
+  VIEW_TRANSITION,
+  useMotionFeedback,
+} from '@/lib/motion';
+import {
   listenDaemonError,
   listenDaemonRestarted,
   listenTrayAction,
@@ -32,6 +40,14 @@ export function App() {
   const setActiveView = useFactoryStore((s) => s.setActiveView);
   const toggleNightShift = useFactoryStore((s) => s.toggleNightShift);
   const pushToast = useFactoryStore((s) => s.pushToast);
+  const commandPaletteOpen = useFactoryStore((s) => s.commandPaletteOpen);
+  const newFactoryOpen = useFactoryStore((s) => s.newFactoryOpen);
+  const addRepoOpen = useFactoryStore((s) => s.addRepoOpen);
+  const themeStudioOpen = useFactoryStore((s) => s.themeStudioOpen);
+  const { overlayOpen } = useMotionFeedback();
+  const reducedMotion = useReducedMotion();
+  const anyOverlay =
+    overlayOpen || commandPaletteOpen || newFactoryOpen || addRepoOpen || themeStudioOpen;
 
   useEffect(() => {
     void connect();
@@ -87,7 +103,11 @@ export function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <motion.div
+        animate={{ scale: anyOverlay && !reducedMotion ? 0.993 : 1 }}
+        transition={DRAWER_SPRING}
+        className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      >
         <TopBar />
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -98,10 +118,10 @@ export function App() {
               {selectedCardId ? (
                 <motion.div
                   key={`card-${selectedCardId}`}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  initial={VIEW_INITIAL}
+                  animate={VIEW_ANIMATE}
+                  exit={VIEW_EXIT}
+                  transition={VIEW_TRANSITION}
                   className="h-full w-full"
                 >
                   <CardDetailView />
@@ -109,10 +129,10 @@ export function App() {
               ) : (
                 <motion.div
                   key={activeView}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  initial={VIEW_INITIAL}
+                  animate={VIEW_ANIMATE}
+                  exit={VIEW_EXIT}
+                  transition={VIEW_TRANSITION}
                   className="h-full w-full"
                 >
                   {activeView === 'map' && <FactoryMapView />}
@@ -132,7 +152,7 @@ export function App() {
         <ThemeStudioModal />
         <CommandPalette />
         <ToastStack />
-      </div>
+      </motion.div>
     </MotionConfig>
   );
 }

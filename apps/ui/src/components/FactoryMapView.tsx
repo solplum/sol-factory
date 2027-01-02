@@ -15,6 +15,7 @@ import {
   localizeRepoKind,
 } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
+import { OdometerCount } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { DailyThroughput } from '@/types';
 
@@ -126,7 +127,7 @@ export function FactoryMapView() {
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]" />
                 <span className="tabular-nums">
-                  {t('map.waitForYes', { count: dashboard.needsYouCount })}
+                  <OdometerCount value={t('map.waitForYes', { count: dashboard.needsYouCount })} />
                 </span>
                 {dashboard.redlineCount > 0 && (
                   <span className="tabular-nums text-[10.5px] font-semibold text-[var(--color-redline)]">
@@ -291,7 +292,7 @@ export function FactoryMapView() {
                     {t('map.kpiMergedMonth')}
                   </span>
                   <span className="tabular-nums text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
-                    {dashboard.mergedThisMonth}
+                    <OdometerCount value={dashboard.mergedThisMonth} />
                   </span>
                 </div>
 

@@ -24,7 +24,7 @@ export function TopBar() {
   return (
     <header
       data-tauri-drag-region
-      className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] pr-4 pl-[82px]"
+      className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] pr-4 pl-4 md:pl-[82px]"
     >
       <div className="flex min-w-0 items-center gap-2.5" data-tauri-drag-region>
         <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -85,6 +85,7 @@ export function TopBar() {
           <button
             type="button"
             data-testid="topbar-sleep-guard-pill"
+            data-ambient="sleep-guard"
             onClick={() => void toggleNightShift()}
             className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--color-success)] bg-[var(--success-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-success)]"
             title={t('topbar.sleepGuardTooltip')}

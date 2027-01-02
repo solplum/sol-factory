@@ -91,6 +91,8 @@ export function TenSecondDecisionCard({
     return (
       <section
         data-testid="ten-second-decision-card"
+        data-col-state={card.columnState}
+        data-risk-level={card.riskLevel}
         className="forge-surface space-y-3.5 rounded-2xl p-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -100,7 +102,7 @@ export function TenSecondDecisionCard({
               data-testid="rollback-card-btn"
               disabled={busy}
               onClick={onRollback}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--color-warning)]/50 bg-[var(--color-warning)]/14 px-3.5 py-2.5 text-xs font-semibold text-[var(--color-warning)] transition-colors hover:bg-[var(--color-warning)]/22 disabled:opacity-45"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--color-warning)]/50 bg-[var(--color-warning)]/14 px-3.5 py-2.5 text-xs font-semibold text-[var(--color-warning)] transition-colors hover:bg-[var(--color-warning)]/22"
             >
               <RotateCcw className="h-4 w-4" />
               {t('card.decision.rollbackBtn')}
@@ -117,7 +119,7 @@ export function TenSecondDecisionCard({
             data-testid="explain-card-btn"
             disabled={explainLoading}
             onClick={onExplain}
-            className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)] disabled:opacity-45"
+            className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
           >
             <HelpCircle className="h-3.5 w-3.5" />
             {explainLoading ? t('card.decision.explaining') : t('card.decision.explainBtn')}
@@ -173,6 +175,8 @@ export function TenSecondDecisionCard({
   return (
     <section
       data-testid="ten-second-decision-card"
+      data-col-state={card.columnState}
+      data-risk-level={card.riskLevel}
       className="forge-surface space-y-3.5 rounded-2xl p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -306,7 +310,7 @@ export function TenSecondDecisionCard({
               type="button"
               disabled={!feedback.trim() || busy}
               onClick={() => void handleRejectSubmit()}
-              className="rounded-lg bg-[var(--color-warning)] px-3 py-1.5 text-[11px] font-semibold text-black disabled:opacity-45"
+              className="rounded-lg bg-[var(--color-warning)] px-3 py-1.5 text-[11px] font-semibold text-[var(--color-warning-fg)]"
             >
               {t('approval.sendRework')}
             </button>
@@ -322,7 +326,7 @@ export function TenSecondDecisionCard({
               data-testid="approve-card-btn"
               disabled={!canApprove}
               onClick={onApprove}
-              className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                 isRedline ? '' : 'btn-mono-primary'
               }`}
               style={
@@ -343,7 +347,7 @@ export function TenSecondDecisionCard({
               data-testid="reject-card-btn"
               disabled={busy}
               onClick={() => setRejectOpen((v) => !v)}
-              className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--color-warning)]/60 hover:text-[var(--text-primary)] disabled:opacity-45"
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--color-warning)]/60 hover:text-[var(--text-primary)]"
             >
               <MessageSquareWarning className="h-3.5 w-3.5" />
               {t('card.decision.reworkBtn')}
@@ -354,7 +358,7 @@ export function TenSecondDecisionCard({
               data-testid="explain-card-btn"
               disabled={explainLoading}
               onClick={onExplain}
-              className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)] disabled:opacity-45"
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]"
             >
               <HelpCircle className="h-3.5 w-3.5" />
               {explainLoading ? t('card.decision.explaining') : t('card.decision.explainBtn')}

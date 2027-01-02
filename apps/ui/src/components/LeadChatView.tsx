@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { motion } from 'framer-motion';
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -12,6 +13,13 @@ import { BotAvatar } from '@/components/BotAvatar';
 import { localizeRole } from '@/i18n';
 import { useI18n } from '@/i18n/useI18n';
 import { formatRelativeTime } from '@/lib/format';
+import {
+  ConfirmSlot,
+  VIEW_ANIMATE,
+  VIEW_INITIAL,
+  VIEW_TRANSITION,
+  triggerRailPulse,
+} from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type {
   ClarifyOption,
@@ -139,7 +147,7 @@ function SharpenResultCard({
           data-testid="sharpen-queue-btn"
           disabled={busy}
           onClick={handleQueue}
-          className="btn-mono-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-45"
+          className="btn-mono-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors"
         >
           <Sparkles className="h-3.5 w-3.5" />
           {t('chat.useThisAndStart')}
@@ -210,7 +218,7 @@ function SuggestedDraftsBlock({
           data-testid="queue-selected-drafts-btn"
           disabled={busy || chosenDrafts.length === 0}
           onClick={() => onQueueSelected(chosenDrafts)}
-          className="btn-mono-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-40"
+          className="btn-mono-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
         >
           <Sparkles className="h-3.5 w-3.5" />
           {t('chat.queueSelectedDrafts', { count: chosenDrafts.length })}
@@ -239,10 +247,32 @@ export function LeadChatView() {
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [queuing, setQueuing] = useState(false);
+  const [confirmActive, setConfirmActive] = useState(false);
+  const confirmTimerRef = useRef<number | null>(null);
   const composingRef = useRef(false);
   const streamRef = useRef<HTMLDivElement | null>(null);
   const sharpenRef = useRef<HTMLDivElement | null>(null);
   const rigorTier: ChatRigorTier = 'auto';
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current !== null) {
+        window.clearTimeout(confirmTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashConfirm = () => {
+    triggerRailPulse();
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+    }
+    setConfirmActive(true);
+    confirmTimerRef.current = window.setTimeout(() => {
+      setConfirmActive(false);
+      confirmTimerRef.current = null;
+    }, 650);
+  };
 
   const factories = dashboard?.factories ?? [];
   const activeFactory = useMemo(() => {
@@ -320,6 +350,7 @@ export function LeadChatView() {
       });
       if (res) {
         setInputText('');
+        flashConfirm();
       }
     } finally {
       setSending(false);
@@ -360,6 +391,7 @@ export function LeadChatView() {
         rigorTier: turn.rigorTier ?? rigorTier,
         confirmBoundaries: Boolean(turn.touchedBoundaries && turn.touchedBoundaries.length > 0),
       });
+      flashConfirm();
     } finally {
       setQueuing(false);
     }
@@ -380,6 +412,7 @@ export function LeadChatView() {
         })),
         confirmBoundaries: Boolean(turn.touchedBoundaries && turn.touchedBoundaries.length > 0),
       });
+      flashConfirm();
     } finally {
       setQueuing(false);
     }
@@ -403,6 +436,7 @@ export function LeadChatView() {
         confirmBoundaries: opts.confirmBoundaries,
       });
       setInputText('');
+      flashConfirm();
     } finally {
       setQueuing(false);
     }
@@ -502,8 +536,11 @@ export function LeadChatView() {
               const hasQueuedCards = Boolean(turn.queuedCardIds && turn.queuedCardIds.length > 0);
 
               return (
-                <div
+                <motion.div
                   key={turn.id}
+                  initial={VIEW_INITIAL}
+                  animate={VIEW_ANIMATE}
+                  transition={VIEW_TRANSITION}
                   data-testid={`chat-turn-${turn.role}`}
                   className={
                     isUser
@@ -558,7 +595,7 @@ export function LeadChatView() {
                                 type="button"
                                 disabled={sending}
                                 onClick={() => void handleAnswerClarify(q, opt)}
-                                className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:opacity-45"
+                                className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
                               >
                                 {opt.label}
                               </button>
@@ -615,7 +652,7 @@ export function LeadChatView() {
                         data-testid="turn-create-card-btn"
                         disabled={queuing}
                         onClick={() => void handleQueueFromTurn(turn)}
-                        className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-45"
+                        className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-[var(--accent-primary-fg)] transition-opacity hover:opacity-90"
                         style={{ backgroundColor: 'var(--accent-primary)' }}
                       >
                         <Sparkles className="h-3.5 w-3.5" />
@@ -651,7 +688,7 @@ export function LeadChatView() {
                       </div>
                     </div>
                   )}
-                </div>
+                </motion.div>
               );
             })
           )}
@@ -697,7 +734,7 @@ export function LeadChatView() {
                 aria-label={t('chat.polishPrompt')}
                 disabled={!inputText.trim() || sharpening}
                 onClick={() => void handleSharpen()}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed"
               >
                 <Wand2 className={`h-4 w-4 ${sharpening ? 'animate-pulse' : ''}`} />
               </button>
@@ -710,9 +747,9 @@ export function LeadChatView() {
                 title={t('chat.sendTooltip')}
                 disabled={!inputText.trim() || sending}
                 onClick={() => void handleSend('chat')}
-                className="btn-mono-primary inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-colors disabled:opacity-40"
+                className="btn-mono-primary inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-colors"
               >
-                <Send className="h-3.5 w-3.5" />
+                {confirmActive ? <ConfirmSlot active /> : <Send className="h-3.5 w-3.5" />}
                 {t('chat.sendBtn')}
               </button>
             </div>

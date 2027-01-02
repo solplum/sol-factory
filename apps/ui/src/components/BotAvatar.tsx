@@ -58,6 +58,7 @@ export const BotAvatar = memo(function BotAvatar({
 
   return (
     <div
+      data-ambient={active ? 'bot-active' : undefined}
       className={`relative inline-flex shrink-0 items-center justify-center rounded-full ${className}`}
       style={{
         width: size,
@@ -78,10 +79,8 @@ export const BotAvatar = memo(function BotAvatar({
           </radialGradient>
         </defs>
         <circle cx="24" cy="24" r="23" fill={`url(#bg-${idSuffix})`} />
-        {/* Antenna */}
         <line x1="24" y1="7" x2="24" y2="12" stroke={accent} strokeWidth="2.2" strokeLinecap="round" />
         <circle cx="24" cy="6.2" r="2.2" fill={accent} />
-        {/* Head shell */}
         <rect
           x="11"
           y="13"
@@ -93,12 +92,9 @@ export const BotAvatar = memo(function BotAvatar({
           strokeOpacity="0.7"
           strokeWidth="1.6"
         />
-        {/* Side ears */}
         <rect x="7.5" y="20" width="3.5" height="7" rx="1.6" fill={accent} fillOpacity="0.65" />
         <rect x="37" y="20" width="3.5" height="7" rx="1.6" fill={accent} fillOpacity="0.65" />
-        {/* Screen face */}
         <rect x="14.5" y="16.5" width="19" height="12" rx="4.5" fill="#0B0D12" />
-        {/* Eyes */}
         {eyeVariant === 'visor' ? (
           <>
             <rect x="17" y="21" width="14" height="3" rx="1.5" fill={accent} />
@@ -129,9 +125,7 @@ export const BotAvatar = memo(function BotAvatar({
             <circle cx="27.6" cy="21.2" r="0.9" fill="#FFFFFF" fillOpacity="0.85" />
           </>
         )}
-        {/* Chin light bar */}
         <rect x="20" y="30.8" width="8" height="1.6" rx="0.8" fill={accent} fillOpacity="0.55" />
-        {/* Shoulders */}
         <path
           d="M14 40 C15 35.8, 33 35.8, 34 40"
           fill="#1B202C"

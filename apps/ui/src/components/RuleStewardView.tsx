@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Archive,
   Check,
@@ -22,6 +23,7 @@ import {
 import { localizeMemoryScope, localizeWeaveActionKind } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
 import { formatRelativeTime } from '@/lib/format';
+import { PILL_SPRING, VIEW_ANIMATE, VIEW_EXIT, VIEW_INITIAL, VIEW_TRANSITION } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { MemoryScope, RuleVerdict } from '@/types';
 
@@ -166,42 +168,64 @@ export function RuleStewardView() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
             data-testid="memory-scope-pills"
-            className="flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1 text-xs"
+            className="flex flex-wrap items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1 text-xs"
           >
-            {SCOPE_TABS.map((scope) => (
-              <button
-                key={scope}
-                type="button"
-                data-testid={`memory-scope-pill-${scope}`}
-                title={t(`rules.scopeTooltip.${scope}` as const)}
-                onClick={() => setScopeFilter(scope)}
-                className={`whitespace-nowrap rounded-md border px-3 py-1 font-medium transition-colors ${
-                  scopeFilter === scope
-                    ? 'border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
-                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {localizeMemoryScope(locale, scope)}
-              </button>
-            ))}
+            {SCOPE_TABS.map((scope) => {
+              const active = scopeFilter === scope;
+              return (
+                <button
+                  key={scope}
+                  type="button"
+                  data-testid={`memory-scope-pill-${scope}`}
+                  title={t(`rules.scopeTooltip.${scope}` as const)}
+                  onClick={() => setScopeFilter(scope)}
+                  className={`relative whitespace-nowrap rounded-full px-3 py-1 font-medium transition-colors ${
+                    active
+                      ? 'font-semibold text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="memory-scope-pill"
+                      transition={PILL_SPRING}
+                      className="absolute inset-0 rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{localizeMemoryScope(locale, scope)}</span>
+                </button>
+              );
+            })}
           </div>
 
           {scopeFilter === 'l2_project' && (
-            <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1 text-xs">
-              {(['ALL', 'AUTO_APPLY', 'NEEDS_YOU'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setFilter(tab)}
-                  className={`tabular-nums whitespace-nowrap rounded-md border px-3 py-1 font-medium transition-colors ${
-                    filter === tab
-                      ? 'border-[var(--border-card)] bg-[var(--bg-card)] font-semibold text-[var(--text-primary)]'
-                      : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {tab === 'ALL' ? t('common.all') : localizeVerdict(locale, tab)} ({counts[tab]})
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1 text-xs">
+              {(['ALL', 'AUTO_APPLY', 'NEEDS_YOU'] as const).map((tab) => {
+                const active = filter === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setFilter(tab)}
+                    className={`relative tabular-nums whitespace-nowrap rounded-md px-3 py-1 font-medium transition-colors ${
+                      active
+                        ? 'font-semibold text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="rule-verdict-pill"
+                        transition={PILL_SPRING}
+                        className="absolute inset-0 rounded-md border border-[var(--border-card)] bg-[var(--bg-card)] shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">
+                      {tab === 'ALL' ? t('common.all') : localizeVerdict(locale, tab)} ({counts[tab]})
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -265,7 +289,7 @@ export function RuleStewardView() {
                         setUndoingRunId(null);
                       }
                     }}
-                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20 disabled:opacity-45"
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--color-warning)]/45 bg-[var(--color-warning)]/12 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--color-warning)]/20"
                   >
                     <Undo2 className="h-3 w-3" />
                     <span>{t('v4.rules.weaveUndoBtn')}</span>
@@ -320,7 +344,7 @@ export function RuleStewardView() {
                                 setWeaveActionBusyId(null);
                               }
                             }}
-                            className="btn-mono-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold disabled:opacity-45"
+                            className="btn-mono-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
                           >
                             <Check className="h-3 w-3" />
                             <span>{t('common.approve')}</span>
@@ -337,7 +361,7 @@ export function RuleStewardView() {
                                 setWeaveActionBusyId(null);
                               }
                             }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] disabled:opacity-45"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
                           >
                             <X className="h-3 w-3" />
                             <span>{t('common.ignore')}</span>
@@ -429,7 +453,7 @@ export function RuleStewardView() {
               <button
                 type="submit"
                 disabled={!ruleText.trim() || submitting}
-                className="btn-mono-primary whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-40"
+                className="btn-mono-primary whitespace-nowrap rounded-lg px-4 py-2 text-xs font-semibold"
               >
                 {t('rules.evaluateBtn')}
               </button>
@@ -580,11 +604,17 @@ export function RuleStewardView() {
                   {t('rules.empty')}
                 </div>
               ) : (
-                filtered.map((rule) => (
-                  <div
-                    key={rule.id}
-                    className="forge-surface flex flex-col justify-between gap-3 rounded-2xl p-4 sm:flex-row sm:items-start"
-                  >
+                <AnimatePresence initial={false}>
+                  {filtered.map((rule) => (
+                    <motion.div
+                      key={rule.id}
+                      layout
+                      initial={VIEW_INITIAL}
+                      animate={VIEW_ANIMATE}
+                      exit={VIEW_EXIT}
+                      transition={VIEW_TRANSITION}
+                      className="forge-surface flex flex-col justify-between gap-3 rounded-2xl p-4 sm:flex-row sm:items-start"
+                    >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
@@ -649,7 +679,7 @@ export function RuleStewardView() {
                               disabled={awaitingZh}
                               title={awaitingZh ? t('rules.approveWaitingZhTooltip') : undefined}
                               onClick={() => void approveRule(rule.id)}
-                              className="btn-mono-primary flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45"
+                              className="btn-mono-primary flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed"
                             >
                               <Check className="h-3.5 w-3.5" />
                               {t('common.approve')}
@@ -681,8 +711,9 @@ export function RuleStewardView() {
                         </span>
                       )}
                     </div>
-                  </div>
-                ))
+                  </motion.div>
+                  ))}
+                </AnimatePresence>
               )}
             </div>
 
@@ -719,7 +750,7 @@ export function RuleStewardView() {
                         setPurgingArchive(false);
                       }
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--color-redline)]/50 hover:text-[var(--color-redline)] disabled:opacity-45"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--color-redline)]/50 hover:text-[var(--color-redline)]"
                   >
                     <Trash2 className="h-3 w-3" />
                     <span>{t('rules.archiveClearBtn')}</span>
