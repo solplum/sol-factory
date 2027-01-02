@@ -1,21 +1,24 @@
 namespace db
 
 pub fn migrate_v3_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
-    let stmts: [str; 2] = [
+    let stmts: [str; 4] = [
         "CREATE TABLE IF NOT EXISTS card_messages (id TEXT PRIMARY KEY, card_id TEXT NOT NULL, role TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, explain_json TEXT, ts INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS lead_chat_turns (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, lead_restatement TEXT, questions_json TEXT NOT NULL DEFAULT '[]', sharpen_json TEXT, suggested_cards_json TEXT NOT NULL DEFAULT '[]', touched_boundaries TEXT NOT NULL DEFAULT '', ready_to_queue INTEGER NOT NULL DEFAULT 0, queued_card_ids TEXT NOT NULL DEFAULT '', rigor_tier TEXT NOT NULL DEFAULT 'auto', ts INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_card_messages_card_ts ON card_messages (card_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_lead_chat_turns_factory_ts ON lead_chat_turns (factory_id, ts)",
     ]
     for sql in stmts {
         let _ = store.db.exec(sql) catch { e => fail map_bsqlite_err(e) }
     }
-    ensure_column(mut store, "cards", "lead_restatement", "TEXT")?
-    ensure_column(mut store, "cards", "acceptance_criteria", "TEXT NOT NULL DEFAULT ''")?
-    ensure_column(mut store, "cards", "protected_boundaries", "TEXT NOT NULL DEFAULT ''")?
-    ensure_column(mut store, "cards", "human_change", "TEXT")?
-    ensure_column(mut store, "cards", "human_safety", "TEXT")?
-    ensure_column(mut store, "cards", "evidence_tier", "TEXT NOT NULL DEFAULT 'none'")?
-    ensure_column(mut store, "cards", "chat_rigor_tier", "TEXT NOT NULL DEFAULT 'auto'")?
-    ensure_column(mut store, "cards", "blocked_by_card_ids", "TEXT NOT NULL DEFAULT ''")?
+    let card_cols = table_columns_set(mut store, "cards")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "lead_restatement", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "acceptance_criteria", "TEXT NOT NULL DEFAULT ''")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "protected_boundaries", "TEXT NOT NULL DEFAULT ''")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "human_change", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "human_safety", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "evidence_tier", "TEXT NOT NULL DEFAULT 'none'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "chat_rigor_tier", "TEXT NOT NULL DEFAULT 'auto'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "blocked_by_card_ids", "TEXT NOT NULL DEFAULT ''")?
 }
 
 priv fn j_bool_str(b: bool) -> str {

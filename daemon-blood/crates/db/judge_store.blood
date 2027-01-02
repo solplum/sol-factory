@@ -69,9 +69,10 @@ pub struct CardJudgeDbRow {
 
 /// Strictly idempotent Judge schema migration safe on existing V1/V2/V3/V4 databases.
 pub fn migrate_judge_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
-    let tables: [str; 2] = [
+    let tables: [str; 3] = [
         "CREATE TABLE IF NOT EXISTS card_judge_reports (card_id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, factory_id TEXT NOT NULL, verifiability_tier TEXT NOT NULL DEFAULT 'hard_oracle', judge_mode TEXT NOT NULL DEFAULT 'binary', judge_dir TEXT NOT NULL DEFAULT '', latest_verdict TEXT, anti_cheat_status TEXT NOT NULL DEFAULT 'clean', self_check_status TEXT NOT NULL DEFAULT 'pending', current_round INTEGER NOT NULL DEFAULT 0, max_rounds INTEGER NOT NULL DEFAULT 3, baseline_score REAL, best_score REAL, best_ref TEXT, night_shift_auto_land_allowed INTEGER NOT NULL DEFAULT 1, report_json TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS night_shift_tsv_judge_meta (tsv_id TEXT PRIMARY KEY, verifiability_tier TEXT, judge_verdict TEXT, judge_score REAL, judge_best_score REAL, judge_action TEXT)",
+        "CREATE INDEX IF NOT EXISTS idx_card_judge_reports_factory ON card_judge_reports (factory_id)",
     ]
     for sql in tables {
         let _ = store.db.exec(sql) catch { e => fail judge_map_err(e) }

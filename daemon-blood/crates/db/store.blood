@@ -340,31 +340,39 @@ pub struct FactoryStore {
     pub path: str
 }
 
-fn table_has_column(mut store: FactoryStore, table: str, col_name: str) -> bool needs { std.sys.Fs } fails { DbError } {
+fn table_columns_set(mut store: FactoryStore, table: str) -> std.Set<str> needs { std.sys.Fs } fails { DbError } {
+    let cols: std.Set<str> = std.Set.new()
     let rows = store.db.query("PRAGMA table_info($table)") catch { e => fail map_bsqlite_err(e) }
     let i: u64 = 0
     while i < rows.len() {
-        if cell_str(rows, i, 1) == col_name {
-            return true
-        }
+        cols.insert(cell_str(rows, i, 1))
         i += 1
     }
-    false
+    cols
 }
 
-fn ensure_column(mut store: FactoryStore, table: str, col_name: str, col_def: str) needs { std.sys.Fs } fails { DbError } {
-    if !table_has_column(mut store, table, col_name)? {
+fn ensure_column_in_set(
+    mut store: FactoryStore,
+    table: str,
+    mut cols: std.Set<str>,
+    col_name: str,
+    col_def: str,
+) needs { std.sys.Fs } fails { DbError } {
+    if !cols.contains(col_name) {
         let _ = store.db.exec("ALTER TABLE $table ADD COLUMN $col_name $col_def") catch { e => fail map_bsqlite_err(e) }
+        let _ = cols.insert(col_name.clone())
     }
 }
 
 pub fn migrate_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
-    ensure_column(mut store, "repos", "workspace_kind", "TEXT NOT NULL DEFAULT 'git_repo'")?
-    ensure_column(mut store, "repos", "extra_dirs", "TEXT NOT NULL DEFAULT ''")?
-    ensure_column(mut store, "cards", "sandbox_mode", "TEXT")?
-    ensure_column(mut store, "cards", "snapshot_path", "TEXT")?
-    ensure_column(mut store, "cards", "external_changes", "TEXT NOT NULL DEFAULT '[]'")?
-    ensure_column(mut store, "cards", "sub_repo_commits", "TEXT NOT NULL DEFAULT '[]'")?
+    let repo_cols = table_columns_set(mut store, "repos")?
+    ensure_column_in_set(mut store, "repos", mut repo_cols, "workspace_kind", "TEXT NOT NULL DEFAULT 'git_repo'")?
+    ensure_column_in_set(mut store, "repos", mut repo_cols, "extra_dirs", "TEXT NOT NULL DEFAULT ''")?
+    let card_cols = table_columns_set(mut store, "cards")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "sandbox_mode", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "snapshot_path", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "external_changes", "TEXT NOT NULL DEFAULT '[]'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "sub_repo_commits", "TEXT NOT NULL DEFAULT '[]'")?
     migrate_v3_schema(mut store)?
 }
 
@@ -383,6 +391,22 @@ pub fn init_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError
         "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
     ]
     for sql in stmts {
+        store.db.exec(sql) catch { e => fail map_bsqlite_err(e) }
+    }
+    let idx_stmts: [str; 11] = [
+        "CREATE INDEX IF NOT EXISTS idx_cards_factory_seq ON cards (factory_id, seq_number)",
+        "CREATE INDEX IF NOT EXISTS idx_cards_repo_updated ON cards (repo_id, updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_cards_updated ON cards (updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_factories_repo_created ON factories (repo_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_runs_factory_status ON agent_runs (factory_id, status, started_at)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_runs_card_started ON agent_runs (card_id, started_at)",
+        "CREATE INDEX IF NOT EXISTS idx_proof_artifacts_card_created ON proof_artifacts (card_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_memory_rules_factory_created ON memory_rules (factory_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_memory_rules_repo_created ON memory_rules (repo_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_lead_messages_factory_ts ON lead_messages (factory_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_events_entity_ts ON audit_events (entity_type, entity_id, ts)",
+    ]
+    for sql in idx_stmts {
         store.db.exec(sql) catch { e => fail map_bsqlite_err(e) }
     }
     migrate_schema(mut store)?
@@ -411,7 +435,7 @@ pub fn open_file(path: str) -> FactoryStore needs { std.sys.Fs } fails { DbError
             std.sys.Fs.make_dir_all(parent) catch { e => fail DbError { message: "failed to create db dir: ${e.path}" } }
         }
     }
-    let db = bsqlite.Database.open_rw(path) catch { e => fail map_bsqlite_err(e) }
+    let db = bsqlite.Database.open_rw_trusted(path) catch { e => fail map_bsqlite_err(e) }
     let store = FactoryStore { db, path: path.clone() }
     try {
         init_schema(mut store)?

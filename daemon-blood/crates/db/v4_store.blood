@@ -23,49 +23,35 @@ priv fn v4_map_err(e: bsqlite.Error) -> DbError {
     }
 }
 
-priv fn v4_table_has_column(mut store: FactoryStore, table: str, col_name: str) -> bool needs { std.sys.Fs } fails { DbError } {
-    let rows = store.db.query("PRAGMA table_info($table)") catch { e => fail v4_map_err(e) }
-    let i: u64 = 0
-    while i < rows.len() {
-        if cell_str(rows, i, 1) == col_name {
-            return true
-        }
-        i += 1
-    }
-    false
-}
-
-priv fn v4_ensure_column(mut store: FactoryStore, table: str, col_name: str, col_def: str) needs { std.sys.Fs } fails { DbError } {
-    if !v4_table_has_column(mut store, table, col_name)? {
-        let _ = store.db.exec("ALTER TABLE $table ADD COLUMN $col_name $col_def") catch { e => fail v4_map_err(e) }
-    }
-}
-
 /// Strictly idempotent V4 SQLite migration safe on existing V1/V2/V3 databases with zero data loss.
 pub fn migrate_v4_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
-    let tables: [str; 4] = [
+    let tables: [str; 6] = [
         "CREATE TABLE IF NOT EXISTS merge_train_batches (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, repo_id TEXT NOT NULL, sandbox_mode TEXT NOT NULL DEFAULT 'git_worktree', sandbox_path TEXT, snapshot_path TEXT, target_branch TEXT NOT NULL DEFAULT 'main', status TEXT NOT NULL DEFAULT 'queued', night_shift INTEGER NOT NULL DEFAULT 0, verified_count INTEGER NOT NULL DEFAULT 0, evicted_count INTEGER NOT NULL DEFAULT 0, landed_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, landed_at INTEGER)",
         "CREATE TABLE IF NOT EXISTS merge_train_items (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, card_id TEXT NOT NULL, card_seq INTEGER NOT NULL, card_title TEXT NOT NULL, order_index INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'queued', repair_rounds_used INTEGER NOT NULL DEFAULT 0, conflict_summary TEXT, conflict_decision_id TEXT, eviction_reason TEXT, verify_report_json TEXT, base_sha TEXT, merge_sha TEXT, updated_at INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS memory_weave_runs (id TEXT PRIMARY KEY, trigger_kind TEXT NOT NULL DEFAULT 'manual', started_at INTEGER NOT NULL, completed_at INTEGER NOT NULL, scanned_rules INTEGER NOT NULL DEFAULT 0, scanned_git_repos INTEGER NOT NULL DEFAULT 0, filtered_reverted_count INTEGER NOT NULL DEFAULT 0, auto_apply_count INTEGER NOT NULL DEFAULT 0, require_approval_count INTEGER NOT NULL DEFAULT 0, no_op_count INTEGER NOT NULL DEFAULT 0, l0_count_after INTEGER NOT NULL DEFAULT 0, l0_max_cap INTEGER NOT NULL DEFAULT 12, snapshot_path TEXT, reverted INTEGER NOT NULL DEFAULT 0, items_json TEXT NOT NULL DEFAULT '[]', briefing_line_zh TEXT NOT NULL DEFAULT '', briefing_line_en TEXT NOT NULL DEFAULT '')",
         "CREATE TABLE IF NOT EXISTS model_discovery_cache (engine TEXT PRIMARY KEY, models_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_merge_train_batches_factory_created ON merge_train_batches (factory_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_merge_train_items_batch_order ON merge_train_items (batch_id, order_index)",
     ]
     for sql in tables {
         let _ = store.db.exec(sql) catch { e => fail v4_map_err(e) }
     }
 
     // cards V4 columns
-    v4_ensure_column(mut store, "cards", "merge_batch_id", "TEXT")?
-    v4_ensure_column(mut store, "cards", "merge_train_status", "TEXT")?
-    v4_ensure_column(mut store, "cards", "task_specialty", "TEXT")?
-    v4_ensure_column(mut store, "cards", "effective_engine", "TEXT")?
-    v4_ensure_column(mut store, "cards", "effective_model", "TEXT")?
-    v4_ensure_column(mut store, "cards", "effective_effort", "TEXT")?
-    v4_ensure_column(mut store, "cards", "channel_label", "TEXT")?
-    v4_ensure_column(mut store, "cards", "able_to_fail_mermaid", "TEXT")?
+    let card_cols = table_columns_set(mut store, "cards")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "merge_batch_id", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "merge_train_status", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "task_specialty", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "effective_engine", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "effective_model", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "effective_effort", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "channel_label", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "able_to_fail_mermaid", "TEXT")?
 
     // repos V4 columns
-    v4_ensure_column(mut store, "repos", "stack_fingerprint", "TEXT NOT NULL DEFAULT ''")?
-    v4_ensure_column(mut store, "repos", "verifier_storage_scope", "TEXT NOT NULL DEFAULT 'factory_private'")?
+    let repo_cols = table_columns_set(mut store, "repos")?
+    ensure_column_in_set(mut store, "repos", mut repo_cols, "stack_fingerprint", "TEXT NOT NULL DEFAULT ''")?
+    ensure_column_in_set(mut store, "repos", mut repo_cols, "verifier_storage_scope", "TEXT NOT NULL DEFAULT 'factory_private'")?
 }
 
 // --- Merge Train Batches & Items ---

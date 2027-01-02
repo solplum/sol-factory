@@ -23,71 +23,59 @@ priv fn v2_map_err(e: bsqlite.Error) -> DbError {
     }
 }
 
-priv fn v2_table_has_column(mut store: FactoryStore, table: str, col_name: str) -> bool needs { std.sys.Fs } fails { DbError } {
-    let rows = store.db.query("PRAGMA table_info($table)") catch { e => fail v2_map_err(e) }
-    let i: u64 = 0
-    while i < rows.len() {
-        if cell_str(rows, i, 1) == col_name {
-            return true
-        }
-        i += 1
-    }
-    false
-}
-
-priv fn v2_ensure_column(mut store: FactoryStore, table: str, col_name: str, col_def: str) needs { std.sys.Fs } fails { DbError } {
-    if !v2_table_has_column(mut store, table, col_name)? {
-        let _ = store.db.exec("ALTER TABLE $table ADD COLUMN $col_name $col_def") catch { e => fail v2_map_err(e) }
-    }
-}
-
 /// Strictly idempotent V2 SQLite migration safe on existing V1 databases with zero data loss.
 pub fn migrate_v2_schema(mut store: FactoryStore) needs { std.sys.Fs } fails { DbError } {
     // repos V2 columns
-    v2_ensure_column(mut store, "repos", "protected_paths", "TEXT NOT NULL DEFAULT '[]'")?
-    v2_ensure_column(mut store, "repos", "online_compat_required", "INTEGER NOT NULL DEFAULT 0")?
+    let repo_cols = table_columns_set(mut store, "repos")?
+    ensure_column_in_set(mut store, "repos", mut repo_cols, "protected_paths", "TEXT NOT NULL DEFAULT '[]'")?
+    ensure_column_in_set(mut store, "repos", mut repo_cols, "online_compat_required", "INTEGER NOT NULL DEFAULT 0")?
 
     // factories V2 columns
-    v2_ensure_column(mut store, "factories", "default_rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
-    v2_ensure_column(mut store, "factories", "night_shift_predicate", "TEXT")?
+    let factory_cols = table_columns_set(mut store, "factories")?
+    ensure_column_in_set(mut store, "factories", mut factory_cols, "default_rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
+    ensure_column_in_set(mut store, "factories", mut factory_cols, "night_shift_predicate", "TEXT")?
 
     // cards V2 columns
-    v2_ensure_column(mut store, "cards", "rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
-    v2_ensure_column(mut store, "cards", "effective_rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
-    v2_ensure_column(mut store, "cards", "rigor_auto_escalated", "INTEGER NOT NULL DEFAULT 0")?
-    v2_ensure_column(mut store, "cards", "rigor_escalation_reason", "TEXT")?
-    v2_ensure_column(mut store, "cards", "is_bug_fix", "INTEGER NOT NULL DEFAULT 0")?
-    v2_ensure_column(mut store, "cards", "repro_status", "TEXT NOT NULL DEFAULT 'not_required'")?
-    v2_ensure_column(mut store, "cards", "arena_enabled", "INTEGER NOT NULL DEFAULT 0")?
-    v2_ensure_column(mut store, "cards", "formal_verify_enabled", "INTEGER NOT NULL DEFAULT 0")?
-    v2_ensure_column(mut store, "cards", "title_zh", "TEXT")?
-    v2_ensure_column(mut store, "cards", "description_zh", "TEXT")?
-    v2_ensure_column(mut store, "cards", "translation_status", "TEXT NOT NULL DEFAULT 'none'")?
-    v2_ensure_column(mut store, "cards", "depends_on_card_ids", "TEXT NOT NULL DEFAULT '[]'")?
-    v2_ensure_column(mut store, "cards", "dependency_locked", "INTEGER NOT NULL DEFAULT 0")?
-    v2_ensure_column(mut store, "cards", "blocking_upstream_ids", "TEXT NOT NULL DEFAULT '[]'")?
-    v2_ensure_column(mut store, "cards", "requires_user_lock", "INTEGER NOT NULL DEFAULT 0")?
-    v2_ensure_column(mut store, "cards", "locked_by_user_at", "INTEGER")?
-    v2_ensure_column(mut store, "cards", "staging_mode", "TEXT NOT NULL DEFAULT 'ship_complete'")?
-    v2_ensure_column(mut store, "cards", "staging_evidence", "TEXT")?
-    v2_ensure_column(mut store, "cards", "evidence_report", "TEXT")?
+    let card_cols = table_columns_set(mut store, "cards")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "effective_rigor_tier", "TEXT NOT NULL DEFAULT 'standard'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "rigor_auto_escalated", "INTEGER NOT NULL DEFAULT 0")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "rigor_escalation_reason", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "is_bug_fix", "INTEGER NOT NULL DEFAULT 0")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "repro_status", "TEXT NOT NULL DEFAULT 'not_required'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "arena_enabled", "INTEGER NOT NULL DEFAULT 0")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "formal_verify_enabled", "INTEGER NOT NULL DEFAULT 0")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "title_zh", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "description_zh", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "translation_status", "TEXT NOT NULL DEFAULT 'none'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "depends_on_card_ids", "TEXT NOT NULL DEFAULT '[]'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "dependency_locked", "INTEGER NOT NULL DEFAULT 0")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "blocking_upstream_ids", "TEXT NOT NULL DEFAULT '[]'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "requires_user_lock", "INTEGER NOT NULL DEFAULT 0")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "locked_by_user_at", "INTEGER")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "staging_mode", "TEXT NOT NULL DEFAULT 'ship_complete'")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "staging_evidence", "TEXT")?
+    ensure_column_in_set(mut store, "cards", mut card_cols, "evidence_report", "TEXT")?
 
     // memory_rules V2 columns
-    v2_ensure_column(mut store, "memory_rules", "canonical_en", "TEXT")?
-    v2_ensure_column(mut store, "memory_rules", "display_zh", "TEXT")?
-    v2_ensure_column(mut store, "memory_rules", "source_kind", "TEXT NOT NULL DEFAULT 'manual'")?
-    v2_ensure_column(mut store, "memory_rules", "codification_level", "TEXT")?
-    v2_ensure_column(mut store, "memory_rules", "conflict_with_rule_id", "TEXT")?
-    v2_ensure_column(mut store, "memory_rules", "conflict_summary", "TEXT")?
-    v2_ensure_column(mut store, "memory_rules", "duplicate_of_rule_id", "TEXT")?
-    v2_ensure_column(mut store, "memory_rules", "hardening_proposal", "TEXT")?
-    v2_ensure_column(mut store, "memory_rules", "llm_engine", "TEXT")?
+    let rule_cols = table_columns_set(mut store, "memory_rules")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "canonical_en", "TEXT")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "display_zh", "TEXT")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "source_kind", "TEXT NOT NULL DEFAULT 'manual'")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "codification_level", "TEXT")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "conflict_with_rule_id", "TEXT")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "conflict_summary", "TEXT")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "duplicate_of_rule_id", "TEXT")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "hardening_proposal", "TEXT")?
+    ensure_column_in_set(mut store, "memory_rules", mut rule_cols, "llm_engine", "TEXT")?
 
     // New V2 tables
-    let new_tables: [str; 3] = [
+    let new_tables: [str; 5] = [
         "CREATE TABLE IF NOT EXISTS decision_cards (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, card_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, title_zh TEXT, summary TEXT NOT NULL, summary_zh TEXT, blast_radius TEXT NOT NULL, sunk_cost_risk TEXT NOT NULL, options_json TEXT NOT NULL, status TEXT NOT NULL, chosen_option_id TEXT, resolved_at INTEGER, created_at INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS night_shift_tsv (id TEXT PRIMARY KEY, factory_id TEXT NOT NULL, card_id TEXT, iteration INTEGER NOT NULL, summary TEXT NOT NULL, predicate_advanced INTEGER NOT NULL, predicate_met INTEGER NOT NULL, discarded_items TEXT NOT NULL, ts INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS verifier_skill_audits (repo_id TEXT PRIMARY KEY, app_name TEXT NOT NULL, skill_dir TEXT NOT NULL, exists_flag INTEGER NOT NULL, has_launch INTEGER NOT NULL, has_doctor INTEGER NOT NULL, has_drive INTEGER NOT NULL, has_evidence INTEGER NOT NULL, has_cleanup INTEGER NOT NULL, feature_map_files TEXT NOT NULL DEFAULT '[]', missing_sections TEXT NOT NULL DEFAULT '[]', last_audited_at INTEGER)",
+        "CREATE INDEX IF NOT EXISTS idx_decision_cards_factory_status ON decision_cards (factory_id, status, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_night_shift_tsv_factory_iter ON night_shift_tsv (factory_id, iteration, ts)",
     ]
     for sql in new_tables {
         let _ = store.db.exec(sql) catch { e => fail v2_map_err(e) }

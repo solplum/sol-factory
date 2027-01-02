@@ -158,7 +158,7 @@ pub fn open_memory_store(data_dir: str) -> MemoryStore needs { std.sys.Fs } fail
     let db_path = memory_db_path(data_dir)?
     std.sys.Fs.make_dir_all(mem_dir) catch { e => fail mem_io_err("failed to create memory dir", e) }
     std.sys.Fs.make_dir_all(stacks_dir) catch { e => fail mem_io_err("failed to create memory stacks dir", e) }
-    let handle = bsqlite.Database.open_rw(db_path) catch { e => fail mem_map_err(e) }
+    let handle = bsqlite.Database.open_rw_trusted(db_path) catch { e => fail mem_map_err(e) }
     let ms = MemoryStore {
         db: handle,
         data_dir: data_dir.clone(),
