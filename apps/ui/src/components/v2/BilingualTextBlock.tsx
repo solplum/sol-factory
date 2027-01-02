@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { ChevronDown, ChevronRight, Loader2, RotateCcw } from 'lucide-react';
 import type { Locale } from '@/i18n/types';
 import { useI18n } from '@/i18n/useI18n';
@@ -39,7 +39,7 @@ export interface BilingualTextBlockProps {
   canonicalMode?: 'default' | 'agents_md';
 }
 
-export function BilingualTextBlock({
+export const BilingualTextBlock = memo(function BilingualTextBlock({
   canonicalEn,
   displayZh,
   translationStatus,
@@ -66,8 +66,8 @@ export function BilingualTextBlock({
   useEffect(() => {
     if (hasZh || locale !== 'zh-CN') {
       attemptedEnRef.current = null;
-      setTranslationFailed(false);
-      setAutoTranslating(false);
+      setTranslationFailed((prev) => (prev ? false : prev));
+      setAutoTranslating((prev) => (prev ? false : prev));
       return;
     }
     if (!needsAutoTranslate || !onTranslate) return;
@@ -196,4 +196,4 @@ export function BilingualTextBlock({
       )}
     </div>
   );
-}
+});

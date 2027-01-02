@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
@@ -39,7 +39,7 @@ import { localizeMergeTrainItemStatus } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
 import { computeApproveAllPlan } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
-import { CARD_SPRING, DRAWER_SPRING, OdometerCount, setOverlayOpen } from '@/lib/motion';
+import { DRAWER_SPRING, OdometerCount, setOverlayOpen } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { Card, ColumnState } from '@/types';
 
@@ -55,30 +55,29 @@ const COLUMN_DEFS: Array<{
   { id: 'merged', accent: 'var(--color-success)' },
 ];
 
-function KanbanCard({
+const KanbanCard = memo(function KanbanCard({
   card,
   onOpen,
   onLockUpstream,
   onTranslateCard,
-  lockingCardId,
+  locking = false,
   redlineLocked = false,
 }: {
   card: Card;
   onOpen: (id: string) => void;
   onLockUpstream: (cardId: string) => Promise<void>;
   onTranslateCard: (cardId: string) => Promise<void>;
-  lockingCardId: string | null;
+  locking?: boolean;
   redlineLocked?: boolean;
 }) {
   const { locale, t } = useI18n();
   const isRedline = card.riskLevel === 'high_redline';
   const isNeedsYou = card.columnState === 'needs_you';
   const activeRigor = card.effectiveRigorTier ?? card.rigorTier;
+  const handleTranslate = useCallback(() => onTranslateCard(card.id), [onTranslateCard, card.id]);
 
   return (
-    <motion.div
-      layout
-      layoutId={`card-${card.id}`}
+    <div
       role="button"
       tabIndex={0}
       data-col-state={card.columnState}
@@ -91,8 +90,7 @@ function KanbanCard({
           onOpen(card.id);
         }
       }}
-      transition={CARD_SPRING}
-      className={`group w-full cursor-pointer rounded-xl border p-3 text-left transition-all hover:-translate-y-0.5 ${
+      className={`group w-full cursor-pointer rounded-xl border p-3 text-left transition-colors ${
         isRedline && isNeedsYou
           ? 'border-[var(--color-redline)]/55 bg-[var(--color-redline)]/10 hover:border-[var(--color-redline)]'
           : isNeedsYou
@@ -228,7 +226,7 @@ function KanbanCard({
         canonicalEn={card.title}
         displayZh={card.titleZh}
         translationStatus={card.translationStatus}
-        onTranslate={() => onTranslateCard(card.id)}
+        onTranslate={handleTranslate}
         compact
         textClassName="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]"
       />
@@ -236,7 +234,7 @@ function KanbanCard({
       <DependencyGateBadge
         card={card}
         compact
-        locking={lockingCardId === card.id}
+        locking={locking}
         onLockUpstream={onLockUpstream}
       />
 
@@ -250,11 +248,11 @@ function KanbanCard({
           {formatRelativeTime(card.updatedAt, locale)}
         </span>
       </div>
-    </motion.div>
+    </div>
   );
-}
+});
 
-function KanbanColumn({
+const KanbanColumn = memo(function KanbanColumn({
   id,
   label,
   highlight,
@@ -353,7 +351,7 @@ function KanbanColumn({
                     onOpen={onOpenCard}
                     onLockUpstream={onLockUpstream}
                     onTranslateCard={onTranslateCard}
-                    lockingCardId={lockingCardId}
+                    locking={lockingCardId === card.id}
                     redlineLocked={
                       redlinePulseActive &&
                       card.columnState === 'needs_you' &&
@@ -373,7 +371,7 @@ function KanbanColumn({
                 onOpen={onOpenCard}
                 onLockUpstream={onLockUpstream}
                 onTranslateCard={onTranslateCard}
-                lockingCardId={lockingCardId}
+                locking={lockingCardId === card.id}
                 redlineLocked={
                   redlinePulseActive &&
                   card.columnState === 'needs_you' &&
@@ -386,7 +384,7 @@ function KanbanColumn({
       </div>
     </div>
   );
-}
+});
 
 export function FactoryBoardView() {
   const { locale, t } = useI18n();
@@ -452,6 +450,25 @@ export function FactoryBoardView() {
     [factoryDetail?.cards],
   );
 
+  const handleLockUpstream = useCallback(
+    async (cardId: string) => {
+      setLockingCardId(cardId);
+      try {
+        await lockUpstreamCard(cardId);
+      } finally {
+        setLockingCardId(null);
+      }
+    },
+    [lockUpstreamCard],
+  );
+
+  const handleTranslateCard = useCallback(
+    async (cardId: string) => {
+      await translateCard(cardId);
+    },
+    [translateCard],
+  );
+
   if (!factoryDetail) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
@@ -503,19 +520,6 @@ export function FactoryBoardView() {
     } finally {
       setTrainBusy(null);
     }
-  };
-
-  const handleLockUpstream = async (cardId: string) => {
-    setLockingCardId(cardId);
-    try {
-      await lockUpstreamCard(cardId);
-    } finally {
-      setLockingCardId(null);
-    }
-  };
-
-  const handleTranslateCard = async (cardId: string) => {
-    await translateCard(cardId);
   };
 
   return (
