@@ -208,11 +208,40 @@
 }
 
 .sf-virtual-card {
-  will-change: transform;
   transition:
     transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 140ms ease;
+}
+
+@keyframes sf-odometer-up {
+  from {
+    transform: translate3d(0, 58%, 0);
+    opacity: 0.72;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes sf-odometer-down {
+  from {
+    transform: translate3d(0, -58%, 0);
+    opacity: 0.72;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.sf-odometer-up {
+  animation: sf-odometer-up 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-odometer-down {
+  animation: sf-odometer-down 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .sf-virtual-card:hover {
@@ -274,6 +303,10 @@ button:active:not(:disabled) .sf-keycap {
   display: inline-block;
   flex-shrink: 0;
   border-radius: 9999px;
+}
+
+.sf-status-beacon-link {
+  --beacon-color: var(--color-link);
 }
 
 .sf-status-beacon[data-beacon="active"]::after {

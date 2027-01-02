@@ -76,19 +76,23 @@ export function OdometerCount({
   const reduced = useReducedMotion();
   const text = String(value);
   const numericValue = parseLeadingNumber(text);
+  const prevTextRef = useRef<string>(text);
   const prevNumericRef = useRef<number | null>(numericValue);
-  let initialY = '60%';
-  if (
-    numericValue !== null &&
-    prevNumericRef.current !== null &&
-    numericValue < prevNumericRef.current
-  ) {
-    initialY = '-60%';
+
+  let animClass = '';
+  if (!reduced && prevTextRef.current !== text) {
+    animClass =
+      numericValue !== null &&
+      prevNumericRef.current !== null &&
+      numericValue < prevNumericRef.current
+        ? 'sf-odometer-down'
+        : 'sf-odometer-up';
   }
 
   useEffect(() => {
+    prevTextRef.current = text;
     prevNumericRef.current = numericValue;
-  }, [numericValue]);
+  }, [text, numericValue]);
 
   if (reduced) {
     return <span className={`tabular-nums ${className}`}>{text}</span>;
@@ -96,15 +100,9 @@ export function OdometerCount({
 
   return (
     <span className={`tabular-nums inline-flex overflow-hidden align-middle ${className}`}>
-      <motion.span
-        key={text}
-        initial={{ y: initialY, opacity: 0.72 }}
-        animate={{ y: '0%', opacity: 1 }}
-        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-        className="inline-block"
-      >
+      <span key={text} className={`inline-block ${animClass}`}>
         {text}
-      </motion.span>
+      </span>
     </span>
   );
 }
