@@ -258,6 +258,7 @@ const KanbanColumn = memo(function KanbanColumn({
   highlight,
   accent,
   cards,
+  redlineCount,
   onOpenCard,
   onLockUpstream,
   onTranslateCard,
@@ -270,6 +271,7 @@ const KanbanColumn = memo(function KanbanColumn({
   highlight?: boolean;
   accent?: string;
   cards: Card[];
+  redlineCount: number;
   onOpenCard: (id: string) => void;
   onLockUpstream: (cardId: string) => Promise<void>;
   onTranslateCard: (cardId: string) => Promise<void>;
@@ -287,8 +289,6 @@ const KanbanColumn = memo(function KanbanColumn({
     overscan: 6,
     enabled: useVirtual,
   });
-
-  const redlineCount = cards.filter((c) => c.riskLevel === 'high_redline').length;
 
   return (
     <div
@@ -430,7 +430,7 @@ export function FactoryBoardView() {
     };
   }, []);
 
-  const grouped = useMemo(() => {
+  const { grouped, redlineCounts } = useMemo(() => {
     const map: Record<ColumnState, Card[]> = {
       planned: [],
       building: [],
@@ -439,10 +439,22 @@ export function FactoryBoardView() {
       merged: [],
       cancelled: [],
     };
+    const reds: Record<ColumnState, number> = {
+      planned: 0,
+      building: 0,
+      proving: 0,
+      needs_you: 0,
+      merged: 0,
+      cancelled: 0,
+    };
     for (const card of factoryDetail?.cards ?? []) {
-      map[card.columnState]?.push(card);
+      const col = card.columnState;
+      map[col]?.push(card);
+      if (card.riskLevel === 'high_redline') {
+        reds[col] = (reds[col] ?? 0) + 1;
+      }
     }
-    return map;
+    return { grouped: map, redlineCounts: reds };
   }, [factoryDetail?.cards]);
 
   const approvePlan = useMemo(
@@ -696,6 +708,7 @@ export function FactoryBoardView() {
               highlight={col.highlight}
               accent={col.accent}
               cards={grouped[col.id]}
+              redlineCount={redlineCounts[col.id]}
               onOpenCard={(cardId) => void openCard(cardId)}
               onLockUpstream={handleLockUpstream}
               onTranslateCard={handleTranslateCard}

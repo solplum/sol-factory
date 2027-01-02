@@ -128,12 +128,63 @@ function emitTerminalChunk(runId: string, dataBase64: string): void {
   for (const fn of set) fn(dataBase64);
 }
 
+const cardIndexCache = new WeakMap<Card[], Map<string, number>>();
+
+function getCardIndexMap(cards: Card[]): Map<string, number> {
+  let map = cardIndexCache.get(cards);
+  if (!map) {
+    map = new Map();
+    for (let i = 0; i < cards.length; i++) {
+      map.set(cards[i].id, i);
+    }
+    cardIndexCache.set(cards, map);
+  }
+  return map;
+}
+
+function isWorkingCol(col: ColumnState): boolean {
+  return col === 'building' || col === 'proving';
+}
+
+function deltaFactoryCounts(
+  prevCol: ColumnState | null,
+  prevRisk: Card['riskLevel'] | null,
+  nextCol: ColumnState,
+  nextRisk: Card['riskLevel'],
+): { dWork: number; dNeeds: number; dRed: number; dMerged: number } {
+  let dWork = 0;
+  let dNeeds = 0;
+  let dRed = 0;
+  let dMerged = 0;
+  if (prevCol) {
+    if (isWorkingCol(prevCol)) dWork -= 1;
+    else if (prevCol === 'needs_you') {
+      dNeeds -= 1;
+      if (prevRisk === 'high_redline') dRed -= 1;
+    } else if (prevCol === 'merged') {
+      dMerged -= 1;
+    }
+  }
+  if (isWorkingCol(nextCol)) dWork += 1;
+  else if (nextCol === 'needs_you') {
+    dNeeds += 1;
+    if (nextRisk === 'high_redline') dRed += 1;
+  } else if (nextCol === 'merged') {
+    dMerged += 1;
+  }
+  return { dWork, dNeeds, dRed, dMerged };
+}
+
 // Pure reducer helpers (unit tested)
 export function upsertCardInList(cards: Card[], incoming: Card): Card[] {
-  const idx = cards.findIndex((c) => c.id === incoming.id);
-  if (idx === -1) return [incoming, ...cards];
+  const indexMap = getCardIndexMap(cards);
+  const idx = indexMap.get(incoming.id);
+  if (idx === undefined) {
+    return [incoming, ...cards];
+  }
   const next = cards.slice();
   next[idx] = incoming;
+  cardIndexCache.set(next, indexMap);
   return next;
 }
 
@@ -181,18 +232,19 @@ export function moveCardInList(
   columnState: ColumnState,
   patch?: Partial<Card>,
 ): Card[] {
-  let changed = false;
-  const next = cards.map((card) => {
-    if (card.id !== cardId) return card;
-    changed = true;
-    return {
-      ...card,
-      ...patch,
-      columnState,
-      updatedAt: Date.now(),
-    };
-  });
-  return changed ? next : cards;
+  const indexMap = getCardIndexMap(cards);
+  const idx = indexMap.get(cardId);
+  if (idx === undefined) return cards;
+  const current = cards[idx];
+  const next = cards.slice();
+  next[idx] = {
+    ...current,
+    ...patch,
+    columnState,
+    updatedAt: Date.now(),
+  };
+  cardIndexCache.set(next, indexMap);
+  return next;
 }
 
 export function applyWsEnvelopeToFactoryDetail(
@@ -360,18 +412,18 @@ export function applyWsEnvelopeToFactoryDetail(
     case 'card.translation_ready': {
       const payload = envelope.payload as CardTranslationReadyPayload;
       if (!payload?.cardId) return detail;
-      let changed = false;
-      const cards = detail.cards.map((card) => {
-        if (card.id !== payload.cardId) return card;
-        changed = true;
-        return {
-          ...card,
-          titleZh: payload.titleZh,
-          descriptionZh: payload.descriptionZh,
-          translationStatus: payload.translationStatus,
-        };
-      });
-      return changed ? { ...detail, cards } : detail;
+      const idx = getCardIndexMap(detail.cards).get(payload.cardId);
+      if (idx === undefined) return detail;
+      const indexMap = getCardIndexMap(detail.cards);
+      const next = detail.cards.slice();
+      next[idx] = {
+        ...next[idx],
+        titleZh: payload.titleZh,
+        descriptionZh: payload.descriptionZh,
+        translationStatus: payload.translationStatus,
+      };
+      cardIndexCache.set(next, indexMap);
+      return { ...detail, cards: next };
     }
     default:
       return detail;
@@ -381,8 +433,107 @@ export function applyWsEnvelopeToFactoryDetail(
 export function applyWsEnvelopeToDashboard(
   dashboard: DashboardResponse | null,
   envelope: WsEnvelope,
+  prevFactoryDetail?: FactoryDetailResponse | null,
 ): DashboardResponse | null {
   if (!dashboard) return null;
+  if (
+    envelope.type === 'card.created' ||
+    envelope.type === 'card.moved' ||
+    envelope.type === 'approval.resolved'
+  ) {
+    let factoryId: string | undefined;
+    let prevCol: ColumnState | null = null;
+    let prevRisk: Card['riskLevel'] | null = null;
+    let nextCol: ColumnState | null = null;
+    let nextRisk: Card['riskLevel'] | null = null;
+
+    if (envelope.type === 'card.created') {
+      const card = envelope.payload as Card;
+      if (!card?.id) return dashboard;
+      factoryId = card.factoryId;
+      const prevIdx =
+        prevFactoryDetail?.factory.id === card.factoryId
+          ? getCardIndexMap(prevFactoryDetail.cards).get(card.id)
+          : undefined;
+      const prevCard = prevIdx !== undefined ? prevFactoryDetail!.cards[prevIdx] : undefined;
+      prevCol = prevCard?.columnState ?? null;
+      prevRisk = prevCard?.riskLevel ?? null;
+      nextCol = card.columnState;
+      nextRisk = card.riskLevel;
+    } else if (envelope.type === 'card.moved') {
+      const payload = envelope.payload as {
+        cardId?: string;
+        id?: string;
+        factoryId?: string;
+        from?: ColumnState;
+        columnState?: ColumnState;
+        to?: ColumnState;
+        card?: Card;
+      };
+      const id = payload.card?.id ?? payload.cardId ?? payload.id;
+      const col = payload.card?.columnState ?? payload.columnState ?? payload.to;
+      if (!id || !col) return dashboard;
+      const prevIdx = prevFactoryDetail ? getCardIndexMap(prevFactoryDetail.cards).get(id) : undefined;
+      const prevCard = prevIdx !== undefined ? prevFactoryDetail!.cards[prevIdx] : undefined;
+      factoryId = payload.card?.factoryId ?? payload.factoryId ?? prevCard?.factoryId;
+      prevCol = prevCard?.columnState ?? payload.from ?? null;
+      prevRisk = prevCard?.riskLevel ?? payload.card?.riskLevel ?? 'low';
+      nextCol = col;
+      nextRisk = payload.card?.riskLevel ?? prevRisk;
+    } else if (envelope.type === 'approval.resolved') {
+      const payload = envelope.payload as ApprovalResolvedPayload;
+      if (!payload?.cardId) return dashboard;
+      const prevIdx = prevFactoryDetail ? getCardIndexMap(prevFactoryDetail.cards).get(payload.cardId) : undefined;
+      const prevCard = prevIdx !== undefined ? prevFactoryDetail!.cards[prevIdx] : undefined;
+      if (!prevCard) return dashboard;
+      factoryId = prevCard.factoryId;
+      prevCol = prevCard.columnState;
+      prevRisk = prevCard.riskLevel;
+      nextCol =
+        payload.decision === 'approved' || payload.decision === 'merged'
+          ? 'merged'
+          : payload.decision === 'rejected'
+            ? 'building'
+            : prevCard.columnState;
+      nextRisk = prevCard.riskLevel;
+    }
+
+    if (!factoryId || !nextCol || !nextRisk) return dashboard;
+    if (prevCol === nextCol && prevRisk === nextRisk) return dashboard;
+    const { dWork, dNeeds, dRed, dMerged } = deltaFactoryCounts(prevCol, prevRisk, nextCol, nextRisk);
+    if (dWork === 0 && dNeeds === 0 && dRed === 0 && dMerged === 0) return dashboard;
+
+    const factories = dashboard.factories.map((f) =>
+      f.id !== factoryId
+        ? f
+        : {
+            ...f,
+            workingCount: Math.max(0, f.workingCount + dWork),
+            needsYouCount: Math.max(0, f.needsYouCount + dNeeds),
+            redlineCount: Math.max(0, f.redlineCount + dRed),
+            mergedToday: Math.max(0, f.mergedToday + dMerged),
+          },
+    );
+    const leadBots = dashboard.leadBots.map((lb) =>
+      lb.factoryId !== factoryId
+        ? lb
+        : {
+            ...lb,
+            activeCount: Math.max(0, lb.activeCount + dWork),
+            needsYouCount: Math.max(0, lb.needsYouCount + dNeeds),
+          },
+    );
+    return {
+      ...dashboard,
+      factories,
+      leadBots,
+      workingCount: Math.max(0, dashboard.workingCount + dWork),
+      needsYouCount: Math.max(0, dashboard.needsYouCount + dNeeds),
+      redlineCount: Math.max(0, dashboard.redlineCount + dRed),
+      mergedTotal: Math.max(0, dashboard.mergedTotal + dMerged),
+      mergedThisMonth: Math.max(0, dashboard.mergedThisMonth + dMerged),
+    };
+  }
   if (envelope.type === 'factory.metrics') {
     const metrics = envelope.payload as Partial<DashboardResponse> & {
       factoryId?: string;
@@ -1109,7 +1260,11 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
             return;
           }
 
-          const nextDashboard = applyWsEnvelopeToDashboard(state.dashboard, envelope);
+          const nextDashboard = applyWsEnvelopeToDashboard(
+            state.dashboard,
+            envelope,
+            state.factoryDetail,
+          );
           const nextFactoryDetail = applyWsEnvelopeToFactoryDetail(state.factoryDetail, envelope);
           if (nextDashboard !== state.dashboard || nextFactoryDetail !== state.factoryDetail) {
             set({ dashboard: nextDashboard, factoryDetail: nextFactoryDetail });
@@ -1188,14 +1343,28 @@ export const useFactoryStore = create<FactoryStoreState>((set, get) => ({
             envelope.type === 'card.moved' ||
             envelope.type === 'approval.resolved'
           ) {
-            void state.refreshDashboard();
-            if (state.selectedCardId) {
-              const cardIdFromPayload =
-                (envelope.payload as { cardId?: string; id?: string })?.cardId ??
-                (envelope.payload as { id?: string })?.id;
-              if (cardIdFromPayload === state.selectedCardId) {
-                void state.openCard(state.selectedCardId);
-              }
+            const payloadObj = envelope.payload as {
+              cardId?: string;
+              id?: string;
+              factoryId?: string;
+              card?: Card;
+            };
+            const cardIdFromPayload =
+              payloadObj?.card?.id ?? payloadObj?.cardId ?? payloadObj?.id;
+            const resolvedInMemory =
+              Boolean(state.dashboard) &&
+              (envelope.type === 'card.created' ||
+                Boolean(payloadObj?.factoryId ?? payloadObj?.card?.factoryId) ||
+                Boolean(
+                  cardIdFromPayload &&
+                    state.factoryDetail &&
+                    getCardIndexMap(state.factoryDetail.cards).has(cardIdFromPayload),
+                ));
+            if (!resolvedInMemory) {
+              void state.refreshDashboard();
+            }
+            if (state.selectedCardId && cardIdFromPayload === state.selectedCardId) {
+              void state.openCard(state.selectedCardId);
             }
           }
         },

@@ -26,9 +26,16 @@ export function IconRail() {
   const { t } = useI18n();
   const activeView = useFactoryStore((s) => s.activeView);
   const selectedFactoryId = useFactoryStore((s) => s.selectedFactoryId);
-  const dashboard = useFactoryStore((s) => s.dashboard);
-  const briefing = useFactoryStore((s) => s.briefing);
-  const rules = useFactoryStore((s) => s.rules);
+  const factoryCount = useFactoryStore((s) => s.dashboard?.factories.length ?? 0);
+  const firstFactoryId = useFactoryStore((s) => s.dashboard?.factories[0]?.id ?? null);
+  const needsYouCount = useFactoryStore((s) => s.dashboard?.needsYouCount ?? 0);
+  const redlineCount = useFactoryStore((s) => s.dashboard?.redlineCount ?? 0);
+  const pendingRedlinesCount = useFactoryStore((s) => s.briefing?.pendingRedlines.length ?? 0);
+  const pendingRulesCount = useFactoryStore((s) =>
+    s.rules.length > 0
+      ? s.rules.reduce((n, r) => (r.status === 'pending' ? n + 1 : n), 0)
+      : (s.briefing?.pendingRules.length ?? 0),
+  );
   const themeMode = useFactoryStore((s) => s.activeTheme.mode);
   const setActiveView = useFactoryStore((s) => s.setActiveView);
   const openFactory = useFactoryStore((s) => s.openFactory);
@@ -36,14 +43,7 @@ export function IconRail() {
   const selectedCardId = useFactoryStore((s) => s.selectedCardId);
   const { railPulseKey } = useMotionFeedback();
 
-  const factoryCount = dashboard?.factories.length ?? 0;
   const boardDisabled = factoryCount === 0;
-  const needsYouCount = dashboard?.needsYouCount ?? 0;
-  const redlineCount = dashboard?.redlineCount ?? 0;
-  const pendingRulesCount =
-    rules.length > 0
-      ? rules.filter((r) => r.status === 'pending').length
-      : (briefing?.pendingRules.length ?? 0);
 
   const items: RailItem[] = [
     {
@@ -71,7 +71,7 @@ export function IconRail() {
       id: 'briefing',
       label: t('nav.briefing'),
       icon: Sunrise,
-      badge: briefing ? briefing.pendingRedlines.length || undefined : undefined,
+      badge: pendingRedlinesCount > 0 ? pendingRedlinesCount : undefined,
       badgeTone: 'red',
     },
     {
@@ -88,7 +88,7 @@ export function IconRail() {
   const handleClick = (item: RailItem) => {
     if (item.disabled) return;
     if (item.id === 'chat') {
-      const targetId = selectedFactoryId ?? dashboard?.factories[0]?.id;
+      const targetId = selectedFactoryId ?? firstFactoryId;
       if (targetId) {
         void openChatForFactory(targetId);
       } else {
@@ -97,7 +97,7 @@ export function IconRail() {
       return;
     }
     if (item.id === 'board') {
-      const targetId = selectedFactoryId ?? dashboard?.factories[0]?.id;
+      const targetId = selectedFactoryId ?? firstFactoryId;
       if (targetId) {
         void openFactory(targetId);
       } else {

@@ -5,8 +5,9 @@ import { useFactoryStore } from '@/store/factoryStore';
 
 export function TopBar() {
   const { locale, t } = useI18n();
-  const selectedCardId = useFactoryStore((s) => s.selectedCardId);
-  const cardDetail = useFactoryStore((s) => s.cardDetail);
+  const cardSeqNumber = useFactoryStore((s) =>
+    s.selectedCardId && s.cardDetail?.card ? s.cardDetail.card.seqNumber : null,
+  );
   const wsStatus = useFactoryStore((s) => s.wsStatus);
   const nightShiftActive = useFactoryStore((s) => s.nightShiftActive);
   const themeMode = useFactoryStore((s) => s.activeTheme.mode);
@@ -14,8 +15,7 @@ export function TopBar() {
   const toggleNightShift = useFactoryStore((s) => s.toggleNightShift);
   const toggleThemeMode = useFactoryStore((s) => s.toggleThemeMode);
 
-  const cardSeqLabel =
-    selectedCardId && cardDetail?.card ? `#${cardDetail.card.seqNumber}` : null;
+  const cardSeqLabel = cardSeqNumber !== null ? `#${cardSeqNumber}` : null;
 
   const showWsWarning = wsStatus !== 'open';
   const themeToggleLabel =
