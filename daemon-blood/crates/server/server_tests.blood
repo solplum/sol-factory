@@ -679,3 +679,52 @@ test "http unified sandbox, inspect, external tiered security, 409 conflict, git
         let _ = try dir.close()
     }
 }
+
+test "send_all_bytes delivers >400KB payload over non-blocking loopback socket without duplication" {
+    provide { std.sys.Host } {
+        let listener = http.listen_on(http.LOOPBACK, 0)?
+        let port_res = try std.sys.Net.local_port(listener)
+        let port = match port_res {
+            .Ok(p) => p
+            .Err(e) => {
+                let _ = try std.sys.Net.close(move listener)
+                fail e
+            }
+        }
+        let payload_len: u64 = 450_000
+        let expected = std.bytes.Bytes.with_capacity(payload_len)
+        let i: u64 = 0
+        while i < payload_len {
+            expected.push_byte(((i * 31 + 17) % 251).to_u8())
+            i += 1
+        }
+        let py_code = "import socket,sys; s=socket.create_connection(('127.0.0.1',$port),timeout=10); data=bytearray();\nwhile True:\n c=s.recv(65536)\n if not c: break\n data.extend(c)\ns.close(); ok=len(data)==$payload_len and all(data[i]==(i*31+17)%251 for i in range(0,$payload_len,97)); print(f'{len(data)}:{ok}')"
+        let cmd = std.sys.command("python3")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, py_code)
+        let child_res = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+        let child = match child_res {
+            .Ok(c) => c
+            .Err(e) => {
+                let _ = try std.sys.Net.close(move listener)
+                fail e
+            }
+        }
+        let acc_res = try std.sys.Net.accept(listener)
+        let server_fd = match acc_res {
+            .Ok(f) => f
+            .Err(e) => {
+                let _ = try std.sys.IoChild.close(move child)
+                let _ = try std.sys.Net.close(move listener)
+                fail e
+            }
+        }
+        let _ = try std.sys.Net.set_nonblocking(server_fd, true)
+        send_all_bytes(server_fd, expected)
+        let _ = try std.sys.Net.shutdown_write(server_fd)
+        let _ = try std.sys.Net.close(move server_fd)
+        let _ = try std.sys.Net.close(move listener)
+        let out = std.sys.IoChild.close(move child)?
+        assert out.stdout.trim() == "${payload_len}:True"
+    }
+}

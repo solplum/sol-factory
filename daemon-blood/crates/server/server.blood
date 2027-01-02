@@ -11,11 +11,31 @@ pub fn close_ws_client(move c: WsClient) needs { std.sys.Net } {
     let _ = try std.sys.Net.close(move fd)
 }
 
-pub fn send_ws_text(mut c: WsClient, text: str) needs { std.sys.Net } {
+pub fn send_ws_text(mut c: WsClient, text: str) needs { std.sys.Clock, std.sys.Net } {
     if !c.alive { return }
     let frame = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str(text).view_of(), .None)
-    let res = try std.sys.Net.send(c.fd, frame.view_of())
-    if res is .Err(_) {
+    let sent: u64 = 0
+    let attempts: u64 = 0
+    while sent < frame.len() && attempts < 2000 {
+        let res = try std.sys.Net.send_from(c.fd, frame, sent)
+        match res {
+            .Ok(n) => {
+                sent += n
+                attempts = 0
+            }
+            .Err(ioe) => {
+                let code = http.errno_of(ioe)
+                if code == 35 || code == 11 {
+                    std.time.sleep(std.time.millis(1))
+                    attempts += 1
+                } else {
+                    c.alive = false
+                    return
+                }
+            }
+        }
+    }
+    if sent < frame.len() {
         c.alive = false
     }
 }
@@ -52,12 +72,12 @@ pub fn poll_ws_client(mut c: WsClient, mut st: DaemonState) needs { std.sys.Cloc
                 offset += consumed
                 if frame.opcode == http.WS_OPCODE_CLOSE {
                     let close_frame = http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, [], .None)
-                    let _ = try std.sys.Net.send(c.fd, close_frame.view_of())
+                    send_all_bytes(c.fd, close_frame)
                     c.alive = false
                     break
                 } else if frame.opcode == http.WS_OPCODE_PING {
                     let pong = http.ws_encode_frame(true, http.WS_OPCODE_PONG, frame.payload.view_of(), .None)
-                    let _ = try std.sys.Net.send(c.fd, pong.view_of())
+                    send_all_bytes(c.fd, pong)
                 } else if frame.opcode == http.WS_OPCODE_TEXT {
                     let msg_type = json_str_or(frame.payload.view_of(), "type", "")
                     if msg_type == "ping" {
@@ -119,14 +139,20 @@ fn parse_http_headers(header_text: str) -> (str, str, std.Map<str, str>) {
     (method, target, headers)
 }
 
-fn send_all_bytes(fd: std.os.Fd, data: [u8]) needs { std.sys.Clock, std.sys.Net } {
+fn send_all_bytes(fd: std.os.Fd, data: std.bytes.Bytes) needs { std.sys.Clock, std.sys.Net } {
     let sent: u64 = 0
     let attempts: u64 = 0
     while sent < data.len() && attempts < 2000 {
-        let res = try std.sys.Net.send(fd, data[sent..data.len()])
+        let res = try std.sys.Net.send_from(fd, data, sent)
         match res {
-            .Ok(()) => {
-                sent = data.len()
+            .Ok(n) => {
+                if n == 0 {
+                    std.time.sleep(std.time.millis(1))
+                    attempts += 1
+                } else {
+                    sent += n
+                    attempts = 0
+                }
             }
             .Err(ioe) => {
                 let code = http.errno_of(ioe)
@@ -190,7 +216,7 @@ fn handle_accepted_socket(
         let tx = std.bytes.Bytes.new()
         let resp = json_err(413, "payload_too_large", "Request body exceeds 8 MiB limit")
         http.write_response(mut tx, move resp, date, true, .Full)
-        send_all_bytes(fd, tx.view_of())
+        send_all_bytes(fd, tx)
         let _ = try std.sys.Net.close(move fd)
         return .None
     }
@@ -237,7 +263,7 @@ fn handle_accepted_socket(
         if !check_bearer_auth(path, query, auth_header, st.bearer_token) {
             let unauth = json_err(401, "unauthorized", "Valid Bearer or ?token= required for WebSocket")
             http.write_response(mut tx, move unauth, date, true, .Full)
-            send_all_bytes(fd, tx.view_of())
+            send_all_bytes(fd, tx)
             let _ = try std.sys.Net.close(move fd)
             return .None
         }
@@ -248,7 +274,7 @@ fn handle_accepted_socket(
         if ws_key_opt is .Some(ws_key) {
             let upgraded = http.write_websocket_upgrade(mut tx, ws_key, "", date)
             if upgraded {
-                send_all_bytes(fd, tx.view_of())
+                send_all_bytes(fd, tx)
                 let leftover = std.bytes.Bytes.new()
                 if body_end < full.len() {
                     leftover.push_bytes(full[body_end..full.len()])
@@ -260,7 +286,7 @@ fn handle_accepted_socket(
         }
         let bad = json_err(400, "bad_websocket_upgrade", "Missing Sec-WebSocket-Key")
         http.write_response(mut tx, move bad, date, true, .Full)
-        send_all_bytes(fd, tx.view_of())
+        send_all_bytes(fd, tx)
         let _ = try std.sys.Net.close(move fd)
         return .None
     }
@@ -269,7 +295,7 @@ fn handle_accepted_socket(
     let mode = if method == "HEAD" { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
     let tx = std.bytes.Bytes.new()
     http.write_response(mut tx, move resp, date, true, mode)
-    send_all_bytes(fd, tx.view_of())
+    send_all_bytes(fd, tx)
     let _ = try std.sys.Net.close(move fd)
     .None
 }
