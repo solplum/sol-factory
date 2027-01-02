@@ -41,6 +41,13 @@ pub fn encode_card_v2(mut st: DaemonState, c: domain.Card) -> str needs { std.sy
     splice_json_fields(encode_card(c), extra)
 }
 
+pub fn encode_card_with_default_v2(c: domain.Card) -> str {
+    let meta = domain.default_card_v2_meta(c.id)
+    let extra = ""
+    push_card_v2_fields(mut extra, meta)
+    splice_json_fields(encode_card(c), extra)
+}
+
 pub fn encode_rule_v2(mut st: DaemonState, r: domain.MemoryRule) -> str needs { std.sys.Fs } {
     let meta = db.load_rule_v2_meta(mut st.store, r.id) ?? domain.default_rule_v2_meta(r.id)
     encode_rule_with_v2(r, meta)

@@ -452,6 +452,104 @@ pub fn close_store(move store: FactoryStore) needs { std.sys.Fs } {
     bsqlite.Database.close(move store.db)
 }
 
+pub fn begin_immediate(mut store: FactoryStore) -> bool needs { std.sys.Fs } fails { DbError } {
+    if store.db.is_in_transaction() {
+        return false
+    }
+    let _ = store.db.exec("BEGIN IMMEDIATE") catch { e => fail map_bsqlite_err(e) }
+    true
+}
+
+pub fn commit_if_started(mut store: FactoryStore, started: bool) needs { std.sys.Fs } fails { DbError } {
+    if started && store.db.is_in_transaction() {
+        let _ = store.db.exec("COMMIT") catch { e => fail map_bsqlite_err(e) }
+    }
+}
+
+pub fn rollback_if_started(mut store: FactoryStore, started: bool) needs { std.sys.Fs } {
+    if started && store.db.is_in_transaction() {
+        let _ = try store.db.exec("ROLLBACK")
+    }
+}
+
+fn finish_stmt(move st: bsqlite.Statement, mut db: bsqlite.Database) -> Option<DbError> needs { std.sys.Fs } {
+    match st.finish(mut db) {
+        .Closed => .None
+        .Failed(e) => .Some(map_bsqlite_err(e))
+        .WrongOwner(still) => {
+            match bsqlite.Statement.release_closed(move still) {
+                .None => .Some(DbError { message: "SQLite statement wrong owner" })
+                .Some(live) => finish_stmt(move live, mut db)
+            }
+        }
+    }
+}
+
+pub fn insert_cards_batch(mut store: FactoryStore, cards: [domain.Card]) needs { std.sys.Fs } fails { DbError } {
+    if cards.is_empty() {
+        return
+    }
+    let started = begin_immediate(mut store)?
+    let sql = "INSERT INTO cards (id, factory_id, repo_id, seq_number, title, description, column_state, assigned_role, worktree_path, branch_name, sandbox_mode, snapshot_path, external_changes, sub_repo_commits, risk_level, risk_reasons, retry_count, base_sha, merge_sha, pr_url, gatekeeper_status, gatekeeper_notes, explicit_human_approved, reverted, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26) ON CONFLICT(id) DO UPDATE SET factory_id=excluded.factory_id, repo_id=excluded.repo_id, seq_number=excluded.seq_number, title=excluded.title, description=excluded.description, column_state=excluded.column_state, assigned_role=excluded.assigned_role, worktree_path=excluded.worktree_path, branch_name=excluded.branch_name, sandbox_mode=excluded.sandbox_mode, snapshot_path=excluded.snapshot_path, external_changes=excluded.external_changes, sub_repo_commits=excluded.sub_repo_commits, risk_level=excluded.risk_level, risk_reasons=excluded.risk_reasons, retry_count=excluded.retry_count, base_sha=excluded.base_sha, merge_sha=excluded.merge_sha, pr_url=excluded.pr_url, gatekeeper_status=excluded.gatekeeper_status, gatekeeper_notes=excluded.gatekeeper_notes, explicit_human_approved=excluded.explicit_human_approved, reverted=excluded.reverted, created_at=excluded.created_at, updated_at=excluded.updated_at"
+    let stmt = store.db.prepare(sql) catch {
+        e => {
+            rollback_if_started(mut store, started)
+            fail map_bsqlite_err(e)
+        }
+    }
+    let first_err: Option<DbError> = .None
+    for c in cards {
+        let gk: bsqlite.OwnedVal = match c.gatekeeper_status {
+            .Some(s) => val_text(domain.gatekeeper_status_to_wire(s))
+            .None => bsqlite.OwnedVal.Null
+        }
+        let step_res = try {
+            stmt.bind(1u32, val_text(c.id))?
+            stmt.bind(2u32, val_text(c.factory_id))?
+            stmt.bind(3u32, val_text(c.repo_id))?
+            stmt.bind(4u32, .Int(c.seq_number.to_i64()))?
+            stmt.bind(5u32, val_text(c.title))?
+            stmt.bind(6u32, val_text(c.description))?
+            stmt.bind(7u32, val_text(domain.column_state_to_wire(c.column_state)))?
+            stmt.bind(8u32, val_opt_text(c.assigned_role))?
+            stmt.bind(9u32, val_opt_text(c.worktree_path))?
+            stmt.bind(10u32, val_opt_text(c.branch_name))?
+            stmt.bind(11u32, val_opt_text(c.sandbox_mode))?
+            stmt.bind(12u32, val_opt_text(c.snapshot_path))?
+            stmt.bind(13u32, val_text(encode_external_changes(c.external_changes.view_of())))?
+            stmt.bind(14u32, val_text(encode_sub_repo_commits(c.sub_repo_commits.view_of())))?
+            stmt.bind(15u32, val_text(domain.risk_level_to_wire(c.risk_level)))?
+            stmt.bind(16u32, val_text(encode_str_list(c.risk_reasons.view_of())))?
+            stmt.bind(17u32, .Int(c.retry_count.to_i64()))?
+            stmt.bind(18u32, val_opt_text(c.base_sha))?
+            stmt.bind(19u32, val_opt_text(c.merge_sha))?
+            stmt.bind(20u32, val_opt_text(c.pr_url))?
+            stmt.bind(21u32, gk)?
+            stmt.bind(22u32, val_opt_text(c.gatekeeper_notes))?
+            stmt.bind(23u32, val_bool(c.explicit_human_approved))?
+            stmt.bind(24u32, val_bool(c.reverted))?
+            stmt.bind(25u32, .Int(c.created_at))?
+            stmt.bind(26u32, .Int(c.updated_at))?
+            let _ = stmt.step(mut store.db)?
+            stmt.reset(mut store.db)?
+        }
+        if step_res is .Err(e) {
+            first_err = .Some(map_bsqlite_err(e))
+            break
+        }
+    }
+    if finish_stmt(move stmt, mut store.db) is .Some(fe) {
+        if first_err.is_none() {
+            first_err = .Some(fe)
+        }
+    }
+    if first_err is .Some(err) {
+        rollback_if_started(mut store, started)
+        fail err
+    }
+    commit_if_started(mut store, started)?
+}
+
 pub fn recover_orphaned_runs(mut store: FactoryStore, now_ms: i64) -> u64 needs { std.sys.Fs } fails { DbError } {
     let rows = store.db.query(
         "SELECT id FROM agent_runs WHERE status IN ('starting', 'running')",

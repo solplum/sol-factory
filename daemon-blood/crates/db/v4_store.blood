@@ -80,29 +80,37 @@ pub fn upsert_merge_train_item(mut store: FactoryStore, item: domain.MergeTrainI
 }
 
 pub fn upsert_merge_train_batch(mut store: FactoryStore, b: domain.MergeTrainBatch) needs { std.sys.Fs } fails { DbError } {
-    let _ = store.db.exec_params(
-        "INSERT INTO merge_train_batches (id, factory_id, repo_id, sandbox_mode, sandbox_path, snapshot_path, target_branch, status, night_shift, verified_count, evicted_count, landed_count, created_at, updated_at, landed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) ON CONFLICT(id) DO UPDATE SET factory_id=excluded.factory_id, repo_id=excluded.repo_id, sandbox_mode=excluded.sandbox_mode, sandbox_path=excluded.sandbox_path, snapshot_path=excluded.snapshot_path, target_branch=excluded.target_branch, status=excluded.status, night_shift=excluded.night_shift, verified_count=excluded.verified_count, evicted_count=excluded.evicted_count, landed_count=excluded.landed_count, created_at=excluded.created_at, updated_at=excluded.updated_at, landed_at=excluded.landed_at",
-        [
-            val_text(b.id),
-            val_text(b.factory_id),
-            val_text(b.repo_id),
-            val_text(b.sandbox_mode),
-            val_opt_text(b.sandbox_path),
-            val_opt_text(b.snapshot_path),
-            val_text(b.target_branch),
-            val_text(domain.merge_train_batch_status_to_wire(b.status)),
-            val_bool(b.night_shift),
-            .Int(b.verified_count.to_i64()),
-            .Int(b.evicted_count.to_i64()),
-            .Int(b.landed_count.to_i64()),
-            .Int(b.created_at),
-            .Int(b.updated_at),
-            val_opt_i64(b.landed_at),
-        ],
-    ) catch { e => fail v4_map_err(e) }
-    for item in b.items {
-        upsert_merge_train_item(mut store, item)?
+    let started = begin_immediate(mut store)?
+    let res = try {
+        let _ = store.db.exec_params(
+            "INSERT INTO merge_train_batches (id, factory_id, repo_id, sandbox_mode, sandbox_path, snapshot_path, target_branch, status, night_shift, verified_count, evicted_count, landed_count, created_at, updated_at, landed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) ON CONFLICT(id) DO UPDATE SET factory_id=excluded.factory_id, repo_id=excluded.repo_id, sandbox_mode=excluded.sandbox_mode, sandbox_path=excluded.sandbox_path, snapshot_path=excluded.snapshot_path, target_branch=excluded.target_branch, status=excluded.status, night_shift=excluded.night_shift, verified_count=excluded.verified_count, evicted_count=excluded.evicted_count, landed_count=excluded.landed_count, created_at=excluded.created_at, updated_at=excluded.updated_at, landed_at=excluded.landed_at",
+            [
+                val_text(b.id),
+                val_text(b.factory_id),
+                val_text(b.repo_id),
+                val_text(b.sandbox_mode),
+                val_opt_text(b.sandbox_path),
+                val_opt_text(b.snapshot_path),
+                val_text(b.target_branch),
+                val_text(domain.merge_train_batch_status_to_wire(b.status)),
+                val_bool(b.night_shift),
+                .Int(b.verified_count.to_i64()),
+                .Int(b.evicted_count.to_i64()),
+                .Int(b.landed_count.to_i64()),
+                .Int(b.created_at),
+                .Int(b.updated_at),
+                val_opt_i64(b.landed_at),
+            ],
+        ) catch { e => fail v4_map_err(e) }
+        for item in b.items {
+            upsert_merge_train_item(mut store, item)?
+        }
     }
+    if res is .Err(err) {
+        rollback_if_started(mut store, started)
+        fail err
+    }
+    commit_if_started(mut store, started)?
 }
 
 priv fn read_merge_train_item_row(rows: bsqlite.RowSet, i: u64) -> domain.MergeTrainItem {

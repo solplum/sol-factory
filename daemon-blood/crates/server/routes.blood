@@ -620,6 +620,7 @@ fn handle_approve_all(mut st: DaemonState, factory_id: Option<str>) -> http.Resp
     let part = domain.partition_approve_all(cards.view_of())
     let approved_ids: Vec<str> = []
     let skipped_redline_ids = part.skipped_redline_ids
+    let tx_started = db.begin_immediate(mut st.store) ?? false
     for id in part.approved_ids {
         if !check_card_judge_eligible_for_bulk(mut st, id) {
             skipped_redline_ids.push(id.clone())
@@ -634,6 +635,7 @@ fn handle_approve_all(mut st: DaemonState, factory_id: Option<str>) -> http.Resp
             }
         }
     }
+    let _c = try db.commit_if_started(mut st.store, tx_started)
     json_ok("{\"approvedIds\":${j_str_array(approved_ids.view_of())},\"skippedRedlineIds\":${j_str_array(skipped_redline_ids.view_of())}}")
 }
 
@@ -902,17 +904,22 @@ pub fn dispatch_http(
                 delivery_policy: domain.DeliveryPolicy { target_branch, auto_commit, auto_push, open_pr },
                 created_at: now_ms(),
             }
-            let save_res = try db.upsert_repo(mut st.store, repo)
-            if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
-            persist_repo_boundary_from_body(mut st, repo.id, body)
             let stack_fp = scan_repo_stack_fingerprint(repo.root_path)
             let v_scope = prover.resolve_verifier_storage_scope(repo.root_path)
+            let tx_started = db.begin_immediate(mut st.store) ?? false
+            let save_res = try db.upsert_repo(mut st.store, repo)
+            if save_res is .Err(e) {
+                db.rollback_if_started(mut st.store, tx_started)
+                return json_err(500, "db_error", e.message)
+            }
+            persist_repo_boundary_from_body(mut st, repo.id, body)
             let _ = try db.save_repo_v4_meta(mut st.store, domain.RepoV4Meta {
                 repo_id: repo.id.clone(),
                 stack_fingerprint: stack_fp,
                 verifier_storage_scope: v_scope,
             })
             record_audit(mut st, "repo", repo.id, "created", "human", "Registered repo ${repo.name} (${repo.root_path})")
+            let _c = try db.commit_if_started(mut st.store, tx_started)
             return json_ok(encode_repo_v2(mut st, repo))
         }
         if method == "PATCH" && segs.len() == 3 {
@@ -1037,9 +1044,14 @@ pub fn dispatch_http(
                 active_activity: "Ready to start",
                 created_at: now_ms(),
             }
+            let tx_started = db.begin_immediate(mut st.store) ?? false
             let save_res = try db.upsert_factory(mut st.store, f)
-            if save_res is .Err(e) { return json_err(500, "db_error", e.message) }
+            if save_res is .Err(e) {
+                db.rollback_if_started(mut st.store, tx_started)
+                return json_err(500, "db_error", e.message)
+            }
             persist_factory_v2_from_body(mut st, f.id, body)
+            let _c = try db.commit_if_started(mut st.store, tx_started)
             emit_ws(mut st, "factory.metrics", "{\"factoryId\":${j_str(f.id)},\"status\":\"idle\"}")
             return json_ok(encode_factory_v2(mut st, f))
         }
@@ -1183,14 +1195,19 @@ pub fn dispatch_http(
                             created_at: now,
                             updated_at: now,
                         }
+                        let tx_started = db.begin_immediate(mut st.store) ?? false
                         let _ = try db.upsert_card(mut st.store, card)
                         persist_new_card_v2_meta(mut st, fid, card, body)
                         persist_card_v3_from_create_body(mut st, f, card.id, body, locale) catch {
-                            e => return json_err(500, "db_error", e.message)
+                            e => {
+                                db.rollback_if_started(mut st.store, tx_started)
+                                return json_err(500, "db_error", e.message)
+                            }
                         }
                         let init_acs = json_str_vec(body, "acceptanceCriteria") ?? []
                         let _ = ensure_default_card_judge_report(mut st, card, init_acs.view_of())
                         record_audit(mut st, "card", card.id, "created", "human", title)
+                        let _c = try db.commit_if_started(mut st.store, tx_started)
                         let card_json = encode_card_v3(mut st, card, locale)
                         emit_ws(mut st, "card.created", card_json)
                         return json_ok(card_json)
@@ -1282,10 +1299,13 @@ pub fn dispatch_http(
                     updated.gatekeeper_status = .Some(gk_st)
                     updated.gatekeeper_notes = .Some(gk_notes)
                 }
+                let tx_started = db.begin_immediate(mut st.store) ?? false
                 let _ = try db.upsert_card(mut st.store, updated)
                 if update_card_v2_from_body(mut st, updated, body) is .Some(v2_err) {
+                    db.rollback_if_started(mut st.store, tx_started)
                     return v2_err
                 }
+                let _c = try db.commit_if_started(mut st.store, tx_started)
                 let updated_json = encode_card_v3(mut st, updated, resolve_locale(query, body))
                 if new_col != c.column_state {
                     emit_ws(mut st, "card.moved", "{\"cardId\":${j_str(cid)},\"from\":${j_str(domain.column_state_to_wire(c.column_state))},\"to\":${j_str(domain.column_state_to_wire(new_col))}}")
@@ -1626,17 +1646,16 @@ pub fn dispatch_http(
         } else {
             return json_err(404, "not_found", "Unknown intake endpoint")
         }
-        let created_json = "["
-        let first = true
-        let count: u64 = 0
+        let base_seq = db.next_card_seq(mut st.store, factory_id) ?? 1
+        let now = now_ms()
+        let batch_cards: Vec<domain.Card> = []
+        let offset: u64 = 0
         for d in drafts {
-            let seq = db.next_card_seq(mut st.store, factory_id) ?? 1
-            let now = now_ms()
-            let card = domain.Card {
+            batch_cards.push(domain.Card {
                 id: next_id(mut st, "card"),
                 factory_id: factory_id.clone(),
                 repo_id: repo_id.clone(),
-                seq_number: seq,
+                seq_number: base_seq + offset,
                 title: d.title.clone(),
                 description: d.description.clone(),
                 column_state: .Planned,
@@ -1659,9 +1678,17 @@ pub fn dispatch_http(
                 reverted: false,
                 created_at: now,
                 updated_at: now,
-            }
-            let _ = try db.upsert_card(mut st.store, card)
-            let card_json = encode_card_v2(mut st, card)
+            })
+            offset += 1
+        }
+        db.insert_cards_batch(mut st.store, batch_cards.view_of()) catch {
+            e => return json_err(500, "db_error", e.message)
+        }
+        let created_json = "["
+        let first = true
+        let count: u64 = 0
+        for card in batch_cards {
+            let card_json = encode_card_with_default_v2(card)
             emit_ws(mut st, "card.created", card_json)
             if !first { created_json.push(",") }
             created_json.push(card_json)

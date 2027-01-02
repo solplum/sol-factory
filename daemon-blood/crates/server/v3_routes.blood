@@ -718,6 +718,7 @@ pub fn try_dispatch_v3(
 
             let created_cards: Vec<domain.Card> = []
             let created_ids: Vec<str> = []
+            let tx_started = db.begin_immediate(mut st.store) ?? false
 
             if !drafts_to_queue.is_empty() {
                 for d in drafts_to_queue {
@@ -743,7 +744,10 @@ pub fn try_dispatch_v3(
                         rigor,
                         locale,
                     ) catch {
-                        e => return .Some(json_err(500, "db_error", e.message))
+                        e => {
+                            db.rollback_if_started(mut st.store, tx_started)
+                            return .Some(json_err(500, "db_error", e.message))
+                        }
                     }
                     created_ids.push(c.id.clone())
                     created_cards.push(c)
@@ -827,7 +831,10 @@ pub fn try_dispatch_v3(
                     rigor,
                     locale,
                 ) catch {
-                    e => return .Some(json_err(500, "db_error", e.message))
+                    e => {
+                        db.rollback_if_started(mut st.store, tx_started)
+                        return .Some(json_err(500, "db_error", e.message))
+                    }
                 }
                 created_ids.push(c.id.clone())
                 created_cards.push(c)
@@ -857,6 +864,12 @@ pub fn try_dispatch_v3(
                 ts: now_ms(),
             }
             db.insert_lead_chat_turn(mut st.store, sys_turn) catch {
+                e => {
+                    db.rollback_if_started(mut st.store, tx_started)
+                    return .Some(json_err(500, "db_error", e.message))
+                }
+            }
+            db.commit_if_started(mut st.store, tx_started) catch {
                 e => return .Some(json_err(500, "db_error", e.message))
             }
             emit_ws(mut st, "lead.chat_turn", "{\"factoryId\":${j_str(fid)},\"turn\":${encode_lead_chat_turn(sys_turn)}}")
