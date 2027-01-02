@@ -167,45 +167,161 @@ fn send_all_bytes(fd: std.os.Fd, data: std.bytes.Bytes) needs { std.sys.Clock, s
     }
 }
 
-fn handle_accepted_socket(
-    move fd: std.os.Fd,
-    mut st: DaemonState,
-    date: [u8],
-) -> Option<WsClient> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } {
-    let _ = try std.sys.Net.set_nonblocking(fd, true)
-    let buf = std.bytes.Bytes.with_capacity(4096)
-    let head_end_opt: Option<u64> = .None
-    let tries: u64 = 0
-    while head_end_opt.is_none() && tries < 200 {
-        let r = try std.sys.Net.recv_upto(fd, mut buf, 16384)
-        match r {
+linear struct Conn {
+    id: u64
+    fd: std.os.Fd
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    tx_pos: u64
+    is_ws: bool
+    alive: bool
+    close_after_tx: bool
+    want_write: bool
+}
+
+fn close_conn(move c: Conn) needs { std.sys.Net } {
+    let Conn { fd, .. } = move c
+    let _ = try std.sys.Net.close(move fd)
+}
+
+fn enqueue_ws_frame(mut c: Conn, opcode: u8, payload: [u8]) {
+    let frame = http.ws_encode_frame(true, opcode, payload, .None)
+    c.tx.push_bytes(frame.view_of())
+}
+
+fn flush_conn_tx(mut c: Conn) needs { std.sys.Net } {
+    while c.alive && c.tx_pos < c.tx.len() {
+        let res = try std.sys.Net.send_from(c.fd, c.tx, c.tx_pos)
+        match res {
             .Ok(n) => {
                 if n == 0 {
-                    let _ = try std.sys.Net.close(move fd)
-                    return .None
+                    break
                 }
-                head_end_opt = find_header_end(buf.view_of())
+                c.tx_pos += n
             }
             .Err(ioe) => {
                 let code = http.errno_of(ioe)
                 if code == 35 || code == 11 {
-                    std.time.sleep(std.time.millis(2))
-                    tries += 1
-                } else {
-                    let _ = try std.sys.Net.close(move fd)
-                    return .None
+                    break
+                }
+                c.alive = false
+                return
+            }
+        }
+    }
+    if c.tx_pos >= c.tx.len() {
+        c.tx.clear()
+        c.tx_pos = 0
+        if c.close_after_tx {
+            c.alive = false
+        }
+    }
+}
+
+fn sync_conn_interest(mut poller: std.sys.Poller, mut c: Conn) needs { std.sys.Poll } {
+    if !c.alive {
+        return
+    }
+    let need_write = c.tx_pos < c.tx.len()
+    if need_write != c.want_write {
+        let interest = if need_write {
+            std.sys.Interest.of(.Readable).with(.Writable)
+        } else {
+            std.sys.Interest.of(.Readable)
+        }
+        let _ = try std.sys.Poll.modify_fd(mut poller, c.fd.borrow(), std.sys.Token { raw: c.id }, interest)
+        c.want_write = need_write
+    }
+}
+
+fn read_conn_rx(mut c: Conn) needs { std.sys.Net } {
+    let total_read: u64 = 0
+    while c.alive && total_read < 1_048_576 {
+        let res = try std.sys.Net.recv_upto(c.fd, mut c.rx, 65536)
+        match res {
+            .Ok(n) => {
+                if n == 0 {
+                    c.alive = false
+                    return
+                }
+                total_read += n
+            }
+            .Err(ioe) => {
+                let code = http.errno_of(ioe)
+                if code == 35 || code == 11 {
+                    return
+                }
+                c.alive = false
+                return
+            }
+        }
+    }
+}
+
+fn process_ws_conn_rx(mut c: Conn, mut st: DaemonState) needs { std.sys.Clock } {
+    if !c.alive || c.rx.is_empty() { return }
+    let offset: u64 = 0
+    while offset < c.rx.len() {
+        let view_slice = c.rx.view_of()
+        let rem = view_slice[offset..view_slice.len()]
+        match http.ws_decode_frame(rem, 1_048_576) {
+            .Incomplete => break
+            .Malformed | .TooLarge { .. } => {
+                c.alive = false
+                break
+            }
+            .Frame { frame, consumed } => {
+                offset += consumed
+                if frame.opcode == http.WS_OPCODE_CLOSE {
+                    enqueue_ws_frame(mut c, http.WS_OPCODE_CLOSE, [])
+                    c.close_after_tx = true
+                    break
+                } else if frame.opcode == http.WS_OPCODE_PING {
+                    enqueue_ws_frame(mut c, http.WS_OPCODE_PONG, frame.payload.view_of())
+                } else if frame.opcode == http.WS_OPCODE_TEXT {
+                    let msg_type = json_str_or(frame.payload.view_of(), "type", "")
+                    if msg_type == "ping" {
+                        let pong_txt = "{\"type\":\"pong\",\"ts\":${now_ms()}}"
+                        enqueue_ws_frame(mut c, http.WS_OPCODE_TEXT, std.bytes.of_str(pong_txt).view_of())
+                    } else if msg_type == "pty.input" {
+                        let rid = json_str_or(frame.payload.view_of(), "runId", "")
+                        let data = json_str_or(frame.payload.view_of(), "data", "")
+                        if !rid.is_empty() && !data.is_empty() {
+                            append_run_log(mut st, rid, data)
+                        }
+                    }
                 }
             }
         }
     }
-    let head_end = match head_end_opt {
-        .Some(he) => he
-        .None => {
-            let _ = try std.sys.Net.close(move fd)
-            return .None
+    if offset > 0 {
+        let keep = std.bytes.Bytes.new()
+        let full = c.rx.view_of()
+        if offset < full.len() {
+            keep.push_bytes(full[offset..full.len()])
         }
+        c.rx = keep
     }
-    let head_bytes = buf.view_of()[0..head_end]
+}
+
+fn process_http_conn_rx(
+    mut c: Conn,
+    mut st: DaemonState,
+    date: [u8],
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !c.alive || c.close_after_tx || c.tx_pos < c.tx.len() {
+        return
+    }
+    let head_end_opt = find_header_end(c.rx.view_of())
+    let .Some(head_end) = head_end_opt else {
+        if c.rx.len() > 65536 {
+            let resp = json_err(431, "headers_too_large", "Request headers exceed limit")
+            http.write_response(mut c.tx, move resp, date, true, .Full)
+            c.close_after_tx = true
+        }
+        return
+    }
+    let head_bytes = c.rx.view_of()[0..head_end]
     let head_str = std.text.from_utf8_slice(head_bytes) ?? ""
     let (method, target, headers) = parse_http_headers(head_str)
     let content_len: u64 = match headers.get_view("content-length") {
@@ -213,36 +329,17 @@ fn handle_accepted_socket(
         .None => 0
     }
     if content_len > 8_388_608 {
-        let tx = std.bytes.Bytes.new()
         let resp = json_err(413, "payload_too_large", "Request body exceeds 8 MiB limit")
-        http.write_response(mut tx, move resp, date, true, .Full)
-        send_all_bytes(fd, tx)
-        let _ = try std.sys.Net.close(move fd)
-        return .None
+        http.write_response(mut c.tx, move resp, date, true, .Full)
+        c.close_after_tx = true
+        return
     }
-    let body_tries: u64 = 0
-    while buf.len() < head_end + content_len && body_tries < 500 {
-        let r = try std.sys.Net.recv_upto(fd, mut buf, 65536)
-        match r {
-            .Ok(n) => {
-                if n == 0 { break }
-            }
-            .Err(ioe) => {
-                let code = http.errno_of(ioe)
-                if code == 35 || code == 11 {
-                    std.time.sleep(std.time.millis(2))
-                    body_tries += 1
-                } else {
-                    break
-                }
-            }
-        }
+    let req_end = head_end + content_len
+    if c.rx.len() < req_end {
+        return
     }
-    let full = buf.view_of()
-    let body_end = head_end + content_len
-    if body_end > full.len() { body_end = full.len() }
-    let body_slice = full[head_end..body_end]
-
+    let full = c.rx.view_of()
+    let body_slice = full[head_end..req_end]
     let auth_header: Option<str> = match headers.get_view("authorization") {
         .Some(v) => .Some(v.to_owned())
         .None => .None
@@ -257,47 +354,41 @@ fn handle_accepted_socket(
         .None => false
     }
 
-    // Real RFC 6455 WebSocket Upgrade on GET /v1/ws?token=<token>
     if method == "GET" && path == "/v1/ws" && is_ws_upgrade {
-        let tx = std.bytes.Bytes.new()
         if !check_bearer_auth(path, query, auth_header, st.bearer_token) {
             let unauth = json_err(401, "unauthorized", "Valid Bearer or ?token= required for WebSocket")
-            http.write_response(mut tx, move unauth, date, true, .Full)
-            send_all_bytes(fd, tx)
-            let _ = try std.sys.Net.close(move fd)
-            return .None
+            http.write_response(mut c.tx, move unauth, date, true, .Full)
+            c.close_after_tx = true
+            return
         }
         let ws_key_opt: Option<str> = match headers.get_view("sec-websocket-key") {
             .Some(v) => .Some(v.to_owned())
             .None => .None
         }
         if ws_key_opt is .Some(ws_key) {
-            let upgraded = http.write_websocket_upgrade(mut tx, ws_key, "", date)
+            let upgraded = http.write_websocket_upgrade(mut c.tx, ws_key, "", date)
             if upgraded {
-                send_all_bytes(fd, tx)
                 let leftover = std.bytes.Bytes.new()
-                if body_end < full.len() {
-                    leftover.push_bytes(full[body_end..full.len()])
+                if req_end < full.len() {
+                    leftover.push_bytes(full[req_end..full.len()])
                 }
-                let client = WsClient { fd, rx: leftover, alive: true }
-                send_ws_text(mut client, encode_ws_envelope(st.ws_seq, now_ms(), "factory.metrics", "{\"ready\":true}"))
-                return .Some(client)
+                c.rx = leftover
+                c.is_ws = true
+                let ready_env = encode_ws_envelope(st.ws_seq, now_ms(), "factory.metrics", "{\"ready\":true}")
+                enqueue_ws_frame(mut c, http.WS_OPCODE_TEXT, std.bytes.of_str(ready_env).view_of())
+                return
             }
         }
         let bad = json_err(400, "bad_websocket_upgrade", "Missing Sec-WebSocket-Key")
-        http.write_response(mut tx, move bad, date, true, .Full)
-        send_all_bytes(fd, tx)
-        let _ = try std.sys.Net.close(move fd)
-        return .None
+        http.write_response(mut c.tx, move bad, date, true, .Full)
+        c.close_after_tx = true
+        return
     }
 
     let resp = dispatch_http(mut st, method, target, body_slice, auth_header, range_header)
     let mode = if method == "HEAD" { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
-    let tx = std.bytes.Bytes.new()
-    http.write_response(mut tx, move resp, date, true, mode)
-    send_all_bytes(fd, tx)
-    let _ = try std.sys.Net.close(move fd)
-    .None
+    http.write_response(mut c.tx, move resp, date, true, mode)
+    c.close_after_tx = true
 }
 
 pub fn run_daemon_server(
@@ -305,7 +396,7 @@ pub fn run_daemon_server(
     requested_port: u16,
     data_dir: str,
     bearer_token: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, db.DbError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, db.DbError } {
     std.sys.Fs.make_dir_all(data_dir)?
     let db_path = std.path.join(data_dir, "factory.db")
     let store = db.open_file(db_path)?
@@ -329,8 +420,27 @@ pub fn run_daemon_server(
         }
     }
     let _ = try std.sys.Net.set_nonblocking(listener, true)
+    let poller_res = try std.sys.Poll.open()
+    let poller = match poller_res {
+        .Ok(p) => p
+        .Err(e) => {
+            let _ = try std.sys.Net.close(move listener)
+            close_daemon_state(move st)
+            fail e
+        }
+    }
+    let reg_res = try std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))
+    if reg_res is .Err(e) {
+        let _ = try std.sys.Poll.close(mut poller)
+        let _ = try std.sys.Net.close(move listener)
+        close_daemon_state(move st)
+        fail e
+    }
+
     let date_cache = http.DateCache.new()
-    let ws_clients: Vec<WsClient> = Vec.new_linear()
+    let conns: Vec<Conn> = Vec.new_linear()
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(128)
+    let next_conn_id: u64 = 1
 
     // Trigger non-blocking detached `agy models` refresh on startup if cache is missing/stale.
     let _startup_refresh = dispatch_v4_pillar_c(mut st, "POST", ["v1", "engines", "refresh-models"], "", [])
@@ -339,29 +449,129 @@ pub fn run_daemon_server(
     let ready_line = "{\"ready\":true,\"host\":${j_str(host)},\"port\":$actual_port,\"protocolVersion\":\"1.0\",\"pid\":${st.pid}}\n"
     let wr_res = try std.sys.Stdio.write_out(std.bytes.of_str(ready_line).view_of())
     if wr_res is .Err(e) {
+        conns.drain_with() { move c => close_conn(move c) }
+        let _ = try std.sys.Poll.close(mut poller)
         let _ = try std.sys.Net.close(move listener)
         close_daemon_state(move st)
-        ws_clients.drain_with() { move c => close_ws_client(move c) }
         fail e
     }
 
     let last_models_poll_ms: i64 = now_ms()
     let last_weave_poll_ms: i64 = last_models_poll_ms
     while true {
+        let tick_start = now_ms()
+        let next_models_ms = (last_models_poll_ms + 500) - tick_start
+        let wait_ms = if next_models_ms < 0 { 0 } else if next_models_ms > 500 { 500 } else { next_models_ms }
+        let timeout_ns: Option<u64> = if !st.ws_outbox.is_empty() { .Some(0) } else { .Some(wait_ms.to_u64() * 1_000_000) }
+
+        let _ = try std.sys.Poll.wait(mut poller, mut events, timeout_ns)
         let now = date_cache.now()
-        let accepted_any = false
-        while true {
-            let acc_res = try std.sys.Net.accept_nonblocking(listener)
-            match acc_res {
-                .Ok(conn_fd) => {
-                    accepted_any = true
-                    if handle_accepted_socket(move conn_fd, mut st, now.date) is .Some(ws) {
-                        ws_clients.push_linear(move ws)
-                    }
-                }
-                .Err(_) => break
+
+        let accept_ready = false
+        let ready_flags: std.Map<u64, u8> = std.Map.new()
+        for ev in events {
+            let tok = ev.token.raw
+            if tok == 0 {
+                accept_ready = true
+            } else {
+                let bits: u8 = ready_flags.lookup(tok) ?? 0
+                if ev.readable || ev.hangup || ev.error { bits = bits | 1 }
+                if ev.writable || ev.error { bits = bits | 2 }
+                if ev.hangup || ev.error { bits = bits | 4 }
+                ready_flags.insert(tok, bits)
             }
         }
+
+        if accept_ready {
+            while true {
+                let acc_res = try std.sys.Net.accept_nonblocking(listener)
+                match acc_res {
+                    .Ok(conn_fd) => {
+                        let _ = try std.sys.Net.set_nonblocking(conn_fd, true)
+                        let cid = next_conn_id
+                        next_conn_id += 1
+                        let c = Conn {
+                            id: cid,
+                            fd: conn_fd,
+                            rx: std.bytes.Bytes.with_capacity(4096),
+                            tx: std.bytes.Bytes.new(),
+                            tx_pos: 0,
+                            is_ws: false,
+                            alive: true,
+                            close_after_tx: false,
+                            want_write: false,
+                        }
+                        let creg = try std.sys.Poll.register_fd(mut poller, c.fd.borrow(), std.sys.Token { raw: cid }, std.sys.Interest.of(.Readable))
+                        if creg is .Ok(()) {
+                            read_conn_rx(mut c)
+                            process_http_conn_rx(mut c, mut st, now.date)
+                            flush_conn_tx(mut c)
+                            if c.alive {
+                                sync_conn_interest(mut poller, mut c)
+                                conns.push_linear(move c)
+                            } else {
+                                let _ = try std.sys.Poll.deregister_fd(mut poller, c.fd.borrow())
+                                close_conn(move c)
+                            }
+                        } else {
+                            close_conn(move c)
+                        }
+                    }
+                    .Err(_) => break
+                }
+            }
+        }
+
+        let kept: Vec<Conn> = Vec.new_linear()
+        while conns.len() > 0 {
+            if (try conns.pop_linear()) is .Ok(c) {
+                let flags: u8 = ready_flags.lookup(c.id) ?? 0
+                if (flags & 1) != 0 {
+                    read_conn_rx(mut c)
+                }
+                if c.is_ws {
+                    process_ws_conn_rx(mut c, mut st)
+                } else {
+                    process_http_conn_rx(mut c, mut st, now.date)
+                }
+                if c.tx_pos < c.tx.len() {
+                    flush_conn_tx(mut c)
+                }
+                if c.alive && c.is_ws && c.rx.len() > 0 && (flags & 1) != 0 {
+                    process_ws_conn_rx(mut c, mut st)
+                }
+                if (flags & 4) != 0 && c.tx_pos >= c.tx.len() && c.rx.is_empty() {
+                    c.alive = false
+                }
+                if c.alive {
+                    kept.push_linear(move c)
+                } else {
+                    let _ = try std.sys.Poll.deregister_fd(mut poller, c.fd.borrow())
+                    close_conn(move c)
+                }
+            }
+        }
+
+        // Flush any outbox events generated during THIS turn immediately (zero extra tick delay!).
+        let outbox = std.mem.take(mut st.ws_outbox)
+        while kept.len() > 0 {
+            if (try kept.pop_linear()) is .Ok(c) {
+                if !outbox.is_empty() && c.is_ws && c.alive {
+                    for env in outbox {
+                        enqueue_ws_frame(mut c, http.WS_OPCODE_TEXT, std.bytes.of_str(env).view_of())
+                    }
+                    flush_conn_tx(mut c)
+                }
+                if c.alive {
+                    sync_conn_interest(mut poller, mut c)
+                    conns.push_linear(move c)
+                } else {
+                    let _ = try std.sys.Poll.deregister_fd(mut poller, c.fd.borrow())
+                    close_conn(move c)
+                }
+            }
+        }
+        kept.drain_with() { move c => close_conn(move c) }
 
         let tick_ms = now_ms()
         if tick_ms - last_models_poll_ms >= 500 {
@@ -372,31 +582,9 @@ pub fn run_daemon_server(
             last_weave_poll_ms = tick_ms
             let _ = tick_auto_memory_weave(mut st, tick_ms)
         }
-
-        // Poll connected WebSocket clients & flush any queued broadcast envelopes.
-        let outbox = std.mem.take(mut st.ws_outbox)
-        let kept: Vec<WsClient> = Vec.new_linear()
-        while ws_clients.len() > 0 {
-            if (try ws_clients.pop_linear()) is .Ok(c) {
-                poll_ws_client(mut c, mut st)
-                for env in outbox {
-                    send_ws_text(mut c, env)
-                }
-                if c.alive {
-                    kept.push_linear(move c)
-                } else {
-                    close_ws_client(move c)
-                }
-            }
-        }
-        ws_clients.drain_with() { move c => close_ws_client(move c) }
-        ws_clients = kept
-
-        if !accepted_any {
-            std.time.sleep(std.time.millis(10))
-        }
     }
-    ws_clients.drain_with() { move c => close_ws_client(move c) }
+    conns.drain_with() { move c => close_conn(move c) }
+    let _ = try std.sys.Poll.close(mut poller)
     let _ = try std.sys.Net.close(move listener)
     close_daemon_state(move st)
 }
