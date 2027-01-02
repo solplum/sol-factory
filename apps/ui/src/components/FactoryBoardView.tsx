@@ -1,10 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   CheckCheck,
+  CheckCircle2,
+  ClipboardList,
+  FlaskConical,
   GitBranch,
   GitMerge,
+  Hammer,
   Info,
   Loader2,
   Lock,
@@ -39,12 +43,108 @@ import { localizeMergeTrainItemStatus } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
 import { computeApproveAllPlan } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
-import { DRAWER_SPRING, OdometerCount, setOverlayOpen } from '@/lib/motion';
+import { CARD_SPRING, DRAWER_SPRING, Keycap, OdometerCount, setOverlayOpen } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { Card, ColumnState } from '@/types';
 
+type CardMotionTier = 'spring_layout' | 'virtual_gpu';
+type BoardColumnId = Exclude<ColumnState, 'cancelled'>;
+
+interface ColumnEmptySpec {
+  icon: typeof ClipboardList;
+  titleKey:
+    | 'board.emptyPlannedTitle'
+    | 'board.emptyBuildingTitle'
+    | 'board.emptyProvingTitle'
+    | 'board.needsYouEmpty'
+    | 'board.emptyMergedTitle';
+  hintKey:
+    | 'board.emptyPlannedHint'
+    | 'board.emptyBuildingHint'
+    | 'board.emptyProvingHint'
+    | 'board.emptyNeedsYouHint'
+    | 'board.emptyMergedHint';
+  toneClass: string;
+}
+
+const COLUMN_EMPTY_SPECS: Record<BoardColumnId, ColumnEmptySpec> = {
+  planned: {
+    icon: ClipboardList,
+    titleKey: 'board.emptyPlannedTitle',
+    hintKey: 'board.emptyPlannedHint',
+    toneClass: 'text-[var(--text-secondary)] bg-[var(--bg-pill)] border-[var(--border-card)]',
+  },
+  building: {
+    icon: Hammer,
+    titleKey: 'board.emptyBuildingTitle',
+    hintKey: 'board.emptyBuildingHint',
+    toneClass: 'text-[var(--color-link)] bg-[var(--link-soft)] border-[var(--color-link)]/30',
+  },
+  proving: {
+    icon: FlaskConical,
+    titleKey: 'board.emptyProvingTitle',
+    hintKey: 'board.emptyProvingHint',
+    toneClass: 'text-[var(--color-link)] bg-[var(--link-soft)] border-[var(--color-link)]/30',
+  },
+  needs_you: {
+    icon: ShieldCheck,
+    titleKey: 'board.needsYouEmpty',
+    hintKey: 'board.emptyNeedsYouHint',
+    toneClass: 'text-[var(--accent-primary)] bg-[var(--accent-soft)] border-[var(--accent-primary)]/35',
+  },
+  merged: {
+    icon: CheckCircle2,
+    titleKey: 'board.emptyMergedTitle',
+    hintKey: 'board.emptyMergedHint',
+    toneClass: 'text-[var(--color-success)] bg-[var(--success-soft)] border-[var(--color-success)]/30',
+  },
+};
+
+function KanbanEmptyGuide({
+  id,
+  onNewTask,
+}: {
+  id: BoardColumnId;
+  onNewTask?: () => void;
+}) {
+  const { t } = useI18n();
+  const spec = COLUMN_EMPTY_SPECS[id];
+  const Icon = spec.icon;
+
+  return (
+    <div
+      data-testid={`column-empty-guide-${id}`}
+      className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-card)]/40 px-3 py-6 text-center"
+    >
+      <div
+        className={`mb-2 flex h-8 w-8 items-center justify-center rounded-lg border ${spec.toneClass}`}
+      >
+        <Icon className="h-4 w-4" strokeWidth={1.75} />
+      </div>
+      <div className="text-[11px] font-semibold text-[var(--text-primary)]">
+        {t(spec.titleKey)}
+      </div>
+      <p className="mt-1 max-w-[20ch] text-[10px] leading-relaxed text-[var(--text-muted)]">
+        {t(spec.hintKey)}
+      </p>
+      {id === 'planned' && onNewTask && (
+        <button
+          type="button"
+          data-testid="column-empty-new-task-btn"
+          onClick={onNewTask}
+          className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:bg-[var(--bg-elevated)]"
+        >
+          <MessageSquarePlus className="h-3 w-3 text-[var(--accent-primary)]" />
+          <span>{t('board.emptyNewTaskCta')}</span>
+          <Keycap keys="⌘K" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 const COLUMN_DEFS: Array<{
-  id: ColumnState;
+  id: BoardColumnId;
   accent?: string;
   highlight?: boolean;
 }> = [
@@ -60,6 +160,8 @@ const KanbanCard = memo(function KanbanCard({
   onOpen,
   onLockUpstream,
   onTranslateCard,
+  motionTier = 'spring_layout',
+  reducedMotion = false,
   locking = false,
   redlineLocked = false,
 }: {
@@ -67,42 +169,34 @@ const KanbanCard = memo(function KanbanCard({
   onOpen: (id: string) => void;
   onLockUpstream: (cardId: string) => Promise<void>;
   onTranslateCard: (cardId: string) => Promise<void>;
+  motionTier?: CardMotionTier;
+  reducedMotion?: boolean;
   locking?: boolean;
   redlineLocked?: boolean;
 }) {
   const { locale, t } = useI18n();
   const isRedline = card.riskLevel === 'high_redline';
-  const isNeedsYou = card.columnState === 'needs_you';
+  const isActiveStage = card.columnState === 'building' || card.columnState === 'proving';
   const activeRigor = card.effectiveRigorTier ?? card.rigorTier;
   const handleTranslate = useCallback(() => onTranslateCard(card.id), [onTranslateCard, card.id]);
 
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      data-col-state={card.columnState}
-      data-risk-level={card.riskLevel}
-      data-redline-locked={redlineLocked ? 'true' : undefined}
-      onClick={() => onOpen(card.id)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onOpen(card.id);
-        }
-      }}
-      className={`group w-full cursor-pointer rounded-xl border p-3 text-left transition-colors ${
-        isRedline && isNeedsYou
-          ? 'border-[var(--color-redline)]/55 bg-[var(--color-redline)]/10 hover:border-[var(--color-redline)]'
-          : isNeedsYou
-            ? 'border-[var(--needs-you-border)] bg-[var(--bg-card)] hover:border-[var(--accent-primary)]'
-            : 'border-[var(--border-card)] bg-[var(--bg-card)] hover:border-[var(--accent-primary)]/45'
-      }`}
-    >
+  const cardBody = (
+    <>
       <div className="mb-1.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <span className="font-mono text-[10px] text-[var(--text-muted)]">#{card.seqNumber}</span>
+          {isActiveStage && (
+            <span
+              data-beacon="active"
+              className="sf-status-beacon h-1.5 w-1.5 bg-[var(--color-link)]"
+              style={{ ['--beacon-color' as string]: 'var(--color-link)' }}
+              aria-hidden="true"
+            />
+          )}
+          <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
+            #{card.seqNumber}
+          </span>
           {activeRigor && (
-            <span className="rounded bg-[var(--bg-pill)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-secondary)]">
+            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-secondary)]">
               {localizeRigorTier(locale, activeRigor)}
             </span>
           )}
@@ -110,7 +204,7 @@ const KanbanCard = memo(function KanbanCard({
         <div className="flex items-center gap-1">
           {isRedline && (
             <span
-              className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--color-redline)]/45 bg-[var(--color-redline)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase"
+              className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--color-redline)]/50 bg-[var(--color-redline)]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase"
               style={{ color: 'var(--color-redline)' }}
               title={
                 card.riskReasons.map((r) => localizeRiskReason(locale, r)).join('; ') ||
@@ -123,25 +217,25 @@ const KanbanCard = memo(function KanbanCard({
           )}
           {card.gatekeeperStatus && (
             <span
-              className={`rounded-full px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
+              className={`rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
                 card.gatekeeperStatus === 'PASS'
-                  ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
+                  ? 'border-[var(--color-success)]/35 bg-[var(--color-success)]/15 text-[var(--color-success)]'
                   : card.gatekeeperStatus === 'FAIL'
-                    ? 'bg-[var(--color-redline)]/15 text-[var(--color-redline)]'
-                    : 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
+                    ? 'border-[var(--color-redline)]/40 bg-[var(--color-redline)]/15 text-[var(--color-redline)]'
+                    : 'border-[var(--color-warning)]/40 bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
               }`}
             >
               {localizeGatekeeperStatus(locale, card.gatekeeperStatus)}
             </span>
           )}
           {card.reverted && (
-            <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-[var(--bg-pill)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--border-card)] bg-[var(--bg-pill)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
               <RotateCcw className="h-2.5 w-2.5" />
               {t('board.reverted')}
             </span>
           )}
           {card.blockedBy && card.blockedBy.length > 0 && (
-            <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-[var(--color-warning)]/15 px-1.5 py-0.5 text-[9px] font-medium text-[var(--color-warning)]">
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--color-warning)]/40 bg-[var(--color-warning)]/15 px-1.5 py-0.5 text-[9px] font-medium text-[var(--color-warning)]">
               <Lock className="h-2.5 w-2.5" />
               {t('board.blockedBadge', { seq: card.blockedBy[0].blockedBySeq })}
             </span>
@@ -149,7 +243,7 @@ const KanbanCard = memo(function KanbanCard({
         </div>
       </div>
 
-      {(card.verifiabilityTier || card.judgeVerdict || card.judgeBestScore !== null && card.judgeBestScore !== undefined) && (
+      {(card.verifiabilityTier || card.judgeVerdict || (card.judgeBestScore !== null && card.judgeBestScore !== undefined)) && (
         <div className="mb-1.5 flex flex-wrap items-center gap-1">
           {card.verifiabilityTier && (
             <span
@@ -169,19 +263,19 @@ const KanbanCard = memo(function KanbanCard({
           {card.judgeVerdict && (
             <span
               data-testid="card-judge-verdict-badge"
-              className={`whitespace-nowrap rounded-full px-1.5 py-0.5 text-[9px] font-medium ${
+              className={`whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${
                 card.judgeVerdict === 'pass'
-                  ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]'
+                  ? 'border-[var(--color-success)]/35 bg-[var(--color-success)]/15 text-[var(--color-success)]'
                   : card.judgeVerdict === 'cheat_blocked' || card.judgeVerdict === 'self_check_blocked'
-                    ? 'bg-[var(--color-redline)]/15 text-[var(--color-redline)]'
-                    : 'bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
+                    ? 'border-[var(--color-redline)]/40 bg-[var(--color-redline)]/15 text-[var(--color-redline)]'
+                    : 'border-[var(--color-warning)]/40 bg-[var(--color-warning)]/15 text-[var(--color-warning)]'
               }`}
             >
               {localizeJudgeVerdict(locale, card.judgeVerdict)}
             </span>
           )}
           {card.judgeBestScore !== null && card.judgeBestScore !== undefined && (
-            <span className="tabular-nums whitespace-nowrap rounded-full bg-[var(--bg-pill)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--text-secondary)]">
+            <span className="tabular-nums whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-pill)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--text-secondary)]">
               {t('judge.board.bestScore', {
                 score: Number.isInteger(card.judgeBestScore)
                   ? String(card.judgeBestScore)
@@ -248,7 +342,48 @@ const KanbanCard = memo(function KanbanCard({
           {formatRelativeTime(card.updatedAt, locale)}
         </span>
       </div>
-    </div>
+    </>
+  );
+
+  const sharedProps = {
+    role: 'button' as const,
+    tabIndex: 0,
+    'data-col-state': card.columnState,
+    'data-risk-level': card.riskLevel,
+    'data-motion-tier': motionTier,
+    'data-redline-locked': redlineLocked ? 'true' : undefined,
+    onClick: () => onOpen(card.id),
+    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onOpen(card.id);
+      }
+    },
+  };
+
+  if (motionTier === 'virtual_gpu') {
+    return (
+      <div
+        {...sharedProps}
+        className="sf-virtual-card group w-full cursor-pointer p-3 text-left"
+      >
+        {cardBody}
+      </div>
+    );
+  }
+
+  return (
+    <motion.div
+      {...sharedProps}
+      layout={!reducedMotion}
+      layoutId={reducedMotion ? undefined : `card-${card.id}`}
+      whileHover={reducedMotion ? undefined : { y: -1.5 }}
+      whileTap={reducedMotion ? undefined : { scale: 0.988, y: 0 }}
+      transition={CARD_SPRING}
+      className="group w-full cursor-pointer p-3 text-left"
+    >
+      {cardBody}
+    </motion.div>
   );
 });
 
@@ -260,28 +395,31 @@ const KanbanColumn = memo(function KanbanColumn({
   cards,
   redlineCount,
   onOpenCard,
+  onNewTask,
   onLockUpstream,
   onTranslateCard,
   lockingCardId,
   redlinePulseActive = false,
   topControls,
 }: {
-  id: ColumnState;
+  id: BoardColumnId;
   label: string;
   highlight?: boolean;
   accent?: string;
   cards: Card[];
   redlineCount: number;
   onOpenCard: (id: string) => void;
+  onNewTask?: () => void;
   onLockUpstream: (cardId: string) => Promise<void>;
   onTranslateCard: (cardId: string) => Promise<void>;
   lockingCardId: string | null;
   redlinePulseActive?: boolean;
   topControls?: React.ReactNode;
 }) {
-  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const reducedMotion = Boolean(useReducedMotion());
   const useVirtual = cards.length > 24;
+  const motionTier: CardMotionTier = useVirtual ? 'virtual_gpu' : 'spring_layout';
   const virtualizer = useVirtualizer({
     count: cards.length,
     getScrollElement: () => scrollRef.current,
@@ -327,9 +465,7 @@ const KanbanColumn = memo(function KanbanColumn({
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto pr-0.5">
         {cards.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-6 text-center text-[10px] text-[var(--text-muted)]">
-            {id === 'needs_you' ? t('board.needsYouEmpty') : t('common.empty')}
-          </div>
+          <KanbanEmptyGuide id={id} onNewTask={onNewTask} />
         ) : useVirtual ? (
           <div style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }}>
             {virtualizer.getVirtualItems().map((item) => {
@@ -351,6 +487,8 @@ const KanbanColumn = memo(function KanbanColumn({
                     onOpen={onOpenCard}
                     onLockUpstream={onLockUpstream}
                     onTranslateCard={onTranslateCard}
+                    motionTier={motionTier}
+                    reducedMotion={reducedMotion}
                     locking={lockingCardId === card.id}
                     redlineLocked={
                       redlinePulseActive &&
@@ -371,6 +509,8 @@ const KanbanColumn = memo(function KanbanColumn({
                 onOpen={onOpenCard}
                 onLockUpstream={onLockUpstream}
                 onTranslateCard={onTranslateCard}
+                motionTier={motionTier}
+                reducedMotion={reducedMotion}
                 locking={lockingCardId === card.id}
                 redlineLocked={
                   redlinePulseActive &&
@@ -408,6 +548,7 @@ export function FactoryBoardView() {
   const startMergeTrain = useFactoryStore((s) => s.startMergeTrain);
   const landMergeTrainBatch = useFactoryStore((s) => s.landMergeTrainBatch);
 
+  const reducedMotion = Boolean(useReducedMotion());
   const [lockingCardId, setLockingCardId] = useState<string | null>(null);
   const [resolvingDecisionId, setResolvingDecisionId] = useState<string | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -595,7 +736,7 @@ export function FactoryBoardView() {
             {t('board.factoryInfo')}
             {pendingRules.length > 0 && (
               <span className="tabular-nums rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-primary)]">
-                {pendingRules.length}
+                <OdometerCount value={pendingRules.length} />
               </span>
             )}
           </button>
@@ -663,9 +804,7 @@ export function FactoryBoardView() {
             }
           >
             <CheckCheck className="h-3.5 w-3.5" />
-            <span className="tabular-nums">
-              {t('board.approveAll', { count: approvePlan.eligibleCount })}
-            </span>
+            <OdometerCount value={t('board.approveAll', { count: approvePlan.eligibleCount })} />
             {approvePlan.skippedRedlineCount > 0 && (
               <span className="rounded-full bg-black/15 px-1.5 py-0.5 text-[9px]">
                 {t('board.skipRedline', { count: approvePlan.skippedRedlineCount })}
@@ -699,71 +838,76 @@ export function FactoryBoardView() {
           </div>
         )}
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-x-auto sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
-          {COLUMN_DEFS.map((col) => (
-            <KanbanColumn
-              key={col.id}
-              id={col.id}
-              label={localizeColumn(locale, col.id)}
-              highlight={col.highlight}
-              accent={col.accent}
-              cards={grouped[col.id]}
-              redlineCount={redlineCounts[col.id]}
-              onOpenCard={(cardId) => void openCard(cardId)}
-              onLockUpstream={handleLockUpstream}
-              onTranslateCard={handleTranslateCard}
-              lockingCardId={lockingCardId}
-              redlinePulseActive={redlinePulseActive}
-              topControls={
-                col.id === 'needs_you' && (grouped.needs_you.length >= 2 || Boolean(landableBatch)) ? (
-                  <div
-                    data-testid="needs-you-train-controls"
-                    className="flex flex-wrap items-center gap-1.5"
-                  >
-                    <button
-                      type="button"
-                      data-testid="needs-you-land-train-btn"
-                      title={t('v4.board.landVerifiedTrainTooltip')}
-                      disabled={verifiedTrainCount === 0 || !landableBatch || trainBusy !== null}
-                      onClick={() => void handleLandVerifiedTrain()}
-                      className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-[var(--color-success)]/15 px-2 py-1 text-[10px] font-semibold text-[var(--color-success)] transition-colors hover:bg-[var(--color-success)]/25 disabled:cursor-not-allowed"
+        <LayoutGroup id={`board-${factory.id}`}>
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-x-auto sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
+            {COLUMN_DEFS.map((col) => (
+              <KanbanColumn
+                key={col.id}
+                id={col.id}
+                label={localizeColumn(locale, col.id)}
+                highlight={col.highlight}
+                accent={col.accent}
+                cards={grouped[col.id]}
+                redlineCount={redlineCounts[col.id]}
+                onOpenCard={(cardId) => void openCard(cardId)}
+                onNewTask={() => void openChatForFactory(factory.id)}
+                onLockUpstream={handleLockUpstream}
+                onTranslateCard={handleTranslateCard}
+                lockingCardId={lockingCardId}
+                redlinePulseActive={redlinePulseActive}
+                topControls={
+                  col.id === 'needs_you' && (grouped.needs_you.length >= 2 || Boolean(landableBatch)) ? (
+                    <div
+                      data-testid="needs-you-train-controls"
+                      className="flex flex-wrap items-center gap-1.5"
                     >
-                      {trainBusy === 'land' ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <GitMerge className="h-3 w-3" />
-                      )}
-                      <span className="tabular-nums">
-                        {trainBusy === 'land'
-                          ? t('v4.board.landingTrain')
-                          : t('v4.board.landVerifiedTrain', { count: verifiedTrainCount })}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="needs-you-run-train-btn"
-                      title={t('v4.board.runMergeTrainTooltip')}
-                      disabled={grouped.needs_you.length === 0 || trainBusy !== null}
-                      onClick={() => void handleRunMergeTrain()}
-                      className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)] disabled:cursor-not-allowed"
-                    >
-                      {trainBusy === 'run' ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <TrainFront className="h-3 w-3 text-[var(--accent-primary)]" />
-                      )}
-                      <span>
-                        {trainBusy === 'run'
-                          ? t('v4.board.runningTrain')
-                          : t('v4.board.runMergeTrain')}
-                      </span>
-                    </button>
-                  </div>
-                ) : undefined
-              }
-            />
-          ))}
-        </div>
+                      <button
+                        type="button"
+                        data-testid="needs-you-land-train-btn"
+                        title={t('v4.board.landVerifiedTrainTooltip')}
+                        disabled={verifiedTrainCount === 0 || !landableBatch || trainBusy !== null}
+                        onClick={() => void handleLandVerifiedTrain()}
+                        className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-[var(--color-success)]/15 px-2 py-1 text-[10px] font-semibold text-[var(--color-success)] transition-colors hover:bg-[var(--color-success)]/25 disabled:cursor-not-allowed"
+                      >
+                        {trainBusy === 'land' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <GitMerge className="h-3 w-3" />
+                        )}
+                        <OdometerCount
+                          value={
+                            trainBusy === 'land'
+                              ? t('v4.board.landingTrain')
+                              : t('v4.board.landVerifiedTrain', { count: verifiedTrainCount })
+                          }
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="needs-you-run-train-btn"
+                        title={t('v4.board.runMergeTrainTooltip')}
+                        disabled={grouped.needs_you.length === 0 || trainBusy !== null}
+                        onClick={() => void handleRunMergeTrain()}
+                        className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)] disabled:cursor-not-allowed"
+                      >
+                        {trainBusy === 'run' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <TrainFront className="h-3 w-3 text-[var(--accent-primary)]" />
+                        )}
+                        <span>
+                          {trainBusy === 'run'
+                            ? t('v4.board.runningTrain')
+                            : t('v4.board.runMergeTrain')}
+                        </span>
+                      </button>
+                    </div>
+                  ) : undefined
+                }
+              />
+            ))}
+          </div>
+        </LayoutGroup>
       </div>
 
       <AnimatePresence>
@@ -778,9 +922,9 @@ export function FactoryBoardView() {
             />
             <motion.aside
               data-testid="factory-info-drawer"
-              initial={{ x: '100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '100%' }}
+              initial={reducedMotion ? { opacity: 0 } : { x: '100%' }}
+              animate={reducedMotion ? { opacity: 1 } : { x: 0 }}
+              exit={reducedMotion ? { opacity: 0 } : { x: '100%' }}
               transition={DRAWER_SPRING}
               className="relative z-10 flex h-full w-full max-w-sm flex-col border-l border-[var(--border-card)] bg-[var(--bg-canvas)] shadow-2xl"
             >

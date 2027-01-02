@@ -23,6 +23,7 @@ import {
 } from '@/i18n';
 import { localizeMergeTrainBatchStatus } from '@/i18n/semantic';
 import { useI18n } from '@/i18n/useI18n';
+import { OdometerCount } from '@/lib/motion';
 import { useFactoryStore } from '@/store/factoryStore';
 import type { EvidenceTier } from '@/types';
 
@@ -89,10 +90,44 @@ export function MorningBriefing() {
   return (
     <div className="h-full overflow-y-auto px-6 py-6">
       <div className="mx-auto max-w-[1060px] space-y-6">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
             {t('briefing.title')}
           </h1>
+
+          {!allClear && (
+            <div data-testid="briefing-kpi-strip" className="flex flex-wrap items-center gap-1.5">
+              {hasRedlines && (
+                <span className="tabular-nums inline-flex items-center gap-1 rounded-full border border-[var(--color-redline)]/40 bg-[var(--redline-soft)] px-2.5 py-1 text-[10.5px] font-semibold text-[var(--color-redline)]">
+                  <ShieldAlert className="h-3 w-3" />
+                  <OdometerCount
+                    value={t('briefing.kpiRedlines', { count: briefing.pendingRedlines.length })}
+                  />
+                </span>
+              )}
+              {hasRules && (
+                <span className="tabular-nums inline-flex items-center gap-1 rounded-full border border-[var(--accent-primary)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[10.5px] font-semibold text-[var(--accent-primary)]">
+                  <OdometerCount
+                    value={t('briefing.kpiRules', { count: briefing.pendingRules.length })}
+                  />
+                </span>
+              )}
+              {hasAutoMerged && (
+                <span className="tabular-nums inline-flex items-center gap-1 rounded-full border border-[var(--color-success)]/35 bg-[var(--success-soft)] px-2.5 py-1 text-[10.5px] font-semibold text-[var(--color-success)]">
+                  <OdometerCount
+                    value={t('briefing.kpiAutoMerged', { count: briefing.autoMerged.length })}
+                  />
+                </span>
+              )}
+              {hasLandedBatches && (
+                <span className="tabular-nums inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                  <OdometerCount
+                    value={t('briefing.kpiBatches', { count: landedBatches.length })}
+                  />
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {weaveSummary && (
@@ -145,7 +180,9 @@ export function MorningBriefing() {
           <section data-testid="briefing-merge-train-landed" className="space-y-2.5">
             <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               <TrainFront className="h-3.5 w-3.5 text-[var(--color-success)]" />
-              {t('v4.briefing.landedTrainsHeading', { count: landedBatches.length })}
+              <OdometerCount
+                value={t('v4.briefing.landedTrainsHeading', { count: landedBatches.length })}
+              />
             </h2>
             <div className="space-y-2">
               {landedBatches.map((batch) => (
@@ -164,10 +201,12 @@ export function MorningBriefing() {
                         {localizeMergeTrainBatchStatus(locale, batch.status)}
                       </span>
                       <span className="tabular-nums text-[11px] text-[var(--text-secondary)]">
-                        {t('v4.briefing.batchSummary', {
-                          landed: batch.landedCount,
-                          evicted: batch.evictedCount,
-                        })}
+                        <OdometerCount
+                          value={t('v4.briefing.batchSummary', {
+                            landed: batch.landedCount,
+                            evicted: batch.evictedCount,
+                          })}
+                        />
                       </span>
                     </div>
                     {batch.snapshotPath && (
@@ -222,7 +261,9 @@ export function MorningBriefing() {
         {hasDecisions && (
           <section data-testid="briefing-decisions" className="space-y-2.5">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-warning)]">
-              {t('v2.decision.pendingBanner', { count: pendingDecisions.length })}
+              <OdometerCount
+                value={t('v2.decision.pendingBanner', { count: pendingDecisions.length })}
+              />
             </h2>
             {pendingDecisions.map((decision) => (
               <DecisionForkCard
@@ -246,7 +287,9 @@ export function MorningBriefing() {
           <section data-testid="briefing-redlines">
             <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--color-redline)]">
               <ShieldAlert className="h-3.5 w-3.5" />
-              {t('briefing.pendingRedlinesHeading', { count: briefing.pendingRedlines.length })}
+              <OdometerCount
+                value={t('briefing.pendingRedlinesHeading', { count: briefing.pendingRedlines.length })}
+              />
             </h2>
             <div className="space-y-2.5">
               {briefing.pendingRedlines.map((card) => {
@@ -317,7 +360,9 @@ export function MorningBriefing() {
         {hasRules && (
           <section data-testid="briefing-rules">
             <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              {t('briefing.pendingRulesHeading', { count: briefing.pendingRules.length })}
+              <OdometerCount
+                value={t('briefing.pendingRulesHeading', { count: briefing.pendingRules.length })}
+              />
             </h2>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {briefing.pendingRules.map((rule) => (
@@ -389,7 +434,9 @@ export function MorningBriefing() {
           <section data-testid="briefing-auto-merged">
             <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               <Sparkles className="h-3.5 w-3.5 text-[var(--color-success)]" />
-              {t('briefing.autoMergedHeading', { count: briefing.autoMerged.length })}
+              <OdometerCount
+                value={t('briefing.autoMergedHeading', { count: briefing.autoMerged.length })}
+              />
             </h2>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {briefing.autoMerged.map(({ card, proofArtifactId, proofStreamUrl, humanSummary }) => {
@@ -488,7 +535,9 @@ export function MorningBriefing() {
                 {t('briefing.filteredNoise')}
               </span>
               <span className="tabular-nums whitespace-nowrap rounded-full bg-[var(--bg-pill)] px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                {t('briefing.droppedCount', { count: briefing.rejectedNoiseCount })}
+                <OdometerCount
+                  value={t('briefing.droppedCount', { count: briefing.rejectedNoiseCount })}
+                />
               </span>
             </button>
             {noiseOpen && (
