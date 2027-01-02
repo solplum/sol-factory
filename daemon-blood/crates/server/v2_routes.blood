@@ -112,13 +112,12 @@ priv fn build_factory_dag_snapshot(
     mut st: DaemonState,
     factory_id: str,
 ) -> (Vec<(str, Vec<str>)>, Vec<(str, domain.ColumnState, bool, Option<i64>)>) needs { std.sys.Fs } {
-    let cards = db.list_cards_for_factory(mut st.store, factory_id) ?? []
+    let rows = db.load_factory_dag_rows(mut st.store, factory_id) ?? []
     let edges: Vec<(str, Vec<str>)> = []
     let states: Vec<(str, domain.ColumnState, bool, Option<i64>)> = []
-    for c in cards {
-        let meta = db.load_card_v2_meta(mut st.store, c.id) ?? domain.default_card_v2_meta(c.id)
-        edges.push((c.id.clone(), meta.depends_on_card_ids))
-        states.push((c.id.clone(), c.column_state, meta.requires_user_lock, meta.locked_by_user_at))
+    for r in rows {
+        edges.push((r.id.clone(), r.depends_on_card_ids.clone()))
+        states.push((r.id.clone(), r.column_state, r.requires_user_lock, r.locked_by_user_at))
     }
     (edges, states)
 }
@@ -168,11 +167,11 @@ pub fn persist_new_card_v2_meta(
         is_bug_fix,
     )
     let deps = parse_str_array_field(body, "dependsOnCardIds")
-    let (_edges, states) = build_factory_dag_snapshot(mut st, factory_id)
     let empty_blocking: Vec<str> = []
     let (locked, blocking) = if deps.is_empty() {
         (false, empty_blocking)
     } else {
+        let (_edges, states) = build_factory_dag_snapshot(mut st, factory_id)
         domain.compute_dependency_lock(deps.view_of(), states.view_of())
     }
     let staging_mode = domain.staging_mode_from_wire(json_str_or(body, "stagingMode", "ship_complete"))
@@ -327,11 +326,11 @@ pub fn update_card_v2_from_body(mut st: DaemonState, card: domain.Card, body: [u
         0u64,
         next_bug,
     )
-    let (_edges2, states) = build_factory_dag_snapshot(mut st, card.factory_id)
     let empty_blocking: Vec<str> = []
     let (locked, blocking) = if next_deps.is_empty() {
         (false, empty_blocking)
     } else {
+        let (_edges2, states) = build_factory_dag_snapshot(mut st, card.factory_id)
         domain.compute_dependency_lock(next_deps.view_of(), states.view_of())
     }
     meta.rigor_tier = next_rigor

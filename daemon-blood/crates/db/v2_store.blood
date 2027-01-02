@@ -478,6 +478,37 @@ pub fn save_card_v2_meta(
     ) catch { e => fail v2_map_err(e) }
 }
 
+pub struct FactoryDagRow {
+    pub id: str
+    pub column_state: domain.ColumnState
+    pub depends_on_card_ids: Vec<str>
+    pub requires_user_lock: bool
+    pub locked_by_user_at: Option<i64>
+}
+
+pub fn load_factory_dag_rows(
+    mut store: FactoryStore,
+    factory_id: str,
+) -> Vec<FactoryDagRow> needs { std.sys.Fs } fails { DbError } {
+    let rows = store.db.query_params(
+        "SELECT id, column_state, depends_on_card_ids, requires_user_lock, locked_by_user_at FROM cards WHERE factory_id = ?1 ORDER BY seq_number ASC",
+        [val_text(factory_id)],
+    ) catch { e => fail v2_map_err(e) }
+    let out: Vec<FactoryDagRow> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(FactoryDagRow {
+            id: cell_str(rows, i, 0),
+            column_state: domain.column_state_from_wire(cell_str(rows, i, 1)),
+            depends_on_card_ids: v2_decode_str_array(cell_str(rows, i, 2)),
+            requires_user_lock: cell_bool(rows, i, 3),
+            locked_by_user_at: cell_opt_i64(rows, i, 4),
+        })
+        i += 1
+    }
+    out
+}
+
 pub fn load_card_v2_meta(
     mut store: FactoryStore,
     card_id: str,

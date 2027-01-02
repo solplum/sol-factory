@@ -117,7 +117,93 @@ priv fn collapse_spaces_preserve_newlines(text: str) -> str {
     out.trim().clone()
 }
 
+priv fn is_banned_en_word_bytes(bs: [u8], s: u64, e: u64) -> bool {
+    let n = e - s
+    if n < 5 || n > 11 {
+        return false
+    }
+    let w0 = bs[s]
+    let c0 = if w0 >= 65 && w0 <= 90 { w0 + 32 } else { w0 }
+    if c0 != 99 && c0 != 100 && c0 != 101 && c0 != 102 && c0 != 108 && c0 != 112 && c0 != 115 && c0 != 117 {
+        return false
+    }
+    let word = std.text.ascii_lower_str((std.text.from_utf8_slice(bs[s..e]) ?? ""))
+    match word {
+        "delve" | "delves" | "delving"
+        | "leverage" | "leverages" | "leveraged" | "leveraging"
+        | "utilize" | "utilizes" | "utilized" | "utilizing"
+        | "crucial" | "seamless" | "seamlessly"
+        | "landscape" | "paradigm"
+        | "enhance" | "enhances" | "enhanced" | "enhancing"
+        | "foster" | "fosters" | "fostering"
+        | "underscore" | "underscores" | "underscoring"
+        | "pivotal" => true
+        _ => false
+    }
+}
+
+priv fn is_clean_ascii_fast(text: str) -> bool {
+    let bs: [u8] = text
+    let n = bs.len()
+    if n == 0 {
+        return true
+    }
+    if bs[0] == 32 || bs[0] == 9 || bs[0] == 10 || bs[0] == 13 {
+        return false
+    }
+    let last = bs[n - 1]
+    if last == 32 || last == 9 || last == 10 || last == 13 {
+        return false
+    }
+    let prev_space = false
+    let word_start: u64 = 0
+    let in_word = false
+    let i: u64 = 0
+    while i < n {
+        let b = bs[i]
+        if b >= 128 || b == 9 {
+            return false
+        }
+        if b == 32 {
+            if prev_space {
+                return false
+            }
+            if i + 1 < n {
+                let nb = bs[i + 1]
+                if nb == 44 || nb == 46 || nb == 33 || nb == 63 || nb == 59 {
+                    return false
+                }
+            }
+            prev_space = true
+        } else {
+            prev_space = false
+        }
+        if b == 44 && i + 1 < n && bs[i + 1] == 44 {
+            return false
+        }
+        if is_ascii_alpha(b) {
+            if !in_word {
+                in_word = true
+                word_start = i
+            }
+        } else if in_word {
+            if is_banned_en_word_bytes(bs, word_start, i) {
+                return false
+            }
+            in_word = false
+        }
+        i += 1
+    }
+    if in_word && is_banned_en_word_bytes(bs, word_start, n) {
+        return false
+    }
+    true
+}
+
 pub fn sanitize_bro_unslop(text: str) -> str {
+    if is_clean_ascii_fast(text) {
+        return text.clone()
+    }
     let stripped = ""
     let i: u64 = 0
     let n = text.len()

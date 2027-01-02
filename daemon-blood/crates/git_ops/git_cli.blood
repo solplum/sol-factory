@@ -162,14 +162,57 @@ pub fn git_diff_text(worktree_path: str, base_ref: str) -> str needs { std.sys.P
     parts
 }
 
+fn collect_diff_files_from_bytes(diff_text: str, mut files: Vec<str>, mut seen: std.Set<str>) {
+    let bs: [u8] = diff_text
+    let n = bs.len()
+    let pos: u64 = 0
+    while pos < n {
+        let nl = std.bytes.find_byte(bs, pos, n, 10)
+        let line_end = if nl > pos && bs[nl - 1] == 13 { nl - 1 } else { nl }
+        if line_end - pos > 6 && starts_with_ascii_ci(bs, pos, line_end, "+++ b/") {
+            let p = (std.text.from_utf8_slice(bs[pos + 6..line_end]) ?? "").trim().clone()
+            if !p.is_empty() && p != "/dev/null" && !seen.contains(p) {
+                let _ = seen.insert(p.clone())
+                files.push(p)
+            }
+        }
+        pos = if nl < n { nl + 1 } else { n }
+    }
+}
+
+pub fn git_capture_worktree_redlines(
+    worktree_path: str,
+    base_ref: str,
+    config: domain.RedlineConfig,
+) -> (Vec<str>, str, RedlineScanResult) needs { std.sys.Process } fails { GitError } {
+    let diff = git_diff_text(worktree_path, base_ref)?
+    let files: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    collect_diff_files_from_bytes(diff, mut files, mut seen)
+    if (try run_git(worktree_path, ["status", "--porcelain"])) is .Ok(out2) {
+        if exit_ok(out2.status) {
+            for line in out2.stdout.lines() {
+                if line.len() > 3 {
+                    let p = line[3..line.len()].trim()
+                    if !p.is_empty() && !seen.contains(p) {
+                        let _ = seen.insert(p.clone())
+                        files.push(p.clone())
+                    }
+                }
+            }
+        }
+    }
+    let scan = scan_diff_for_redlines(files.view_of(), diff, config)
+    (files, diff, scan)
+}
+
 pub fn git_scan_worktree_redlines(
     worktree_path: str,
     base_ref: str,
     config: domain.RedlineConfig,
 ) -> RedlineScanResult needs { std.sys.Process } fails { GitError } {
-    let files = git_list_changed_files(worktree_path, base_ref)?
-    let diff = git_diff_text(worktree_path, base_ref)?
-    scan_diff_for_redlines(files.view_of(), diff, config)
+    let (_files, _diff, scan) = git_capture_worktree_redlines(worktree_path, base_ref, config)?
+    scan
 }
 
 pub fn git_commit_all(worktree_path: str, message: str) -> Option<str> needs { std.sys.Process } fails { GitError } {

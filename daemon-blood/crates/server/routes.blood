@@ -1512,6 +1512,9 @@ pub fn dispatch_http(
                     let .Some(repo) = (db.get_repo(mut st.store, card.repo_id) ?? .None) else {
                         return json_err(404, "not_found", "Repo not found")
                     }
+                    let captured_files: Vec<str> = []
+                    let captured_diff = ""
+                    let has_captured_diff = false
                     if card.sandbox_mode == .Some("apfs_sandbox") {
                         let .Some(sb) = card.worktree_path else {
                             return json_err(400, "no_sandbox", "Card has no sandbox attached")
@@ -1522,10 +1525,15 @@ pub fn dispatch_http(
                         card.external_changes = sr.updated_external_changes
                         card.risk_level = sr.scan.risk_level
                         card.risk_reasons = sr.scan.reasons
+                        captured_diff = sr.diff_patch
+                        has_captured_diff = true
                     } else if card.worktree_path is .Some(wt) {
-                        let sr = git_ops.git_scan_worktree_redlines(wt, repo.default_branch, st.redline_config) catch {
+                        let (files, diff_txt, sr) = git_ops.git_capture_worktree_redlines(wt, repo.default_branch, st.redline_config) catch {
                             ge => return json_err(500, "scan_failed", ge.message)
                         }
+                        captured_files = files
+                        captured_diff = diff_txt
+                        has_captured_diff = true
                         let reasons = sr.reasons
                         let updated_ext: Vec<domain.ExternalFileChange> = []
                         for ext in card.external_changes {
@@ -1559,8 +1567,23 @@ pub fn dispatch_http(
                         return json_err(400, "no_worktree", "Card has no worktree or sandbox attached")
                     }
                     let (gk_st, gk_notes, _eng) = run_gatekeeper_audit(st, card, "codex", .None)
-                    let diff_for_compat = load_diff_patch_for_card(mut st, card)
-                    let (_compat_scan, _fork_opt) = apply_compat_scan_and_fork(mut st, repo, mut card, [], diff_for_compat)
+                    let diff_for_compat = if has_captured_diff {
+                        let arts = db.list_artifacts_for_card(mut st.store, card.id) ?? []
+                        let artifact_diff = ""
+                        for a in arts {
+                            if a.kind == .DiffPatch {
+                                let txt_opt: Option<str> = try std.sys.Fs.read_text(a.file_path)
+                                if txt_opt is .Some(txt) {
+                                    artifact_diff = txt
+                                    break
+                                }
+                            }
+                        }
+                        if !artifact_diff.is_empty() { artifact_diff } else { captured_diff }
+                    } else {
+                        load_diff_patch_for_card(mut st, card)
+                    }
+                    let (_compat_scan, _fork_opt) = apply_compat_scan_and_fork(mut st, repo, mut card, captured_files.view_of(), diff_for_compat)
                     card.gatekeeper_status = .Some(gk_st)
                     card.gatekeeper_notes = .Some(gk_notes)
                     card.column_state = .NeedsYou
